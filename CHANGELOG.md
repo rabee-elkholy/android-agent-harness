@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.23] - 2026-11-29
+
+### External Service CLI Unwrapping, Colon Verbs & Read-Only Env Probes
+
+- **Bounded `npx`/`pnpx`/`bunx` Official Service CLI Unwrapping & Expanded Cloud/DevOps CLI Coverage (`integrations/external_write_policy.py`, `_external_write_policy_selftest.py`)**: Expanded `KNOWN_EXTERNAL_SERVICE_CLIS` to cover mainstream cloud, mobile, and DevOps CLIs (`cf`, `aws`, `az`, `gsutil`, `bq`, `fly`, `flyctl`, `railway`, `render`, `doctl`, `heroku`, `cloudflared`, `stripe`, `sentry-cli`, `turso`, `neonctl`, `eas`, `expo`, `glab`, `jira`, `doppler`, `infisical`, `maestro`, `playwright`); added bounded `_unwrap_npx_service_cli()` so `npx`/`pnpx`/`bunx` invocations of official packages (`firebase-tools`, `wrangler`, `supabase`, `vercel`, `netlify-cli`, `railway`, `eas-cli`, `expo-cli`, `stripe`, `@sentry/cli`, `@cloudflare/cf`, `playwright`) with safe flags (`-y`, `--yes`, `--no-install`, `--prefer-offline`, `-q`, `--quiet`) route through the service CLI policy (`ALLOW` for reads, `ASK`/`FORCE_ASK` for writes/high-impact) while keeping arbitrary packages, `-c`/`--call`, git URLs, and local paths strictly denied.
+- **Colon-Namespaced Verbs, `firebase apps:sdkconfig` Downloads, Consistent `unknown_external` Prompts & Read-Only Env Probes (`integrations/external_write_policy.py`, `mutation_guard.py`)**: Updated `_verb_parts()` to split on `:` as well as `-`/`_` so colon-namespaced subcommands (`projects:list`, `apps:create`, `apps:delete`, `apps:sdkconfig`) classify accurately; added `_classify_firebase_sdkconfig()` so stdout config reads are `ALLOW` and local `google-services.json`/`GoogleService-Info.plist` downloads via `-o`/`--out` prompt (`ASK`) while protected/secret destinations and external uploads remain `DENY`; removed the `IMPLEMENTING`-only hard denial on unrecognized non-dangerous external CLIs so they consistently prompt (`ASK`) with protected-output and secret-upload guards enforced across all plan states; and allowed read-only binary lookup (`where`, `which`, `Get-Command`/`gcm`) and single-flag `--version`/`-version`/`-v`/`-V` probes (`python`, `java`, `javac`, `node`, `npm`, `npx`) across all plan states while keeping inline code execution (`-c`, `-e`) denied.
+
 ## [1.5.22] - 2026-11-29
 
 ### Antigravity v2.36.0 / CLI v1.5.19 Quirk Gates & Nov 30 Deprecation
