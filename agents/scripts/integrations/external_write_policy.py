@@ -43,7 +43,32 @@ WORKSPACE_CLI_SUFFIXES = (".cmd", ".exe", ".bat", ".ps1")
 KNOWN_EXTERNAL_SERVICE_CLIS = frozenset({
     "twg", "gh", "firebase", "gcloud", "postman", "wrangler",
     "supabase", "vercel", "netlify", "linear", "clickup",
+    "cf", "aws", "az", "gsutil", "bq",
+    "fly", "flyctl", "railway", "render", "doctl", "heroku", "cloudflared",
+    "stripe", "sentry-cli", "turso", "neonctl", "eas", "expo", "glab", "jira",
+    "doppler", "infisical", "maestro", "playwright",
 })
+
+# Bounded npx/pnpx/bunx package -> service CLI unwrapping for official CLIs invoked via package runners.
+NPX_SERVICE_CLI_PACKAGES: dict[str, str] = {
+    "firebase-tools": "firebase",
+    "wrangler": "wrangler",
+    "supabase": "supabase",
+    "vercel": "vercel",
+    "netlify-cli": "netlify",
+    "netlify": "netlify",
+    "railway": "railway",
+    "@railway/cli": "railway",
+    "eas-cli": "eas",
+    "expo-cli": "expo",
+    "stripe": "stripe",
+    "sentry-cli": "sentry-cli",
+    "@sentry/cli": "sentry-cli",
+    "@cloudflare/cf": "cf",
+    "playwright": "playwright",
+}
+_NPX_RUNNERS = frozenset({"npx", "pnpx", "bunx"})
+_NPX_SAFE_FLAGS = frozenset({"-y", "--yes", "--no-install", "--prefer-offline", "-q", "--quiet"})
 
 # Built-in read/harness/VCS/Android executables already governed by mutation_guard / command_policy.
 _GUARDED_BUILTIN_OR_HARNESS_EXES = frozenset({
@@ -52,6 +77,7 @@ _GUARDED_BUILTIN_OR_HARNESS_EXES = frozenset({
     "android-harness", "adb", "fastboot", "android", "emulator", "sdkmanager", "avdmanager",
     "gradlew", "gradle", "get-childitem", "gci", "get-content", "gc",
     "select-string", "sls", "test-path", "get-location", "get-item", "gi",
+    "get-command", "gcm", "where", "which", "java", "javac",
     "type", "more", "less", "nl", "findstr",
 })
 
@@ -102,6 +128,7 @@ _EXTERNAL_READ_VERBS = frozenset({
     "get", "list", "ls", "search", "query", "find", "show", "view", "read", "describe",
     "inspect", "status", "count", "check", "checks", "diff", "logs", "info", "whoami",
     "doctor", "help", "version", "discover-skills", "export-schema",
+    "sdkconfig", "lookup", "ping", "about",
 })
 _EXTERNAL_WRITE_VERBS = frozenset({
     "create", "add", "update", "edit", "set", "put", "patch", "transition", "comment",
@@ -292,6 +319,47 @@ def _strip_call_operator(segment: str) -> str:
     return stripped
 
 
+def _unwrap_npx_service_cli(tokens: list[str]) -> list[str] | None:
+    """Unwrap bounded `npx/pnpx/bunx [-y|--yes] <known-service-pkg>[@tag] <args...>` into `[cli, *args]`."""
+    if not tokens or _cli_stem(tokens[0]) not in _NPX_RUNNERS:
+        return None
+    idx = 1
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        if tokens[idx].lower() not in _NPX_SAFE_FLAGS:
+            return None
+        idx += 1
+    if idx >= len(tokens):
+        return None
+    raw_pkg = str(tokens[idx] or "").strip()
+    if not raw_pkg or raw_pkg.startswith((".", "/")) or "\\" in raw_pkg or "://" in raw_pkg or "#" in raw_pkg:
+        return None
+    pkg_name = raw_pkg
+    ver_tag = ""
+    if raw_pkg.startswith("@"):
+        slash_idx = raw_pkg.find("/")
+        if slash_idx <= 1:
+            return None
+        last_at = raw_pkg.rfind("@")
+        if last_at > slash_idx:
+            pkg_name = raw_pkg[:last_at]
+            ver_tag = raw_pkg[last_at + 1 :]
+    elif "@" in raw_pkg:
+        pkg_name, ver_tag = raw_pkg.split("@", 1)
+    if ver_tag and not re.fullmatch(r"[A-Za-z0-9._-]+", ver_tag):
+        return None
+    mapped_cli = NPX_SERVICE_CLI_PACKAGES.get(pkg_name.lower())
+    if not mapped_cli:
+        return None
+    rest_args = tokens[idx + 1 :]
+    for arg in rest_args:
+        if arg == "--":
+            break
+        low_arg = arg.lower()
+        if low_arg in {"-c", "--call"} or low_arg.startswith("--call="):
+            return None
+    return [mapped_cli, *rest_args]
+
+
 def external_cli_tokens(command: str, repo: Path | None = None) -> tuple[str, list[str]] | None:
     """Classify a single, operator-free external/plugin CLI call into `(kind, tokens)`.
 
@@ -325,6 +393,10 @@ def external_cli_tokens(command: str, repo: Path | None = None) -> tuple[str, li
                     return None
             except OSError:
                 return None
+
+    unwrapped = _unwrap_npx_service_cli(tokens)
+    if unwrapped is not None:
+        return "service", unwrapped
 
     stem = _cli_stem(raw_exe)
     if not stem or stem in HARD_DENIED_SHELL_EXES or stem in _GUARDED_BUILTIN_OR_HARNESS_EXES:
@@ -401,13 +473,12 @@ def _extract_local_output_targets(args: list[str], positional: list[str]) -> lis
     return targets
 
 
-def _is_protected_download_target(raw_target: str) -> bool:
+def _is_protected_repo_path_only(raw_target: str) -> bool:
+    """True when `raw_target` traverses outside or targets protected harness/Git/workflow/wrapper paths."""
     import posixpath
     norm = str(raw_target or "").strip().strip("\"\x27").replace("\\", "/")
     if not norm:
         return False
-    if is_sensitive_path(norm):
-        return True
     collapsed = posixpath.normpath(re.sub(r"^(?:\./)+", "", norm)).replace("\\", "/")
     low = re.sub(r"^(?:\./)+", "", collapsed.lower())
     base = _basename(collapsed)
@@ -420,6 +491,62 @@ def _is_protected_download_target(raw_target: str) -> bool:
         if low == p_clean or low.startswith(pref) or f"/{pref}" in low or low.endswith(f"/{p_clean}"):
             return True
     return False
+
+
+def _is_protected_download_target(raw_target: str) -> bool:
+    if is_sensitive_path(str(raw_target or "").strip().strip("\"\x27").replace("\\", "/")):
+        return True
+    return _is_protected_repo_path_only(raw_target)
+
+
+def _classify_firebase_sdkconfig(args: list[str]) -> tuple[str, str, str] | None:
+    """Allow `firebase apps:sdkconfig` stdout reads and `google-services.json`/`GoogleService-Info.plist` downloads via ASK."""
+    positional = _extract_workspace_positionals(args)
+    if not positional or positional[0].lower() != "apps:sdkconfig":
+        return None
+    out_targets: list[str] = []
+    non_output_args: list[str] = []
+    idx = 0
+    n = len(args)
+    while idx < n:
+        tok = args[idx]
+        low = tok.lower()
+        if "=" in tok and tok.startswith("-"):
+            k, v = tok.split("=", 1)
+            if k.lower() in LOCAL_OUTPUT_FLAGS or k.lower() == "--output-file":
+                if v.strip():
+                    out_targets.append(v.strip().strip("\"\x27"))
+                idx += 1
+                continue
+        elif low in LOCAL_OUTPUT_FLAGS or low == "--output-file":
+            if idx + 1 < n:
+                val = args[idx + 1].strip().strip("\"\x27")
+                if val:
+                    out_targets.append(val)
+                idx += 2
+                continue
+        non_output_args.append(tok)
+        idx += 1
+    secrets = sensitive_values(non_output_args)
+    if secrets:
+        return (
+            DENY,
+            f"firebase would send a credential or signing file ({', '.join(sorted(set(secrets)))}) outside "
+            "this machine. Remove secrets before proceeding.",
+            "SENSITIVE_EXTERNAL_UPLOAD",
+        )
+    if not out_targets:
+        return ALLOW, "firebase apps:sdkconfig prints app config to stdout (read-only).", "EXTERNAL_CLI_READ"
+    for tgt in out_targets:
+        if _is_protected_repo_path_only(tgt):
+            return DENY, f"firebase cannot write to protected path '{tgt}'.", "PROTECTED_PATH"
+        if is_sensitive_path(tgt) and _basename(tgt) not in {"google-services.json", "googleservice-info.plist"}:
+            return DENY, f"firebase cannot write to sensitive path '{tgt}'.", "PROTECTED_PATH"
+    return (
+        ASK,
+        f"firebase apps:sdkconfig writes Firebase app config to '{', '.join(out_targets)}'; confirm this local download.",
+        "EXTERNAL_WRITE_CONFIRM",
+    )
 
 
 def classify_workspace_cli(tokens: list[str]) -> tuple[str, str, str]:
@@ -551,7 +678,7 @@ def _verb_parts(tokens: list[str]) -> list[str]:
             continue
         low = tok.lower()
         parts.append(low)
-        parts.extend(p for p in re.split(r"[-_]+", low) if p and p != low)
+        parts.extend(p for p in re.split(r"[-_:]+", low) if p and p != low)
     return parts
 
 
@@ -564,8 +691,6 @@ def classify_external_cli(kind: str, tokens: list[str], *, plan_status: str = ""
     args = [t for t in tokens[1:] if t]
 
     if kind == "unknown_external":
-        if str(plan_status or "").upper() == "IMPLEMENTING":
-            return None
         secrets = sensitive_values(args)
         if secrets:
             return (
@@ -573,11 +698,23 @@ def classify_external_cli(kind: str, tokens: list[str], *, plan_status: str = ""
                 f"{cli} would reference a credential or signing file ({', '.join(sorted(set(secrets)))}).",
                 "SENSITIVE_EXTERNAL_UPLOAD",
             )
+        prot = _check_external_protected_outputs(args)
+        if prot:
+            return (
+                DENY,
+                f"{cli} cannot write to protected harness, wrapper, or credential path '{prot}'.",
+                "PROTECTED_PATH",
+            )
         return (
             ASK,
             f"External CLI '{cli}' is not in the built-in read-only allowlist; confirm this command.",
             "EXTERNAL_CLI_CONFIRM",
         )
+
+    if kind == "service" and cli == "firebase":
+        sdk_cfg = _classify_firebase_sdkconfig(args)
+        if sdk_cfg is not None:
+            return sdk_cfg
 
     secrets = sensitive_values(args)
     if secrets:

@@ -37,7 +37,7 @@ GIT_REV_PARENT_SUFFIX = re.compile(
 
 # Read-only PowerShell cmdlets (Antigravity on Windows runs PowerShell). Pipes,
 # redirection and $(...) are rejected before this by SHELL_LAUNDERING.
-POWERSHELL_READ_CMDLETS = {"get-childitem", "gci", "dir", "get-content", "gc", "select-string", "sls", "test-path", "get-location", "get-item", "gi"}
+POWERSHELL_READ_CMDLETS = {"get-childitem", "gci", "dir", "get-content", "gc", "select-string", "sls", "test-path", "get-location", "get-item", "gi", "get-command", "gcm"}
 
 # Content-derived surfaces that a pre-edit check must not take from a tracked file's existing text.
 PRE_EXISTING_CONTENT_SURFACES = {"AUTH", "BILLING", "SECURITY", "SENSITIVE_DATA", "CRYPTO"}
@@ -138,12 +138,16 @@ def _entry(command: str, repo: Path | str = ".") -> tuple[str, list[str]]:
                     trusted.add(jdk_exe)
         if candidate not in trusted:
             return "", []
-    if executable.endswith(".exe") and executable[:-4] in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "adb", "jar", "javap", "tar", "keytool"}:
+    if executable.endswith(".exe") and executable[:-4] in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "adb", "jar", "javap", "tar", "keytool", "where", "which", "java", "javac", "node"}:
+        executable = executable[:-4]
+    elif executable.endswith((".cmd", ".bat")) and executable[:-4] in {"npm", "npx"}:
         executable = executable[:-4]
     if re.fullmatch(r"(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?", executable):
         py_idx = 1
         while py_idx < len(tokens) and re.fullmatch(r"-(?:3(?:\.\d+)?|u|B|S|E)", tokens[py_idx]):
             py_idx += 1
+        if len(tokens) == py_idx + 1 and tokens[py_idx] in {"--version", "-V"}:
+            return "version-probe", []
         if len(tokens) <= py_idx:
             return "", []
         if tokens[py_idx] == "-m" and len(tokens) > py_idx + 1 and tokens[py_idx + 1] == "compileall":
@@ -158,7 +162,11 @@ def _entry(command: str, repo: Path | str = ".") -> tuple[str, list[str]]:
         if name.endswith(".py") and name[:-3] in known:
             return name[:-3], tokens[py_idx + 1:]
         return "", []
-    if executable in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "android-harness", "adb", "test", "[", "xcrun", "xcodebuild", "swift", "jar", "javap", "tar", "keytool"}:
+    if executable in {"java", "javac", "node", "npm", "npx"}:
+        if len(tokens) == 2 and tokens[1] in {"--version", "-version", "-v", "-V"}:
+            return "version-probe", []
+        return "", []
+    if executable in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "android-harness", "adb", "test", "[", "xcrun", "xcodebuild", "swift", "jar", "javap", "tar", "keytool", "where", "which"}:
         return executable, tokens[1:]
     if executable in POWERSHELL_READ_CMDLETS:
         return "powershell-read", tokens[1:]
@@ -442,6 +450,10 @@ def _is_read_only(command: str, repo: Path | str = ".") -> bool:
         return bool(args) and args[0].lower() in {"dependencies", "tasks", "projects", "properties", "help", "--help", "-h"}
     if name == "powershell-read":
         return True
+    if name == "version-probe":
+        return True
+    if name in {"where", "which"}:
+        return bool(args) and all(a in {"-a", "-s", "/q", "/Q"} or bool(re.fullmatch(r"[A-Za-z0-9._-]+", a)) for a in args)
     if name in {"test", "["}:
         # File tests (`test -f x`, `[ -d x ]`) only read; operators around them are checked as segments.
         return name == "test" or args[-1:] == ["]"]
