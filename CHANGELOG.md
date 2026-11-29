@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.24] - 2026-11-29
+
+### PowerShell CLIs, Read-Only Curl/Git Remote & Companion Isolation
+
+- **Windows PowerShell External CLI Escaping (`integrations/external_write_policy.py`, `_external_write_policy_selftest.py`)**: Added `_parse_powershell_external_cli()` on Windows so external/plugin CLIs (such as `twg --mode agent jira workitem create ... --description "..."`) carrying PowerShell double-quoted backtick escapes (`` `n ``, `` `r ``, `` `t ``, `` `` ``, `` `" ``, `` `$ ``), doubled quotes (`""`, `''`), or multiline single-quoted Markdown payloads parse cleanly and route through the external CLI policy (`ALLOW` for reads, `ASK` for writes) instead of failing with `tracker_write`, while keeping unquoted shell operators and unescaped `$`/`$(...)` expansion strictly rejected.
+- **Read-Only `curl` Probes & `git remote` Inspection (`mutation_guard.py`, `_external_write_policy_selftest.py`)**: Added `_is_read_only_curl()` and `_is_valid_ro_curl_url()` allowing strictly read-only HTTP/HTTPS `GET`/`HEAD` `curl`/`curl.exe` probes across all plan states while blocking write methods, uploads (`-d`, `-F`, `-T`), local file writes (`-o`, `-O`), credential/auth headers (`Authorization`, `Cookie`, `X-Api-Key`), URL userinfo, and `file://` URIs; added `is_read_only_git_remote()` allowing `git remote`, `git remote -v`, `git remote show`, and `git remote get-url` while keeping all Git mutations strictly blocked everywhere.
+- **Multi-Root / Companion Workspace Rule Isolation (`agents/rules/harness-rules.md`, `agents/tool-adapters/GEMINI.md.template`, `pre_invocation_reminder.py`, `_safety/engine.py`, `_safety/command_policy.py`, `_external_write_policy_selftest.py`)**: Scoped Android/Harness workflow ceremony, plans, gates, Kotlin/KDoc rules, and `.agents/project-context/` strictly to the primary Android/KMP repository so authorized companion/server workspaces in the same multi-root Antigravity session only follow general clean-code/testing practices and their own repo conventions; bypassed lead anti-reread and out-of-scope read flags for companion-workspace reads (`COMPANION_WORKSPACE_READ_ALLOWED`); emitted an explicit `[Companion Workspace Isolation (...)]` reminder when companion workspaces are configured; and exempted clean companion-workspace commands from `tracker_write` false positives while keeping Git mutations strictly blocked across both primary and companion repositories.
+
 ## [1.5.23] - 2026-11-29
 
 ### External Service CLI Unwrapping, Colon Verbs & Read-Only Env Probes
