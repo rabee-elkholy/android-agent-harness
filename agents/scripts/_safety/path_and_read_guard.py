@@ -755,7 +755,7 @@ def _check_jpeg_integrity(raw_target: str) -> tuple[bool, str]:
         return True, ""
     try:
         from platform_quirks import is_quirk_enabled
-        if not is_quirk_enabled("1667", repo=_engine.REPO):
+        if not is_quirk_enabled("1667", repo=_engine.REPO, respect_upstream=True):
             return True, ""
     except ImportError:
         pass

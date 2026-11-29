@@ -450,9 +450,9 @@ def _parse_semver_prefix(raw: str) -> tuple[int, int, int] | None:
 
 
 LATEST_KNOWN_ANTIGRAVITY_VERSIONS: dict[str, str] = {
-    "app_version": "2.35.1",
+    "app_version": "2.36.0",
     "ide_version": "2.8.0",
-    "cli_version": "1.5.16",
+    "cli_version": "1.5.19",
     "vscode_extension_version": "1.13.0",
 }
 
@@ -706,8 +706,23 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
             "remedy": (
                 "Server-side Gemini 4 Turn-3 +701 token injection / cachedContentTokenCount=0 drop or multi-shard KV split "
                 "detected on daily-cloudcode-pa (#200026). Prefer pure agy CLI (3.41% regression) over ACP IDE extensions (5.86%), "
-                "keep V2 reviewers Zero-Hop (1-2 turns, completing before Turn 3), and optionally switch multi-turn Scout sweeps "
-                "to safe-cache-project (3.8 Flash Scout = 0 cache drops)."
+                "keep V2 reviewers Zero-Hop (1-2 turns, completing before Turn 3), and keep multi-turn Scout/reviewer sweeps "
+                "on hydrogen-dynamic-project or inherit-project (Gemini 3.8 Flash retires Nov 30, 2026)."
+            ),
+        }
+    if "orchestrator" in low and (
+        ("downgrade" in low and "hydrogen" in low)
+        or ("exclude" in low and "neon" in low and "executor" in low)
+        or ("gemini-flash-worker-agy" in low and "inherit" in low)
+    ):
+        return {
+            "code": "ORCHESTRATOR_VERIFIER_HYDROGEN_DOWNGRADE",
+            "issue": "#203336",
+            "remedy": (
+                "Antigravity native Orchestrator mode downgrades `model: inherit` verification subagents to Hydrogen "
+                "after `exit_plan_mode` and excludes Gemini 4 Neon from Executor Model (#203336). Keep Harness "
+                "review_orchestrator active and select a direct single model (`Gemini 4 Neon High` or `Carbon High`) "
+                "on the Lead chat instead of native Orchestrator mode."
             ),
         }
     if "orchestrator" in low and ("effort isn't adjustable" in low or "effort is not adjustable" in low or "double" in low or "re-plan" in low):
@@ -718,6 +733,20 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
                 "Antigravity built-in Orchestrator runs its own internal Carbon<->Hydrogen planning/handoff loop, "
                 "which conflicts with Harness PreToolUse gates. Select explicit 'Gemini 4 Carbon (Medium)' or 'Gemini 4 Neon (High)' (or Hydrogen High/Claude 5.5) "
                 "on the main chat and let 'hydrogen-dynamic-project' govern subagents."
+            ),
+        }
+    if (
+        ("--agent" in low and ("4x" in low or "quota" in low))
+        or ("206231" in low or "206348" in low)
+        or ("neon" in low and "2.36.0" in low and "quota" in low and ("drain" in low or "48%" in low))
+    ):
+        return {
+            "code": "CLI_CUSTOM_AGENT_QUOTA_DRAIN_4X",
+            "issue": "#206231/#206348",
+            "remedy": (
+                "Antigravity CLI v1.5.18+ custom `--agent` sessions can burn ~4x Gemini quota (#206231) and v2.36.0 "
+                "Neon execution errors can trigger sharp quota drains (#206348). Use the default agent with Harness "
+                "hooks, keep `REVIEW_PROFILE = 'lean'` and `review_budget` enabled, and avoid retrying failed Neon turns in tight loops."
             ),
         }
     if (
@@ -757,7 +786,7 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
             "remedy": (
                 "Account entitlement desync marked Gemini 4 Hydrogen/Neon/Argon as Unavailable (#200147/#199992). "
                 "Run 'Antigravity: Reset Onboarding' (or sign out and back in), or unblock this task immediately via "
-                "'python .agents/harness.py task heal --task-id <id>' followed by '--choice inherit-once' or '--choice flash-project'."
+                "'python .agents/harness.py task heal --task-id <id>' followed by '--choice inherit-once' or '--choice hydrogen-dynamic-project'."
             ),
         }
     is_429 = "429" in low or "resource_exhausted" in low or "quota" in low
@@ -775,9 +804,9 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
             "issue": "Hydrogen-Rollout",
             "remedy": (
                 "Gemini 4 Hydrogen is not yet active or entitled on this account/region. "
-                "Fall back cleanly to Flash + Argon Low (or Pure Flash) via: "
-                "python .agents/harness.py review models set --choice flash-argon-project --source conversation "
-                "--proof-reference \"Fallback to Flash+Argon while Hydrogen rolls out\""
+                "Fall back cleanly to parent inheritance (or Neon Dynamic; Gemini 3.8 Flash & Argon retire Nov 30, 2026) via: "
+                "python .agents/harness.py review models set --choice inherit-project --source conversation "
+                "--proof-reference \"Fallback to inherit while Hydrogen rolls out\""
             ),
         }
     is_zero_limit = (
@@ -798,7 +827,7 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
                 "Switch subagents immediately to 100% Pure Gemini 4 Hydrogen (zero Argon/Carbon quota) via: "
                 "python .agents/harness.py review models set --choice hydrogen-dynamic-project --source conversation "
                 "--proof-reference \"Switch to Pure Hydrogen (#199769)\" "
-                "(or --choice flash-project if Hydrogen is not yet rolled out on your tier)."
+                "(or --choice inherit-project if Hydrogen is not yet rolled out on your tier)."
             ),
         }
     is_503 = "503" in low or "service unavailable" in low or ("unavailable" in low and ("capacity" in low or "overloaded" in low or "backoff" in low))

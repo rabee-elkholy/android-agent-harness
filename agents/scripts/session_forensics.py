@@ -781,7 +781,7 @@ def diagnose_session(
     try:
         from platform_quirks import is_quirk_enabled as _is_q_nov21
         quirk_1720_on = _is_q_nov21("1720", repo=repo)
-        quirk_1722_on = _is_q_nov21("1722", repo=repo)
+        quirk_1722_on = _is_q_nov21("1722", repo=repo, respect_upstream=True)
     except ImportError:
         pass
     if quirk_1720_on and transcript.get("neon_xhigh_cache_drop_hits", 0) > 0:
@@ -897,7 +897,7 @@ def diagnose_session(
             "code": "HYDROGEN_ROLLOUT_ENTITLEMENT_BLOCK",
             "severity": "HIGH",
             "evidence": f"{transcript['hydrogen_entitlement_blocks']} Gemini 4 Hydrogen entitlement/rollout block event(s) observed.",
-            "remedy": "Switch project routing to `flash-argon-project` (or `flash-project`) until Gemini 4 Hydrogen finishes rolling out to this account.",
+            "remedy": "Switch project routing to `inherit-project` (or `neon-dynamic-project`) until Gemini 4 Hydrogen finishes rolling out to this account.",
         })
     if transcript.get("orchestrator_handoff_hits", 0) > 0:
         findings.append({
@@ -911,7 +911,7 @@ def diagnose_session(
             "code": "MANAGED_AGENT_ZERO_QUOTA_429",
             "severity": "HIGH",
             "evidence": f"{transcript['zero_quota_429_hits']} zero-quota HTTP 429 (`limit: 0`) error(s) on Argon/Carbon/Neon (#199769/#199770).",
-            "remedy": "Switch reviewer/subagent routing to 100% Pure Gemini 4 Hydrogen (`hydrogen-dynamic-project`) or `flash-project` fallback.",
+            "remedy": "Switch reviewer/subagent routing to 100% Pure Gemini 4 Hydrogen (`hydrogen-dynamic-project`) or `inherit-project` fallback.",
         })
     if transcript.get("http_503_retries", 0) > 0:
         findings.append({

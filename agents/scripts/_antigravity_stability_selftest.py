@@ -10018,8 +10018,8 @@ class TestV154Antigravity1512AndIssue1649Hardening(unittest.TestCase):
 
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("#1649"))
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("201731"))
-        self.assertEqual("2.35.1", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.16", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.36.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.19", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
         self.assertEqual("2.8.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
         self.assertEqual("1.13.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["vscode_extension_version"])
         vers = agr.detect_antigravity_versions({"ANTIGRAVITY_CLI_VERSION": "1.5.12", "ANTIGRAVITY_VSCODE_VERSION": "1.13.0"})
@@ -11405,7 +11405,7 @@ class TestV155MediumAndPortabilityFixes(unittest.TestCase):
         self.assertEqual("AGY_201491_201582_NESTED_AGY_CLI_TOS", pq.resolve_quirk_id("#1707"))
         self.assertEqual("AGY_1697_MODEL_STEERING_STREAM_LOOP", pq.resolve_quirk_id("#1697"))
         self.assertEqual("AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG", pq.resolve_quirk_id("#1691"))
-        self.assertEqual("AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG", pq.resolve_quirk_id("#1667"))
+        self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1667"))
         self.assertEqual(
             {"antigravity_ide": "2.8.0"},
             pq.PLATFORM_QUIRKS["AGY_200687_200763_WIN_GOGC_ACCEPTEX_995"]["fixed_upstream_in"],
@@ -12766,6 +12766,146 @@ class TestV1517CarriedReviewerModelEvidenceAndDraftScope(unittest.TestCase):
                     self.assertFalse(prg._enforce_image_read_parallel_cap(f"file:///tmp/mcp/media_{idx}.webp", "conv-mcp-img"))
                 self.assertTrue(prg._enforce_image_read_parallel_cap("file:///tmp/mcp/media_extra.webp", "conv-mcp-img"))
             self.assertEqual([("deny", "IMAGE_READ_PARALLEL_CAP_REACHED")], emitted)
+
+
+class TestV1522Antigravity2360AndDeprecationHardening(unittest.TestCase):
+    """v1.5.22: Antigravity App v2.36.0 / CLI v1.5.19 upstream quirk gates, Nov 30 model deprecation & #203336/#206231 guards."""
+
+    def test_v1522_01_upstream_gated_1667_and_1722_and_active_1691(self) -> None:
+        import platform_quirks as pq
+        import antigravity_runtime as agr
+        import session_forensics as sf
+        from unittest import mock
+
+        self.assertEqual("2.36.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.19", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1667"))
+        self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1828"))
+        self.assertEqual("AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG", pq.resolve_quirk_id("#1691"))
+        self.assertEqual("AGY_203336_ORCHESTRATOR_SUBAGENT_DOWNGRADE", pq.resolve_quirk_id("#203336"))
+        self.assertEqual("AGY_206231_CLI_CUSTOM_AGENT_QUOTA_4X", pq.resolve_quirk_id("#206231"))
+
+        # Undeclared env stays fail-closed (enabled)
+        self.assertTrue(pq.is_quirk_enabled("1667", env={}, respect_upstream=True))
+        self.assertTrue(pq.is_quirk_enabled("1722", env={}, respect_upstream=True))
+        self.assertTrue(pq.is_quirk_enabled("1691", env={}, respect_upstream=True))
+
+        # Older versions stay enabled
+        self.assertTrue(pq.is_quirk_enabled("1667", env={"ANTIGRAVITY_APP_VERSION": "2.35.2"}, respect_upstream=True))
+        self.assertTrue(pq.is_quirk_enabled("1667", env={"ANTIGRAVITY_CLI_VERSION": "1.5.17"}, respect_upstream=True))
+        self.assertTrue(pq.is_quirk_enabled("1722", env={"ANTIGRAVITY_CLI_VERSION": "1.5.16"}, respect_upstream=True))
+
+        # Fixed upstream in App 2.36.0 / CLI 1.5.17 (#1722) & CLI 1.5.18 (#1667)
+        self.assertFalse(pq.is_quirk_enabled("1667", env={"ANTIGRAVITY_APP_VERSION": "2.36.0"}, respect_upstream=True))
+        self.assertFalse(pq.is_quirk_enabled("1667", env={"ANTIGRAVITY_CLI_VERSION": "1.5.18"}, respect_upstream=True))
+        self.assertFalse(pq.is_quirk_enabled("1722", env={"ANTIGRAVITY_CLI_VERSION": "1.5.17"}, respect_upstream=True))
+        self.assertFalse(pq.is_quirk_enabled("1722", env={"ANTIGRAVITY_APP_VERSION": "2.36.0"}, respect_upstream=True))
+        # #1691 parallel image cap is NOT fixed upstream -> remains active even on 2.36.0 / 1.5.19
+        self.assertTrue(pq.is_quirk_enabled("1691", env={"ANTIGRAVITY_APP_VERSION": "2.36.0", "ANTIGRAVITY_CLI_VERSION": "1.5.19"}, respect_upstream=True))
+
+        # End-to-end PreToolUse JPEG check: blocked on 1.5.16, bypassed on 1.5.18/2.36.0
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            (repo / ".agents").mkdir(parents=True)
+            bad_jpg = repo / "corrupt.jpg"
+            bad_jpg.write_bytes(b"NOT_A_JPEG_FILE_AT_ALL")
+            env_old = {**os.environ, "HARNESS_REPO": str(repo), "ANTIGRAVITY_CLI_VERSION": "1.5.16"}
+            for _k in ("ANTIGRAVITY_APP_VERSION", "AGY_APP_VERSION", "AGY_CLI_VERSION", "HARNESS_DISABLE_QUIRKS"):
+                env_old.pop(_k, None)
+            env_new = {**os.environ, "HARNESS_REPO": str(repo), "ANTIGRAVITY_CLI_VERSION": "1.5.18"}
+            env_new.pop("HARNESS_DISABLE_QUIRKS", None)
+            payload = json.dumps({"toolCall": {"name": "view_file", "args": {"AbsolutePath": str(bad_jpg)}}})
+            hook = REPO_ROOT / "agents/scripts/pre_tool_safety.py"
+            p_old = subprocess.run([sys.executable, str(hook)], input=payload, cwd=str(repo), env=env_old, capture_output=True, text=True, check=False)
+            p_new = subprocess.run([sys.executable, str(hook)], input=payload, cwd=str(repo), env=env_new, capture_output=True, text=True, check=False)
+            self.assertEqual("deny", json.loads(p_old.stdout)["decision"])
+            self.assertIn("CORRUPT_JPEG_IMAGE_BLOCKED", json.loads(p_old.stdout)["reason"])
+            self.assertEqual("allow", json.loads(p_new.stdout)["decision"])
+
+            # End-to-end session_forensics #1722 bypassed on CLI 1.5.17+
+            acp_log = repo / "acp-server-1.log"
+            acp_log.write_text("oauth token refresh failed: context canceled after 60m\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_ACP_LOG": str(acp_log), "ANTIGRAVITY_CLI_VERSION": "1.5.17"}, clear=False):
+                for _k in ("ANTIGRAVITY_APP_VERSION", "AGY_APP_VERSION", "AGY_CLI_VERSION", "HARNESS_DISABLE_QUIRKS"):
+                    os.environ.pop(_k, None)
+                rep = sf.diagnose_session(repo)
+                codes = {f["code"] for f in rep.get("findings") or []}
+                self.assertNotIn("ACP_ADC_60M_OAUTH_CANCEL", codes)
+
+    def test_v1522_02_nov30_model_deprecation_helpers_doctor_and_hazards(self) -> None:
+        import review_models as rm
+        import antigravity_runtime as agr
+        import platform_quirks as pq
+        from doctor.engine import HarnessDoctor
+
+        # Deprecated vs active token classification and valid interactive choice resolution
+        for dep in ("gemini-3.8-flash-medium", "gemini-4-argon-low", "flash-argon-hybrid", "argon-dynamic", "flash-dynamic", "risk-hybrid", "hydrogen-argon-hybrid", "hybrid-smart"):
+            self.assertTrue(rm.is_deprecated_antigravity_model(dep), dep)
+            choice, reason = rm.deprecated_model_replacement(dep)
+            self.assertIn(choice, ("hydrogen-dynamic-project", "hydrogen-risk-project", "neon-dynamic-project"))
+            self.assertIn("2026-11-30", reason)
+            _policy, scope = rm.resolve_interactive_choice(choice)
+            self.assertEqual("project", scope, choice)
+        self.assertEqual(
+            ({"schema_version": 1, "default": "inherit", "overrides": {}}, "project"),
+            rm.resolve_interactive_choice("inherit-project"),
+        )
+        self.assertEqual(
+            ({"schema_version": 1, "default": "neon-dynamic", "overrides": {}}, "project"),
+            rm.resolve_interactive_choice("neon-dynamic-project"),
+        )
+        for active in ("inherit", "hydrogen-dynamic", "hydrogen-risk-hybrid", "gemini-4-hydrogen-high", "gemini-4-neon-high", "gemini-4-carbon-medium", "neon-dynamic", "carbon-dynamic"):
+            self.assertFalse(rm.is_deprecated_antigravity_model(active), active)
+
+        # Retired quirks carry retired_on metadata
+        quirk_map = {row["id"]: row for row in pq.list_platform_quirks()}
+        for qid in ("AGY_198333_FLASH_503_BACKOFF", "AGY_198819_REMOTE_MODE_ARGON_LEAK", "AGY_200467_HYDROGEN_EXTRA_ARGON_LEAK"):
+            self.assertEqual("2026-11-30", quirk_map[qid].get("retired_on"))
+
+        # New hazard classifiers (#203336 & #206231/#206348)
+        h_orch = agr.classify_antigravity_quota_or_capacity_error(
+            "Orchestrator mode downgraded verification subagent with model: inherit to gemini-flash-worker-agy (Hydrogen)"
+        )
+        self.assertIsNotNone(h_orch)
+        self.assertEqual("ORCHESTRATOR_VERIFIER_HYDROGEN_DOWNGRADE", h_orch["code"])
+        h_4x = agr.classify_antigravity_quota_or_capacity_error(
+            "Antigravity CLI 1.5.18 custom --agent consumes 4x Gemini quota compared to default agent"
+        )
+        self.assertIsNotNone(h_4x)
+        self.assertEqual("CLI_CUSTOM_AGENT_QUOTA_DRAIN_4X", h_4x["code"])
+
+        # Doctor warns when repo review-models.json uses retiring Nov 30 model and passes when migrated
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            (repo / ".agents/project-context").mkdir(parents=True)
+            rm.set_policy(
+                repo,
+                {"schema_version": 1, "default": "flash-argon-hybrid", "overrides": {}},
+                task_id=None,
+                scope="project",
+                host="antigravity",
+                source="conversation",
+                proof_reference="legacy test setup",
+            )
+            doc = HarnessDoctor(repo, run_selftest=False)
+            doc.check_antigravity_installation()
+            dep_res = next(r for r in doc.results if r.name == "Deprecated Reviewer Models (Nov 30, 2026)")
+            self.assertEqual("WARN", dep_res.status, dep_res.message)
+            self.assertIn("hydrogen-dynamic-project", dep_res.message)
+
+            rm.set_policy(
+                repo,
+                {"schema_version": 1, "default": "hydrogen-dynamic", "overrides": {}},
+                task_id=None,
+                scope="project",
+                host="antigravity",
+                source="conversation",
+                proof_reference="migrate to hydrogen-dynamic",
+            )
+            doc2 = HarnessDoctor(repo, run_selftest=False)
+            doc2.check_antigravity_installation()
+            dep_res2 = next(r for r in doc2.results if r.name == "Deprecated Reviewer Models (Nov 30, 2026)")
+            self.assertEqual("PASS", dep_res2.status, dep_res2.message)
 
 
 if __name__ == "__main__":

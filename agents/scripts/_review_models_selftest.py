@@ -1200,7 +1200,7 @@ class ReviewerModelsTests(unittest.TestCase):
         # Edge Case 9: Platform hazard classifiers (Hydrogen rollout block, Orchestrator double-planning, Zero-quota 429)
         h_roll = ar.classify_antigravity_quota_or_capacity_error("PERMISSION_DENIED: model gemini-4-hydrogen is not available on your plan")
         self.assertEqual("HYDROGEN_ROLLOUT_ENTITLEMENT_BLOCK", h_roll["code"])
-        self.assertIn("flash-argon-project", h_roll["remedy"])
+        self.assertIn("inherit-project", h_roll["remedy"])
         h_orch = ar.classify_antigravity_quota_or_capacity_error("Error: Effort isn't adjustable for Orchestrator")
         self.assertEqual("ORCHESTRATOR_DOUBLE_PLANNING_HAZARD", h_orch["code"])
         h_zero = ar.classify_antigravity_quota_or_capacity_error("HTTP 429 RESOURCE_EXHAUSTED gemini-4-argon: limit: 0 requests per day")

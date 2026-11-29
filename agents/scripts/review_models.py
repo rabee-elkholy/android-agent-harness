@@ -74,6 +74,53 @@ ANTIGRAVITY_MODEL_CHOICES = (
     "gemini-3.1-pro-high",
     "pro",
 )
+DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE = "2026-11-30"
+DEPRECATED_ANTIGRAVITY_MODEL_PREFIXES = (
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+)
+DEPRECATED_ANTIGRAVITY_PRESETS = frozenset({
+    "flash",
+    "flash-dynamic",
+    "flash-argon-hybrid",
+    "hydrogen-argon-hybrid",
+    "hybrid-smart",
+    "risk-hybrid",
+    "safe-cache-hybrid",
+    "argon",
+    "argon-dynamic",
+})
+
+
+def is_deprecated_antigravity_model(token: str) -> bool:
+    """Return True if a model token or preset relies on Gemini 3.8 Flash or Gemini 4 Argon (retiring 2026-11-30)."""
+    norm = str(normalize_model_token(token) if "normalize_model_token" in globals() else token or "").strip().lower()
+    if not norm:
+        return False
+    if norm in DEPRECATED_ANTIGRAVITY_PRESETS:
+        return True
+    return any(norm == p or norm.startswith(f"{p}-") for p in DEPRECATED_ANTIGRAVITY_MODEL_PREFIXES)
+
+
+def deprecated_model_replacement(token: str) -> tuple[str, str]:
+    """Return (recommended_choice, reason) for a retired/retiring Nov 30, 2026 model token."""
+    norm = str(normalize_model_token(token) if "normalize_model_token" in globals() else token or "").strip().lower()
+    if norm in ("argon", "argon-dynamic") or norm.startswith("gemini-4-argon"):
+        return (
+            "neon-dynamic-project",
+            f"Gemini 4 Argon retires on {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}; migrate to Gemini 4 Neon (`neon-dynamic-project`) or `inherit-project`.",
+        )
+    if norm == "risk-hybrid":
+        return (
+            "hydrogen-risk-project",
+            f"risk-hybrid uses Gemini 3.8 Flash (retires {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}); migrate to `hydrogen-risk-project` (Gemini 4 Hydrogen + parent escalation).",
+        )
+    return (
+        "hydrogen-dynamic-project",
+        f"'{norm}' relies on Gemini 3.8 Flash / Gemini 4 Argon (retiring {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}); migrate to `hydrogen-dynamic-project`.",
+    )
+
+
 ANTIGRAVITY_META_PRESETS = (
     "inherit",
     "hydrogen-argon-hybrid",
@@ -144,8 +191,8 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "index": 5,
         "scope": "project",
         "preset": "safe-cache-hybrid",
-        "label": "Cache-Safe Flash + Hydrogen — always for this project (best for large scans)",
-        "label_en": "Cache-Safe Flash + Hydrogen — always for this project (best for large scans)",
+        "label": "Cache-Safe Flash + Hydrogen — project (deprecated; retires Nov 30)",
+        "label_en": "Cache-Safe Flash + Hydrogen — project (deprecated; retires Nov 30)",
         "policy": {"schema_version": 1, "default": "safe-cache-hybrid", "overrides": {}},
     },
     "hydrogen-argon-project": {
@@ -207,8 +254,8 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "index": 12,
         "scope": "project",
         "preset": "flash-argon-hybrid",
-        "label": "Flash 3.8 + Argon Low fallback — always for this project",
-        "label_en": "Flash 3.8 + Argon Low fallback — always for this project",
+        "label": "Flash 3.8 + Argon Low — project (deprecated; retires Nov 30)",
+        "label_en": "Flash 3.8 + Argon Low — project (deprecated; retires Nov 30)",
         "policy": {"schema_version": 1, "default": "flash-argon-hybrid", "overrides": {}},
     },
     "flash-argon-task": {
@@ -234,8 +281,8 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "index": 15,
         "scope": "project",
         "preset": "risk-hybrid",
-        "label": "Flash 3.8 + Chat Model on critical tasks — always for this project",
-        "label_en": "Flash 3.8 + Chat Model on critical tasks — always for this project",
+        "label": "Flash 3.8 + Chat Model — project (deprecated; use hydrogen-risk)",
+        "label_en": "Flash 3.8 + Chat Model — project (deprecated; use hydrogen-risk)",
         "policy": {"schema_version": 1, "default": "risk-hybrid", "overrides": {}},
     },
     "risk-hybrid-task": {
@@ -335,6 +382,24 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "label": "Cache-Safe Flash + Hydrogen — this review only",
         "label_en": "Cache-Safe Flash + Hydrogen — this review only",
         "policy": {"schema_version": 1, "default": "safe-cache-hybrid", "overrides": {}},
+    },
+    "inherit-project": {
+        "id": "inherit-project",
+        "index": 26,
+        "scope": "project",
+        "preset": "inherit",
+        "label": "Current chat model (Inherit) — always for this project",
+        "label_en": "Current chat model (Inherit) — always for this project",
+        "policy": {"schema_version": 1, "default": "inherit", "overrides": {}},
+    },
+    "neon-dynamic-project": {
+        "id": "neon-dynamic-project",
+        "index": 27,
+        "scope": "project",
+        "preset": "neon-dynamic",
+        "label": "Gemini 4 Neon — always for this project",
+        "label_en": "Gemini 4 Neon — always for this project",
+        "policy": {"schema_version": 1, "default": "neon-dynamic", "overrides": {}},
     },
 }
 

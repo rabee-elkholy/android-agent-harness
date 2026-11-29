@@ -1612,6 +1612,46 @@ class HarnessDoctor:
                 pass
         self.log(cat, "Reviewer Execution Policy", "PASS", f"Reviewer Model Policy = INHERIT_PARENT_BY_OMISSION; Reviewer Reasoning Override = unavailable (inherits parent); Reviewer Call Safety Cap = {cap}")
         try:
+            from review_models import (
+                DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE,
+                deprecated_model_replacement,
+                is_deprecated_antigravity_model,
+                load_policy,
+            )
+            rm_policy, rm_scope = load_policy(self.repo)
+            deprecated_hits: list[tuple[str, str, str]] = []
+            def_tok = str((rm_policy or {}).get("default") or "")
+            if is_deprecated_antigravity_model(def_tok):
+                rep_choice, _ = deprecated_model_replacement(def_tok)
+                deprecated_hits.append(("default", def_tok, rep_choice))
+            for ov_role, ov_tok in sorted(((rm_policy or {}).get("overrides") or {}).items()):
+                if is_deprecated_antigravity_model(str(ov_tok or "")):
+                    rep_choice, _ = deprecated_model_replacement(str(ov_tok or ""))
+                    deprecated_hits.append((str(ov_role), str(ov_tok), rep_choice))
+            if deprecated_hits:
+                first_choice = deprecated_hits[0][2]
+                details = [f"{slot}={tok} -> {rep}" for slot, tok, rep in deprecated_hits]
+                self.log(
+                    cat,
+                    "Deprecated Reviewer Models (Nov 30, 2026)",
+                    "WARN",
+                    (
+                        f"Configured reviewer model policy (scope={rm_scope}) references model(s) retiring on "
+                        f"{DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE} (Gemini 3.8 Flash / Gemini 4 Argon): {', '.join(details)}. "
+                        f"Migrate via: python .agents/harness.py review models set --choice {first_choice} "
+                        f"--source conversation --proof-reference 'Migrate off retiring Nov 30 models'"
+                    ),
+                )
+            else:
+                self.log(
+                    cat,
+                    "Deprecated Reviewer Models (Nov 30, 2026)",
+                    "PASS",
+                    f"Reviewer model policy (scope={rm_scope}, default={def_tok or 'inherit'}) uses active non-retiring models.",
+                )
+        except Exception as exc:
+            self.log(cat, "Deprecated Reviewer Models (Nov 30, 2026)", "WARN", f"Could not inspect reviewer model policy: {exc}")
+        try:
             from execution_mode import resolve_effective_execution_mode, verify_execution_mode_integrity
             em_ok, em_errs = verify_execution_mode_integrity(self.repo)
             if not em_ok:

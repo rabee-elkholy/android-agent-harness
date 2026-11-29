@@ -50,7 +50,8 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#198333",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Detects silent Gemini 3.8 Flash HTTP 503 regional capacity backoff loops.",
+        "retired_on": "2026-11-30",
+        "summary": "Detects silent Gemini 3.8 Flash HTTP 503 regional capacity backoff loops (Gemini 3.8 Flash retires upstream on Nov 30, 2026).",
     },
     "AGY_198417_199301_WIN_STDIO_MCP": {
         "issues": ("#198417", "#199301"),
@@ -70,7 +71,8 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#198819",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Guards against Remote Mode ignoring Model='flash' and draining 3x Argon weekly quota.",
+        "retired_on": "2026-11-30",
+        "summary": "Guards against Remote Mode ignoring Model='flash' and draining 3x Argon weekly quota (Gemini 4 Argon retires upstream on Nov 30, 2026).",
     },
     "AGY_199713_ZOMBIE_SUBAGENT_SCHEDULE": {
         "issues": ("#199713",),
@@ -125,7 +127,8 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#200467",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Warns when Hydrogen Extra / xhigh silently drains 3x Argon weekly quota.",
+        "retired_on": "2026-11-30",
+        "summary": "Warns when Hydrogen Extra / xhigh silently drains 3x Argon weekly quota (Gemini 4 Argon retires upstream on Nov 30, 2026).",
     },
     "AGY_200619_INLINE_DIFF_AUTO_ACCEPT": {
         "issues": ("#200619",),
@@ -197,10 +200,17 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "summary": "Warns when experimental.modelSteering=true in agy CLI settings.json risks unclosed <SYSTEM_MESSAGE> 166k-token EOS loops and flags runaway separator loops in session forensics.",
     },
     "AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG": {
-        "issues": ("#1691", "#1667"),
+        "issues": ("#1691",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Caps parallel image read bursts at <=6 per wave (#1691 recitation hang) and validates JPEG SOI/EOI markers (FFD8..FFD9) before read_file (#1667 400 INVALID_ARGUMENT).",
+        "summary": "Caps parallel image read bursts at <=6 per wave (#1691 silent recitation/copyright filter hang).",
+    },
+    "AGY_1667_CORRUPT_JPEG_POISON": {
+        "issues": ("#1667", "#1828"),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "fixed_upstream_in": {"antigravity_app": "2.36.0", "agy_cli": "1.5.18"},
+        "summary": "Validates JPEG SOI/EOI markers (FFD8..FFD9) and file:// URI image targets before read_file (fixed upstream in App v2.36.0 and agy CLI v1.5.18).",
     },
     "AGY_1720_NEON_XHIGH_CACHE_COLLAPSE": {
         "issues": ("#1720",),
@@ -212,7 +222,20 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#1722",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Detects agy acp (mode=adc / agent-platform) 60-minute OAuth token refresh context-canceled errors and silent empty end_turn responses after >=59m.",
+        "fixed_upstream_in": {"antigravity_app": "2.36.0", "agy_cli": "1.5.17"},
+        "summary": "Detects agy acp (mode=adc / agent-platform) 60-minute OAuth token refresh context-canceled errors and silent empty end_turn responses after >=59m (fixed upstream via proactive OAuth refresh + pre-stream 401 retry in App v2.36.0 and agy CLI v1.5.17).",
+    },
+    "AGY_203336_ORCHESTRATOR_SUBAGENT_DOWNGRADE": {
+        "issues": ("#203336",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Antigravity native Orchestrator mode downgrades model: inherit verification subagents to Hydrogen after exit_plan_mode and excludes Gemini 4 Neon from Executor Model; keep Harness orchestrator + direct single-model Lead (Neon High / Carbon High).",
+    },
+    "AGY_206231_CLI_CUSTOM_AGENT_QUOTA_4X": {
+        "issues": ("#206231", "#206348"),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Tracks agy CLI v1.5.18+ custom --agent 4x Gemini quota burn (#206231) and v2.36.0 Neon execution-error quota drains (#206348); keep Harness review_budget and lean review profile active.",
     },
 }
 
@@ -253,12 +276,15 @@ def _matching_quirk_ids(quirk_id_or_issue: str) -> list[str]:
         return []
     if needle in PLATFORM_QUIRKS:
         return [needle]
-    hits: list[str] = []
+    exact_issue_hits: list[str] = []
+    fallback_id_hits: list[str] = []
     for qid, spec in PLATFORM_QUIRKS.items():
         issue_nums = {_normalize_token(i) for i in spec.get("issues") or ()}
-        if needle in issue_nums or f"_{needle}_" in f"_{qid}_":
-            hits.append(qid)
-    return hits
+        if needle in issue_nums:
+            exact_issue_hits.append(qid)
+        elif f"_{needle}_" in f"_{qid}_":
+            fallback_id_hits.append(qid)
+    return exact_issue_hits or fallback_id_hits
 
 
 def resolve_quirk_id(quirk_id_or_issue: str) -> str | None:
@@ -348,6 +374,7 @@ def list_platform_quirks(
     for qid, spec in PLATFORM_QUIRKS.items():
         fixed_map = dict(spec.get("fixed_upstream_in") or {})
         mitigated = is_quirk_mitigated_upstream(qid, env=env)
+        retired_on = str(spec.get("retired_on") or "").strip()
         rows.append({
             "id": qid,
             "issues": list(spec.get("issues") or ()),
@@ -355,6 +382,7 @@ def list_platform_quirks(
             "enabled": is_quirk_enabled(qid, repo=repo, env=env),
             "mitigated_upstream": mitigated,
             **({"fixed_upstream_in": fixed_map} if fixed_map else {}),
+            **({"retired_on": retired_on} if retired_on else {}),
             "summary": str(spec.get("summary") or ""),
         })
     return rows
