@@ -257,30 +257,42 @@ def _compact_message() -> str:
             )
     except (ImportError, OSError, ValueError, KeyError, TypeError, ValidationError):
         nov15 = {}
+    companion_tag = ""
+    try:
+        from companion_workspaces import load_companion_workspaces
+        comp_entries = load_companion_workspaces(REPO)
+        if comp_entries:
+            comp_names = ", ".join(str(c.get("label") or Path(str(c.get("path") or "")).name) for c in comp_entries[:4])
+            companion_tag = (
+                f" [Companion Workspace Isolation ({comp_names}): Android/Harness rules, plans, and gates apply ONLY to the primary Android repo; "
+                "work on companion/server repo(s) directly with general coding & testing standards only — Git mutations stay developer-owned everywhere.]"
+            )
+    except (ImportError, OSError, ValueError):
+        companion_tag = ""
     if not plan:
         bridge_rem = _bridge_reminder()
-        return f"Android Harness: Idle (no active task).{mode_tag} Use `python .agents/harness.py graph` (or `harness-scout-agent` for multi-file sweeps) for discovery.{notes_rem}{bridge_rem}"
+        return f"Android Harness: Idle (no active task).{mode_tag} Use `python .agents/harness.py graph` (or `harness-scout-agent` for multi-file sweeps) for discovery.{notes_rem}{companion_tag}{bridge_rem}"
     status = str(plan.get("status") or "UNKNOWN")
     task_id = str(plan.get("task_id") or "unknown")
     if status == "IMPLEMENTING":
         return (
             f"Harness [Task {task_id}: IMPLEMENTING]{mode_tag}: Autonomous execution. Do not create new plans or ask for Proceed. "
             f"Record in-scope developer refinements via `python .agents/harness.py task plan-note --task-id {task_id} --text \"<english summary>\" --source conversation --proof-reference \"<words>\"` before `prepare-verification`. "
-            f"When a background command or subagent is still running, write at most one short status sentence and end your turn immediately with ZERO tool calls (plain text only, never an empty function call); never read `.system_generated/tasks/*.log` and never simulate or fabricate background completion outputs.{notes_rem}"
+            f"When a background command or subagent is still running, write at most one short status sentence and end your turn immediately with ZERO tool calls (plain text only, never an empty function call); never read `.system_generated/tasks/*.log` and never simulate or fabricate background completion outputs.{notes_rem}{companion_tag}"
         )
     if status == "VERIFYING":
         return (
             f"Harness [Task {task_id}: VERIFYING]: Order: 1. preflight -> 2. unit tests -> 3. routed reviewers -> 4. device install (after ALL reviewers pass) -> 5. immediate `ask_question` first token (zero pre-tool prose, 3-section mobile walkthrough, no `|` tables) -> 6. task complete. "
             f"Run workflow.py resume for fixes; do not stall on follow-ups (phone E2E follows .agents/workflows/phone-e2e.md). "
-            f"When a background command or subagent is running, write at most one short status sentence and end your turn immediately with ZERO tool calls (plain text only, never an empty function call); never read `.system_generated/tasks/*.log` and never simulate or fabricate subagent/task outputs.{notes_rem}"
+            f"When a background command or subagent is running, write at most one short status sentence and end your turn immediately with ZERO tool calls (plain text only, never an empty function call); never read `.system_generated/tasks/*.log` and never simulate or fabricate subagent/task outputs.{notes_rem}{companion_tag}"
         )
     if status == "BLOCKED":
         blocked = plan.get("blocked_reviewers", [])
         blocked_str = f" ({', '.join(blocked)})" if blocked else ""
-        return f"Harness [Task {task_id}: BLOCKED{blocked_str}]: Resume before fixing issues: `python .agents/scripts/workflow.py resume --repo . --task-id {task_id}`{notes_rem}"
+        return f"Harness [Task {task_id}: BLOCKED{blocked_str}]: Resume before fixing issues: `python .agents/scripts/workflow.py resume --repo . --task-id {task_id}`{notes_rem}{companion_tag}"
     if status == "READY_FOR_DELIVERY":
-        return f"Harness [Task {task_id}: READY_FOR_DELIVERY]: Git actions belong to the developer. Invoke `ask_question` IMMEDIATELY as your first token (ZERO pre-tool chat prose) with the Commit & Delivery Card inside `question`.{notes_rem}"
-    return f"Harness [Task {task_id}: {status}]{mode_tag}: Discovery uses `python .agents/harness.py graph`. Discuss edge cases in chat before planning; only cancel when explicitly asked (workflow.py cancel).{notes_rem}"
+        return f"Harness [Task {task_id}: READY_FOR_DELIVERY]: Git actions belong to the developer. Invoke `ask_question` IMMEDIATELY as your first token (ZERO pre-tool chat prose) with the Commit & Delivery Card inside `question`.{notes_rem}{companion_tag}"
+    return f"Harness [Task {task_id}: {status}]{mode_tag}: Discovery uses `python .agents/harness.py graph`. Discuss edge cases in chat before planning; only cancel when explicitly asked (workflow.py cancel).{notes_rem}{companion_tag}"
 
 
 def _current_task_state() -> tuple[str, str]:

@@ -138,7 +138,7 @@ def _entry(command: str, repo: Path | str = ".") -> tuple[str, list[str]]:
                     trusted.add(jdk_exe)
         if candidate not in trusted:
             return "", []
-    if executable.endswith(".exe") and executable[:-4] in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "adb", "jar", "javap", "tar", "keytool", "where", "which", "java", "javac", "node"}:
+    if executable.endswith(".exe") and executable[:-4] in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "adb", "jar", "javap", "tar", "keytool", "where", "which", "java", "javac", "node", "curl"}:
         executable = executable[:-4]
     elif executable.endswith((".cmd", ".bat")) and executable[:-4] in {"npm", "npx"}:
         executable = executable[:-4]
@@ -166,7 +166,7 @@ def _entry(command: str, repo: Path | str = ".") -> tuple[str, list[str]]:
         if len(tokens) == 2 and tokens[1] in {"--version", "-version", "-v", "-V"}:
             return "version-probe", []
         return "", []
-    if executable in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "android-harness", "adb", "test", "[", "xcrun", "xcodebuild", "swift", "jar", "javap", "tar", "keytool", "where", "which"}:
+    if executable in {"git", "rg", "grep", "head", "tail", "ls", "pwd", "wc", "cat", "android-harness", "adb", "test", "[", "xcrun", "xcodebuild", "swift", "jar", "javap", "tar", "keytool", "where", "which", "curl"}:
         return executable, tokens[1:]
     if executable in POWERSHELL_READ_CMDLETS:
         return "powershell-read", tokens[1:]
@@ -201,6 +201,142 @@ def is_read_only_git_branch(args: list[str]) -> bool:
                 continue
         return False
     return True
+
+
+def is_read_only_git_remote(args: list[str]) -> bool:
+    """True for strictly read-only `git remote` inspection (`remote`, `-v`, `show`, `get-url`)."""
+    if args[:1] != ["remote"]:
+        return False
+    rest = args[1:]
+    if not rest:
+        return True
+    if rest in (["-v"], ["--verbose"]):
+        return True
+    sub = rest[0]
+    if sub == "show":
+        return len(rest) == 1 or (len(rest) == 2 and not rest[1].startswith("-"))
+    if sub == "get-url":
+        pos = [a for a in rest[1:] if not a.startswith("-")]
+        flags = [a for a in rest[1:] if a.startswith("-")]
+        return len(pos) == 1 and all(f in {"--push", "--all"} for f in flags)
+    return False
+
+
+_CURL_RO_BOOL_FLAGS = frozenset({
+    "-s", "--silent", "-S", "--show-error", "-i", "--include", "-I", "--head",
+    "-L", "--location", "-v", "--verbose", "-f", "--fail", "--fail-with-body",
+    "-k", "--insecure", "--compressed", "--http1.1", "--http2",
+})
+_CURL_RO_SHORT_CHARS = frozenset("sSiILvfk")
+_CURL_RO_SENSITIVE_HEADER_RE = re.compile(r"^(?:authorization|proxy-authorization|cookie|x-api-key)\s*:", re.I)
+
+
+def _is_valid_ro_curl_url(raw_url: str, sensitive_values_fn) -> bool:
+    from urllib.parse import urlsplit
+    u = str(raw_url or "").strip()
+    low = u.lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        return False
+    if u.startswith("@") or sensitive_values_fn([u]):
+        return False
+    try:
+        parsed = urlsplit(u)
+        if not parsed.netloc or parsed.username or parsed.password:
+            return False
+    except ValueError:
+        return False
+    return True
+
+
+def _is_read_only_curl(args: list[str]) -> bool:
+    """Allow strictly read-only HTTP/HTTPS GET/HEAD `curl` probes (deny uploads, writes, auth headers, non-HTTP URLs)."""
+    if not args:
+        return False
+    if args in (["--version"], ["-V"], ["--help"], ["-h"]):
+        return True
+    try:
+        from integrations.external_write_policy import sensitive_values
+    except ImportError:
+        return False
+
+    url_count = 0
+    idx = 0
+    n = len(args)
+    while idx < n:
+        tok = args[idx]
+        low = tok.lower()
+        if tok in _CURL_RO_BOOL_FLAGS:
+            idx += 1
+            continue
+        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 2 and all(ch in _CURL_RO_SHORT_CHARS for ch in tok[1:]):
+            idx += 1
+            continue
+        if "=" in tok and tok.startswith("--"):
+            k, val = tok.split("=", 1)
+            k_low = k.lower()
+            if k_low == "--request":
+                if val.strip().upper() not in {"GET", "HEAD"}:
+                    return False
+                idx += 1
+                continue
+            if k_low in {"--max-time", "--connect-timeout"}:
+                if not re.fullmatch(r"\d+(?:\.\d+)?", val.strip()):
+                    return False
+                idx += 1
+                continue
+            if k_low in {"--write-out", "--user-agent"}:
+                if not val.strip() or val.strip().startswith("@") or sensitive_values([val]):
+                    return False
+                idx += 1
+                continue
+            if k_low == "--header":
+                if not val.strip() or val.strip().startswith("@") or _CURL_RO_SENSITIVE_HEADER_RE.match(val.strip()) or sensitive_values([val]):
+                    return False
+                idx += 1
+                continue
+            if k_low == "--url":
+                if not _is_valid_ro_curl_url(val, sensitive_values):
+                    return False
+                url_count += 1
+                idx += 1
+                continue
+            return False
+        if low in {"-x", "--request"}:
+            if idx + 1 >= n or args[idx + 1].strip().upper() not in {"GET", "HEAD"}:
+                return False
+            idx += 2
+            continue
+        if low in {"-m", "--max-time", "--connect-timeout"}:
+            if idx + 1 >= n or not re.fullmatch(r"\d+(?:\.\d+)?", args[idx + 1].strip()):
+                return False
+            idx += 2
+            continue
+        if low in {"-w", "--write-out", "-a", "--user-agent"} and tok in {"-w", "--write-out", "-A", "--user-agent"}:
+            if idx + 1 >= n or not args[idx + 1].strip() or args[idx + 1].strip().startswith("@") or sensitive_values([args[idx + 1]]):
+                return False
+            idx += 2
+            continue
+        if tok in {"-H", "--header"}:
+            if idx + 1 >= n:
+                return False
+            hval = args[idx + 1].strip()
+            if not hval or hval.startswith("@") or _CURL_RO_SENSITIVE_HEADER_RE.match(hval) or sensitive_values([hval]):
+                return False
+            idx += 2
+            continue
+        if low == "--url":
+            if idx + 1 >= n or not _is_valid_ro_curl_url(args[idx + 1], sensitive_values):
+                return False
+            url_count += 1
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            return False
+        if not _is_valid_ro_curl_url(tok, sensitive_values):
+            return False
+        url_count += 1
+        idx += 1
+    return url_count >= 1
 
 
 LOGCAT_VALUE_FLAGS = frozenset({
@@ -430,6 +566,8 @@ def _is_read_only(command: str, repo: Path | str = ".") -> bool:
                 break
         if is_read_only_git_branch(args):
             return True
+        if is_read_only_git_remote(args):
+            return True
         if not args or args[0] not in {"status", "diff", "log", "show", "ls-files", "rev-parse", "symbolic-ref", "check-ignore", "describe", "grep", "blame", "merge-base", "rev-list", "for-each-ref", "merge-tree"}:
             return False
         if any(arg.startswith(("--output", "--ext-diff", "--textconv")) for arg in args[1:]):
@@ -452,6 +590,8 @@ def _is_read_only(command: str, repo: Path | str = ".") -> bool:
         return True
     if name == "version-probe":
         return True
+    if name == "curl":
+        return _is_read_only_curl(args)
     if name in {"where", "which"}:
         return bool(args) and all(a in {"-a", "-s", "/q", "/Q"} or bool(re.fullmatch(r"[A-Za-z0-9._-]+", a)) for a in args)
     if name in {"test", "["}:

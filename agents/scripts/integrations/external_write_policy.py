@@ -360,6 +360,101 @@ def _unwrap_npx_service_cli(tokens: list[str]) -> list[str] | None:
     return [mapped_cli, *rest_args]
 
 
+def _is_windows_powershell() -> bool:
+    """True on Windows where Antigravity `run_command` executes inside PowerShell."""
+    return os.name == "nt"
+
+
+_PS_BACKTICK_ESCAPES: dict[str, str] = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "0": "\0",
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "`": "`",
+    '"': '"',
+    "'": "'",
+    "$": "$",
+}
+_PS_UNQUOTED_FORBIDDEN = frozenset(";&|<>^`$\n(){}")
+
+
+def _parse_powershell_external_cli(segment: str) -> list[str] | None:
+    """Parse one operator-free PowerShell external CLI command line into tokens.
+
+    Allows PowerShell backtick escapes (`` `n ``, `` `` ``, `` `" ``, `` `$ ``) and doubled
+    quotes (`""`, `''`) inside quoted strings while rejecting unquoted shell operators/metacharacters
+    and unescaped `$` / `$(...)` expansion inside double quotes. Returns `None` if unsafe or
+    unterminated.
+    """
+    tokens: list[str] = []
+    cur: list[str] = []
+    in_token = False
+    quote = ""
+    i = 0
+    n = len(segment)
+    while i < n:
+        ch = segment[i]
+        if quote == "'":
+            if ch == "'":
+                if i + 1 < n and segment[i + 1] == "'":
+                    cur.append("'")
+                    i += 2
+                    continue
+                quote = ""
+                i += 1
+                continue
+            cur.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "`":
+                if i + 1 >= n:
+                    return None
+                nxt = segment[i + 1]
+                cur.append(_PS_BACKTICK_ESCAPES.get(nxt, nxt))
+                i += 2
+                continue
+            if ch == "$":
+                return None
+            if ch == '"':
+                if i + 1 < n and segment[i + 1] == '"':
+                    cur.append('"')
+                    i += 2
+                    continue
+                quote = ""
+                i += 1
+                continue
+            cur.append(ch)
+            i += 1
+            continue
+        if ch in _PS_UNQUOTED_FORBIDDEN:
+            return None
+        if ch in " \t\r":
+            if in_token:
+                tokens.append("".join(cur))
+                cur = []
+                in_token = False
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            in_token = True
+            i += 1
+            continue
+        cur.append(ch)
+        in_token = True
+        i += 1
+    if quote:
+        return None
+    if in_token:
+        tokens.append("".join(cur))
+    return tokens
+
+
 def external_cli_tokens(command: str, repo: Path | None = None) -> tuple[str, list[str]] | None:
     """Classify a single, operator-free external/plugin CLI call into `(kind, tokens)`.
 
@@ -369,16 +464,24 @@ def external_cli_tokens(command: str, repo: Path | None = None) -> tuple[str, li
     """
     from mutation_guard import SHELL_LAUNDERING, _operator_text_any_shell, _split_segments, _tokens
 
-    segments = _split_segments(str(command or ""))
-    if not segments or len(segments) != 1:
-        return None
-    segment = _strip_call_operator(segments[0])
-    unquoted = _operator_text_any_shell(segment)
-    if unquoted is None or SHELL_LAUNDERING.search(unquoted) or re.search(r"[;&\n(){}]", unquoted):
-        return None
-    tokens = _tokens(segment)
-    if not tokens:
-        return None
+    if _is_windows_powershell():
+        segment = _strip_call_operator(str(command or "").strip())
+        if not segment:
+            return None
+        tokens = _parse_powershell_external_cli(segment)
+        if not tokens:
+            return None
+    else:
+        segments = _split_segments(str(command or ""))
+        if not segments or len(segments) != 1:
+            return None
+        segment = _strip_call_operator(segments[0])
+        unquoted = _operator_text_any_shell(segment)
+        if unquoted is None or SHELL_LAUNDERING.search(unquoted) or re.search(r"[;&\n(){}]", unquoted):
+            return None
+        tokens = _tokens(segment)
+        if not tokens:
+            return None
     raw_exe = str(tokens[0]).strip().strip("\"'")
     if not raw_exe or raw_exe.startswith("."):
         return None

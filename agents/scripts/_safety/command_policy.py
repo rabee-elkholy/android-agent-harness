@@ -758,6 +758,14 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
         return
     from integrations.external_write_policy import classify_external_cli, external_cli_tokens
     ext_cli = external_cli_tokens(command, repo=_engine.REPO)
+    is_clean_companion_cmd = False
+    try:
+        from companion_workspaces import evaluate_companion_command, match_companion_target
+        cwd_is_comp = bool(cwd is not None and match_companion_target(_engine.REPO, str(cwd))[0])
+        if cwd_is_comp or not _engine._audited_harness_command(command):
+            is_clean_companion_cmd = bool(evaluate_companion_command(_engine.REPO, command, cwd=cwd)[0])
+    except (ImportError, OSError, ValueError):
+        is_clean_companion_cmd = False
     for code, pattern in _engine.DANGEROUS:
         if pattern.search(command):
             if code == "agy_headless_loop_tos_guard" and not (
@@ -767,6 +775,8 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
             if code in ("tracker_write", "git_mutation", "raw_adb", "agy_headless_loop_tos_guard") and _engine._audited_harness_command(command):
                 continue
             if code == "tracker_write" and ext_cli is not None and ext_cli[0] in {"workspace", "twg", "service"}:
+                continue
+            if code == "tracker_write" and is_clean_companion_cmd:
                 continue
             if code == "tracker_write" and _is_read_only(command, _engine.REPO):
                 continue

@@ -747,6 +747,21 @@ def _main() -> None:
             if name == "search_web" and _self._enforce_search_web_parallel_cap(conversation or lead_conv):
                 return
             if name in ("view_file", "read_file", "read"):
+                read_target = str(args.get("AbsolutePath") or args.get("absolutePath") or _target(args) or "").strip()
+                if read_target:
+                    try:
+                        from companion_workspaces import match_companion_target
+                        ok_c, c_root, _ = match_companion_target(REPO, read_target)
+                        if ok_c and c_root is not None:
+                            _self.emit(
+                                "allow",
+                                f"Read permitted inside authorized companion workspace '{c_root.name}'.",
+                                tool=name,
+                                reason_code="COMPANION_WORKSPACE_READ_ALLOWED",
+                            )
+                            return
+                    except (ImportError, OSError, ValueError):
+                        pass
                 if lead_conv and _self._enforce_lead_anti_reread(lead_conv, name, args):
                     return
                 if not is_side_question:
