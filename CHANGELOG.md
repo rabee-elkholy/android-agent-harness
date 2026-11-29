@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.22] - 2026-11-29
+
+### Antigravity v2.36.0 / CLI v1.5.19 Quirk Gates & Nov 30 Deprecation
+
+- **Antigravity v2.36.0 / CLI v1.5.19 Metadata & Upstream-Gated Quirk Cleanup (`antigravity_runtime.py`, `platform_quirks.py`, `_safety/path_and_read_guard.py`, `session_forensics.py`, `_antigravity_stability_selftest.py`)**: Bumped `LATEST_KNOWN_ANTIGRAVITY_VERSIONS` to `app_version="2.36.0"` and `cli_version="1.5.19"`; split `#1667`/`#1828` corrupt JPEG / `file://` URI guard into `AGY_1667_CORRUPT_JPEG_POISON` with `fixed_upstream_in: {"antigravity_app": "2.36.0", "agy_cli": "1.5.18"}` and gated `_check_jpeg_integrity()` via `respect_upstream=True` while keeping `#1691` parallel image read cap (`<=6`) active across all versions; added `fixed_upstream_in: {"antigravity_app": "2.36.0", "agy_cli": "1.5.17"}` to `AGY_1722_ACP_ADC_60M_OAUTH_CANCEL` and gated `session_forensics.py` via `respect_upstream=True`; tightened `platform_quirks._matching_quirk_ids()` so explicit `issues` tuples take precedence over legacy key-name substrings; and registered `#203336` (`AGY_203336_ORCHESTRATOR_SUBAGENT_DOWNGRADE`) and `#206231`/`#206348` (`AGY_206231_CLI_CUSTOM_AGENT_QUOTA_4X`) quirks and hazard classifiers.
+- **Backward-Compatible Nov 30, 2026 Model Deprecation Hardening (`review_models.py`, `doctor/engine.py`, `antigravity_runtime.py`, `session_forensics.py`, `platform_quirks.py`, `_review_models_selftest.py`)**: Added `is_deprecated_antigravity_model()` and `deprecated_model_replacement()` covering `Gemini 3.8 Flash` and `Gemini 4 Argon` tokens/presets (including `hybrid-smart`) retiring on `2026-11-30` while preserving 100% backward compatibility for saved configs and historical evidence; registered `inherit-project` and `neon-dynamic-project` interactive choices so every recommended migration/fallback command resolves cleanly; added a dedicated `Deprecated Reviewer Models (Nov 30, 2026)` check in `HarnessDoctor` with one-line migration commands; marked retired quirks (`AGY_198333`, `AGY_198819`, `AGY_200467`) with `retired_on: "2026-11-30"`; and updated `antigravity_runtime.py` and `session_forensics.py` fallback remedies from `flash-argon-project` / `flash-project` to `hydrogen-dynamic-project` / `inherit-project`. Zero changes to `policy_vocab.py`.
+
 ## [1.5.21] - 2026-11-26
 
 ### Hybrid Host-Auxiliary Subagent Policy, Browser MCP & Companion Bridge Fixes
