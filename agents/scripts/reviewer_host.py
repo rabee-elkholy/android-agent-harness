@@ -90,8 +90,7 @@ def _is_blank_or_nul_line(line: str) -> bool:
 
 
 def _read_head_steps_file(read_path: Path, limit: int = 8) -> list[dict]:
-    if read_path.stat().st_size > 32 * 1024 * 1024:
-        raise ValidationError("reviewer transcript exceeds bounded inspection size")
+    # Streams only the first `limit` rows, so transcript length never blocks the user.
     rows: list[dict] = []
     with read_path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -122,20 +121,19 @@ def _head_steps(path: Path, limit: int = 8) -> list[dict]:
 
 
 def _read_steps_file(read_path: Path) -> list[dict]:
-    if read_path.stat().st_size > 32 * 1024 * 1024:
-        raise ValidationError("reviewer transcript exceeds bounded inspection size")
-    raw = read_path.read_text(encoding="utf-8", errors="replace")
+    # Conversation length is unbounded by policy: stream line by line instead of
+    # refusing large transcripts, so long sessions are never blocked by size alone.
     rows = []
-    lines = raw.splitlines()
-    for index, line in enumerate(lines):
-        if _is_blank_or_nul_line(line):
-            continue
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            if index == len(lines) - 1 and not raw.endswith("\n"):
-                break  # The host is still appending this line; it proves nothing yet.
-            raise ValidationError("invalid reviewer host transcript")
+    with read_path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if _is_blank_or_nul_line(line):
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                if not line.endswith("\n") and not fh.readline():
+                    break  # The host is still appending this line; it proves nothing yet.
+                raise ValidationError("invalid reviewer host transcript")
     if any(not isinstance(row, dict) for row in rows):
         raise ValidationError("invalid reviewer host transcript")
     return rows
@@ -168,8 +166,7 @@ def _load_ledger(run: dict, path: Path) -> dict:
 
 
 def _iter_identity_messages_file(read_path: Path):
-    if read_path.stat().st_size > 32 * 1024 * 1024:
-        raise ValidationError("reviewer transcript exceeds bounded inspection size")
+    # Streams and stops after a bounded message count; no total-size refusal.
     count = 0
     with read_path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:

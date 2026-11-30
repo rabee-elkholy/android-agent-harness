@@ -1545,6 +1545,22 @@ class AntigravityAuditRegressionTests(unittest.TestCase):
             self.assertEqual("dispatch", next(messages))
             messages.close()
 
+    def test_antigravity_long_conversation_transcript_is_never_refused_by_size(self):
+        """Conversation length is unbounded: oversized transcripts must not fail the safety hook closed."""
+        import reviewer_host
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "transcript.jsonl"
+            head = {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hi"}
+            tail = {"source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "late"}
+            with path.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(head) + "\n")
+                fh.write((" " * 1023 + "\n") * (40 * 1024))  # ~40 MiB of blank padding rows
+                fh.write(json.dumps(tail) + "\n")
+            self.assertGreater(path.stat().st_size, 32 * 1024 * 1024)
+            self.assertEqual([head], reviewer_host._head_steps(path, limit=1))
+            self.assertEqual([head, tail], reviewer_host._steps(path, prefer_full=False))
+            self.assertEqual(["late"], list(reviewer_host.identity_messages(path)))
+
     def test_antigravity_bound_reviewer_rechecks_identity_without_reading_history_or_relocking(self):
         import reviewer_host as host
         with tempfile.TemporaryDirectory() as td:
