@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.25] - 2026-11-30
+
+### Unbounded Conversation Length for Reviewer Transcript Inspection
+
+- **No Forced Conversation Length Limit (`reviewer_host.py`, `_critical_safety_selftest.py`)**: Removed the 32 MiB transcript size cap that raised `reviewer transcript exceeds bounded inspection size` and caused the safety hook to fail closed (denying every `run_command`) once a long Antigravity conversation's `transcript.jsonl` grew past the cap; `/compact` could not recover because it does not shrink the on-disk transcript. Full transcript reads now stream line by line, head and identity scans remain count-bounded, and malformed-transcript validation is unchanged. Added a regression test proving a ~40 MiB transcript is inspected without refusal.
+
 ## [1.5.24] - 2026-11-29
 
 ### PowerShell CLIs, Read-Only Curl/Git Remote & Companion Isolation
