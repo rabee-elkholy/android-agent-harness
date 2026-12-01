@@ -782,6 +782,17 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
                 continue
             if code == "git_mutation" and _engine._read_only_git_branch_command(command):
                 continue
+            if code == "git_mutation" and is_clean_companion_cmd:
+                try:
+                    from companion_workspaces import classify_companion_git_command
+                    comp_git = classify_companion_git_command(_engine.REPO, command, cwd=cwd)
+                except (ImportError, OSError, ValueError):
+                    comp_git = None
+                if comp_git is not None:
+                    comp_decision, comp_reason = comp_git
+                    comp_code = "COMPANION_GIT_DESTRUCTIVE" if comp_decision == "deny" else "COMPANION_GIT_CONFIRM"
+                    _engine.emit(comp_decision, comp_reason, tool="run_command", command=command, reason_code=comp_code, task_id=active_tid)
+                    return
             if code in ("raw_adb", "adb_destructive") and _engine._read_only_adb_command(command):
                 continue
             if code == "signoff_authority" and _authorized_conversation_device_signoff(command):

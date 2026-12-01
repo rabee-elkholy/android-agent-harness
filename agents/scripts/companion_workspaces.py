@@ -373,6 +373,162 @@ def evaluate_companion_command(
     return True, matched_root, f"Command cleanly scoped to authorized companion workspace '{matched_root.name}'."
 
 
+# Companion (server/backend) Git: ordinary history writes ask the developer through the host
+# permission prompt; irreversible or history-rewriting operations stay denied. The primary
+# Android repository keeps its unconditional `git_mutation` denial.
+_COMPANION_GIT_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\r?\n)\s*")
+_COMPANION_GIT_FORBIDDEN_SYNTAX_RE = re.compile(r"(?<![0-9])>|<|\||`|\$\(|\$\{|@\(")
+_CD_COMMANDS = {"cd", "set-location", "sl", "chdir", "pushd"}
+_GIT_FORCE_ASK_SUBS = {"push", "pull", "fetch", "merge", "remote"}
+_GIT_ASK_SUBS = {"add", "commit", "checkout", "switch", "stash", "tag", "branch", "restore", "reset", "rm", "mv"}
+_GIT_DENY_SUBS = {"clean", "rebase", "gc", "prune", "update-index", "worktree", "am", "apply", "config", "filter-branch", "filter-repo", "replace"}
+
+
+def _strip_quotes(token: str) -> str:
+    token = token.strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+        return token[1:-1]
+    return token
+
+
+def _split_segment(segment: str) -> list[str]:
+    return [_strip_quotes(t) for t in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', segment)]
+
+
+def _resolve_inside(root: Path, base: Path, raw: str) -> bool:
+    try:
+        target = Path(raw)
+        target = (target if target.is_absolute() else base / target).resolve()
+        return target == root or target.is_relative_to(root)
+    except (OSError, ValueError):
+        return False
+
+
+def _git_destructive_reason(sub: str, args: list[str]) -> str:
+    low = [a.lower() for a in args]
+    flags = set(low)
+    if sub in _GIT_DENY_SUBS:
+        return f"`git {sub}` rewrites history or deletes data irreversibly."
+    if sub == "push":
+        if flags & {"-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "-d", "--prune"}:
+            return "Force, mirror, delete, or prune pushes are irreversible on the shared remote."
+        if any(a.startswith(("--force", "+")) or (a.startswith(":") and len(a) > 1) for a in low if not a.startswith("-o")):
+            return "Force refspecs (`+ref`) and remote ref deletion (`:ref`) are irreversible."
+    if sub == "reset" and flags & {"--hard", "--merge", "--keep"}:
+        return "`git reset --hard/--merge/--keep` discards work irreversibly."
+    if sub in {"checkout", "switch"} and (flags & {"-f", "--force", "--discard-changes", "-B", "-C"} or "--" in low or "." in low):
+        return "Checkout/switch that discards local changes is irreversible."
+    if sub == "restore" and (flags & {"--worktree", "-W"} or not flags & {"--staged", "-S"}):
+        return "`git restore` of the working tree discards local changes irreversibly; only `--staged` is allowed."
+    if sub == "rm" and "--cached" not in flags:
+        return "`git rm` without `--cached` deletes working files; use `git rm --cached`."
+    if sub == "stash" and low[:1] and low[0] in {"drop", "clear"}:
+        return "`git stash drop/clear` deletes stashed work irreversibly."
+    if sub == "branch" and flags & {"-d", "-D", "--delete", "-f", "--force", "-M", "-C", "-m", "--move", "--copy"}:
+        return "Deleting, force-moving, or renaming branches is blocked; create branches only."
+    if sub == "tag" and flags & {"-d", "--delete", "-f", "--force"}:
+        return "Deleting or force-moving tags is blocked."
+    if sub == "remote" and low[:1] and low[0] in {"remove", "rm", "rename", "prune"}:
+        return "Removing, renaming, or pruning remotes is blocked."
+    return ""
+
+
+def _mask_quoted(command: str) -> str:
+    """Same-length copy with quoted content blanked, so separators inside messages are ignored."""
+    return re.sub(r'"[^"]*"|\'[^\']*\'', lambda m: m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], command)
+
+
+def _split_segments(command: str) -> list[str]:
+    masked = _mask_quoted(command)
+    out: list[str] = []
+    start = 0
+    for m in _COMPANION_GIT_SEGMENT_SPLIT_RE.finditer(masked):
+        out.append(command[start:m.start()])
+        start = m.end()
+    out.append(command[start:])
+    return [s.strip() for s in out if s.strip()]
+
+
+def classify_companion_git_command(
+    repo: Path,
+    command: str,
+    *,
+    cwd: Path | None = None,
+) -> tuple[str, str] | None:
+    """Classify a Git mutation cleanly scoped to an authorized companion workspace.
+
+    Returns `None` when the command is not a pure companion Git command (the caller keeps the
+    unconditional `git_mutation` denial), `("deny", reason)` for irreversible operations, or
+    `("ask"|"force_ask", reason)` so the developer confirms ordinary writes in the host prompt.
+    """
+    ok, root, _reason = evaluate_companion_command(repo, command, cwd=cwd)
+    if not ok or root is None:
+        return None
+    stripped = command.replace("2>&1", "")
+    if _COMPANION_GIT_FORBIDDEN_SYNTAX_RE.search(_mask_quoted(stripped)):
+        return None
+    base: Path | None = None
+    if cwd is not None:
+        try:
+            cwd_res = Path(cwd).resolve()
+            if cwd_res == root or cwd_res.is_relative_to(root):
+                base = cwd_res
+        except (OSError, ValueError):
+            base = None
+    decision = ""
+    subs: list[str] = []
+    for segment in _split_segments(stripped.strip()):
+        tokens = _split_segment(segment)
+        if not tokens:
+            continue
+        head = tokens[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        if head in _CD_COMMANDS:
+            dest = [t for t in tokens[1:] if not t.startswith("-")]
+            if len(dest) != 1 or not _resolve_inside(root, base or root, dest[0]):
+                return None
+            base = Path(dest[0]) if Path(dest[0]).is_absolute() else (base or root) / dest[0]
+            base = base.resolve()
+            continue
+        if head != "git":
+            return None
+        idx = 1
+        git_base = base
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            opt = tokens[idx]
+            if opt == "-C" and idx + 1 < len(tokens):
+                if not _resolve_inside(root, git_base or root, tokens[idx + 1]):
+                    return None
+                git_base = root
+                idx += 2
+            elif opt in {"--no-pager", "-P"}:
+                idx += 1
+            else:
+                return ("deny", f"Git global option `{opt}` (config/alias/path injection) is blocked in companion workspaces.")
+        if git_base is None or idx >= len(tokens):
+            return None
+        sub = tokens[idx].lower()
+        args = tokens[idx + 1:]
+        destructive = _git_destructive_reason(sub, args)
+        if destructive:
+            return ("deny", f"COMPANION_GIT_DESTRUCTIVE: {destructive} Ask the developer to run it themselves.")
+        if sub in _GIT_FORCE_ASK_SUBS and not (sub == "remote" and not (args[:1] and args[0].lower() in {"add", "set-url"})):
+            decision = "force_ask"
+        elif sub in _GIT_ASK_SUBS:
+            decision = decision or "ask"
+        else:
+            # Read-only or unknown subcommands mixed into the chain: unknown writes stay denied.
+            if sub not in {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "remote", "describe", "shortlog", "blame"}:
+                return None
+        subs.append(sub)
+    if not decision:
+        return None
+    return (
+        decision,
+        f"COMPANION_GIT_CONFIRM: `git {' / '.join(dict.fromkeys(subs))}` in companion workspace '{root.name}' "
+        "needs your confirmation. The primary Android repository keeps Git developer-owned.",
+    )
+
+
 def add_companion_workspace(
     repo: Path,
     target_path: str,

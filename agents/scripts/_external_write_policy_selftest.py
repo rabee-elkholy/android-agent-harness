@@ -608,9 +608,32 @@ class ExternalWritePolicyTests(unittest.TestCase):
             self.plan("AWAITING_DEVELOPER_APPROVAL")
             res_srv = self.command(f'npm --prefix "{comp_root}" test -- -t "update linear sync"')
             self.assertEqual("allow", res_srv["decision"], res_srv)
-            # Companion Git mutations remain strictly blocked!
-            self.assertEqual("deny", self.command(f'git -C "{comp_root}" commit -m "x"')["decision"])
-            self.assertEqual("deny", self.command(f'git -C "{comp_root}" push')["decision"])
+            # Companion Git: ordinary writes ask the developer; irreversible operations stay denied.
+            for ask_cmd, expected in (
+                (f'git -C "{comp_root}" add -A', "ask"),
+                (f'git -C "{comp_root}" commit -m "feat: x; y | z > w"', "ask"),
+                (f'cd "{comp_root}"; git add . ; git commit -m "fix: api"', "ask"),
+                (f'cd "{comp_root}" && git push origin dev', "force_ask"),
+                (f'git -C "{comp_root}" pull', "force_ask"),
+                (f'git -C "{comp_root}" restore --staged src/index.ts', "ask"),
+            ):
+                with self.subTest(cmd=ask_cmd):
+                    self.assertEqual(expected, self.command(ask_cmd)["decision"], ask_cmd)
+            for bad in (
+                "push --force", "push -f origin dev", "push origin +dev", "push origin :dev", "push --delete origin dev",
+                "reset --hard HEAD~1", "clean -fdx", "rebase -i HEAD~3", "checkout -- .", "restore src/index.ts",
+                "rm src/index.ts", "stash drop", "branch -D dev", "tag -d v1", "remote remove origin",
+                "-c core.hooksPath=x commit -m y", "config user.name x",
+            ):
+                with self.subTest(bad=bad):
+                    self.assertEqual("deny", self.command(f'git -C "{comp_root}" {bad}')["decision"], bad)
+            # Mixed or escaping chains keep the unconditional denial.
+            self.assertEqual("deny", self.command(f'git -C "{comp_root}" add . ; git commit -m x')["decision"])
+            self.assertEqual("deny", self.command(f'cd "{comp_root}"; cd ..; git commit -m x')["decision"])
+            self.assertEqual("deny", self.command(f'git -C "{comp_root}" add . ; npm publish')["decision"])
+            # The primary Android repository keeps Git developer-owned.
+            self.assertEqual("deny", self.command('git commit -m "x"')["decision"])
+            self.assertEqual("deny", self.command(f'git -C "{self.repo}" commit -m "x"')["decision"])
             # Companion file reads pass directly without Android anti-reread/scope tracking
             res_read = self._run(ENGINE, {"toolCall": {"name": "view_file", "args": {"AbsolutePath": str(srv_file)}}})
             self.assertEqual("allow", res_read["decision"], res_read)

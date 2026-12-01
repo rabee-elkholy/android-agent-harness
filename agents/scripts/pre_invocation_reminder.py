@@ -265,7 +265,7 @@ def _compact_message() -> str:
             comp_names = ", ".join(str(c.get("label") or Path(str(c.get("path") or "")).name) for c in comp_entries[:4])
             companion_tag = (
                 f" [Companion Workspace Isolation ({comp_names}): Android/Harness rules, plans, and gates apply ONLY to the primary Android repo; "
-                "work on companion/server repo(s) directly with general coding & testing standards only — Git mutations stay developer-owned everywhere.]"
+                "work on companion/server repo(s) directly with general coding & testing standards only — primary-repo Git stays developer-owned; companion Git add/commit/push asks the developer to confirm, destructive Git stays denied.]"
             )
     except (ImportError, OSError, ValueError):
         companion_tag = ""

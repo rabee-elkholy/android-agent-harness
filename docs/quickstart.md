@@ -109,6 +109,6 @@ python .agents/harness.py web-apply --source developer_terminal --proof-referenc
 
 ### Core Invariants
 - **At most three disjoint live tasks per worktree**: Reserve explicit files for each task; pending and ready tasks count. Use `python .agents/harness.py task switch --task-id <id>` to select focus. A fourth task is blocked until one is delivered or cancelled.
-- **Model never executes Git mutations**: Git operations are strictly developer-owned.
+- **Model never executes Git mutations in the Android repository**: Git operations there are strictly developer-owned. In a registered companion/server workspace, `add`/`commit`/`push` run only after you confirm the host permission prompt; destructive Git stays denied.
 - **Lineage enforcement**: Validated handoff checkpoints and verified disjoint sibling commits are accepted; unrelated or mixed unverified commits remain lineage violations.
 - **Final review required**: Even when all phase reviews pass cleanly, final integration review remains required.

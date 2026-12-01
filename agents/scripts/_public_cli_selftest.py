@@ -3997,11 +3997,19 @@ class TestV1520CompanionWorkspaces(unittest.TestCase):
                     "toolArgs": {"CommandLine": f'python -c "open(r\'{android_repo}/app/src/main/kotlin/App.kt\')"', "Cwd": str(backend_repo)},
                 })),
             )
+            # Companion `git push` now asks the developer every time (force_ask); force-push stays denied.
+            self.assertEqual(
+                "force_ask",
+                self._decision(self._run_hook(android_repo, {
+                    "toolName": "run_command",
+                    "toolArgs": {"CommandLine": "git push origin main", "Cwd": str(backend_repo)},
+                })),
+            )
             self.assertEqual(
                 "deny",
                 self._decision(self._run_hook(android_repo, {
                     "toolName": "run_command",
-                    "toolArgs": {"CommandLine": "git push origin main", "Cwd": str(backend_repo)},
+                    "toolArgs": {"CommandLine": "git push --force origin main", "Cwd": str(backend_repo)},
                 })),
             )
             self.assertEqual(
