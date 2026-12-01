@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.26] - 2026-12-01
+
+### Confirm-Gated Git Writes in Companion Workspaces
+
+- **Companion Git with Developer Confirmation (`companion_workspaces.py`, `_safety/command_policy.py`, `_external_write_policy_selftest.py`, `_public_cli_selftest.py`)**: Added `classify_companion_git_command()` so Git commands cleanly scoped to a companion/server workspace registered via `workspace add` (by `Cwd`, a leading `cd <companion>`, or `git -C <companion>`) no longer hard-fail with `git_mutation`: `add`, `commit`, `checkout`/`switch`, `stash`, `tag`/`branch` creation, `restore --staged`, `rm --cached`, and `mv` return `ask`, while `push`, `pull`, `fetch`, `merge`, and `remote add`/`set-url` return `force_ask` so every network/shared write prompts. Force/mirror/delete/prune pushes, `+ref`/`:ref` refspecs, `reset --hard`, `clean`, `rebase`, `gc`, `config`, `-c` injection, working-tree `restore`/`checkout -- .`, `rm` without `--cached`, `stash drop`/`clear`, and branch/tag/remote deletion stay denied. Quoted commit messages may contain `;`, `|`, or `>`; mixed chains, escaping `cd`, non-Git segments, and the primary Android repository keep the unconditional denial.
+- **Rules & Docs (`harness-rules.md`, `GEMINI.md.template`, `pre_invocation_reminder.py`, `docs/quickstart.md`)**: Primary-repo Git stays developer-owned; companion Git writes are documented as confirm-gated.
+
 ## [1.5.25] - 2026-11-30
 
 ### Unbounded Conversation Length for Reviewer Transcript Inspection
