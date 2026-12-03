@@ -298,7 +298,9 @@ class WorkflowInsightTests(unittest.TestCase):
 
             self.assertIn("**Approved Approach**:", bug_brief)
             self.assertIn("**Approved Approach**:", sec_brief)
-            self.assertNotIn("Goldfish Epistemic Independence", bug_brief)
+            # When spec-compliance-agent is routed, it owns plan completeness exclusively while bug-test operates under Goldfish independence
+            self.assertNotIn("Goldfish Epistemic Independence", spec_brief)
+            self.assertIn("Goldfish Epistemic Independence (Blind Specialist Evaluation)", bug_brief)
             self.assertIn("Goldfish Epistemic Independence (Blind Specialist Evaluation)", sec_brief)
             self.assertIn("Goldfish Epistemic Independence (Blind Specialist Evaluation)", conv_brief)
             self.assertIn("Graph-Discovered Existing Reuse Candidates", conv_brief)
@@ -306,7 +308,10 @@ class WorkflowInsightTests(unittest.TestCase):
             self.assertNotIn("Graph-Discovered Existing Reuse Candidates", sec_brief)
             self.assertIn("F-SEC-1", sec_brief)
             self.assertNotIn("F-BUG-1", sec_brief)
-            self.assertIn("F-SEC-1", bug_brief)
+            self.assertIn("F-BUG-1", bug_brief)
+            self.assertNotIn("F-SEC-1", bug_brief)
+            self.assertIn("F-SEC-1", spec_brief)
+            self.assertIn("F-BUG-1", spec_brief)
 
     def test_plan_readiness_and_reuse_discovery_without_changing_plan_hash(self):
         from _graph_core import GraphEngine

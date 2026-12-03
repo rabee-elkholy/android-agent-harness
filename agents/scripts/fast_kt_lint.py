@@ -1939,6 +1939,86 @@ def find_unreferenced_new_declarations(
     return findings
 
 
+_GSON_IMPORT_RE = re.compile(r"(?m)^[ \t]*import[ \t]+com\.google\.gson\.")
+_DATA_CLASS_HEADER_RE = re.compile(r"\bdata\s+class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_PROCESS_DEATH_REMEMBER_RE = re.compile(
+    r"\b(?:val|var)\s+(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?:by|=)\s*remember\s*\{\s*mutable(?:Int|Long|Float|Double)?StateOf\s*\("
+)
+_USER_INPUT_STATE_VAR_RE = re.compile(
+    r"(?:query|search|email|phone|password|otp|pin|code|input|text|note|notes|comment|title|name|address|selectedTab|tabIndex|currentStep|stepIndex|pageIndex|filter)",
+    re.IGNORECASE,
+)
+
+
+def find_release_and_lifecycle_advisories(
+    file_path: Path,
+    text: str,
+    modified_lines: set[int] | None = None,
+) -> list[dict]:
+    """Return non-blocking advisories for R8/ProGuard Gson DTO hazards and Compose process-death state."""
+    posix = file_path.as_posix().lower()
+    if (
+        "/test/" in posix
+        or "/androidtest/" in posix
+        or "/commontest/" in posix
+        or "/androidhosttest/" in posix
+        or "/jvmtest/" in posix
+        or file_path.name.endswith("Test.kt")
+    ):
+        return []
+
+    advisories: list[dict] = []
+    lines = text.splitlines()
+    clean_lines = _strip_kotlin_comments_preserve_lines(text).splitlines()
+    has_gson = bool(_GSON_IMPORT_RE.search(text))
+
+    # 1) R8/ProGuard safety for Gson data classes without @SerializedName / @Keep / @Serializable
+    if has_gson:
+        for idx, cl in enumerate(clean_lines, 1):
+            if modified_lines is not None and idx not in modified_lines:
+                continue
+            m = _DATA_CLASS_HEADER_RE.search(cl)
+            if not m:
+                continue
+            cls_name = m.group(1)
+            # Inspect up to 4 preceding lines for @Keep / @Serializable / @JsonClass and up to 25 lines of constructor
+            pre_block = "\n".join(clean_lines[max(0, idx - 5):idx])
+            ctor_block = "\n".join(clean_lines[idx - 1:min(len(clean_lines), idx + 25)])
+            if any(tok in pre_block for tok in ("@Keep", "@Serializable", "@JsonClass")):
+                continue
+            if "@SerializedName" not in ctor_block and "val " in ctor_block:
+                advisories.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "type": "R8_UNANNOTATED_GSON_DTO",
+                    "msg": (
+                        f"Gson data class '{cls_name}' has no @SerializedName/@Keep/@Serializable annotation; "
+                        "R8 release shrinking will obfuscate field names and break JSON parsing unless protected in proguard-rules.pro."
+                    ),
+                })
+
+    # 2) Compose process-death state advisory for user-entered/navigation remember { mutableStateOf(...) }
+    if "@Composable" in text:
+        for idx, cl in enumerate(clean_lines, 1):
+            if modified_lines is not None and idx not in modified_lines:
+                continue
+            m = _PROCESS_DEATH_REMEMBER_RE.search(cl)
+            if not m:
+                continue
+            var_name = m.group("var")
+            if _USER_INPUT_STATE_VAR_RE.search(var_name):
+                advisories.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "type": "PROCESS_DEATH_REMEMBER_STATE",
+                    "msg": (
+                        f"Compose state '{var_name}' uses remember {{ mutableStateOf(...) }} which is lost on Android process death / configuration change; "
+                        "prefer rememberSaveable or SavedStateHandle if this holds user input or flow progress."
+                    ),
+                })
+    return advisories
+
+
 def count_code_lines(lines: list[str]) -> int:
     """Count pure non-blank Kotlin code lines, excluding KDoc (`/** ... */`), block (`/* ... */`, nested), and `//` comments.
 
@@ -2313,6 +2393,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     kdoc_advisories = []
     unused_advisories = []
     size_advisories = []
+    release_state_advisories = []
     strict_kdoc = bool(args.strict_kdoc or os.environ.get("HARNESS_STRICT_KDOC") == "1")
     strict_unused = bool(args.strict_unused or os.environ.get("HARNESS_STRICT_UNUSED") == "1")
     eff_scan_repo = eff_repo if args.files else REPO
@@ -2320,15 +2401,19 @@ def _main_impl(argv: list[str] | None = None) -> int:
         mod_set = modified_lines_map.get(path)
         all_issues.extend(lint_file(path, modified_lines=mod_set))
         kt_lines: list[str] | None = None
-        if strict_kdoc or (mod_set is not None and len(mod_set) > 0):
+        kt_raw: str | None = None
+        if strict_kdoc or mod_set is None or len(mod_set) > 0 or args.all:
             try:
                 kt_raw = path.read_text(encoding="utf-8", errors="replace")
                 kt_lines = kt_raw.splitlines()
-                found_kdoc = find_missing_architectural_kdoc(path, kt_raw, mod_set)
-                if strict_kdoc:
-                    all_issues.extend(found_kdoc)
-                else:
-                    kdoc_advisories.extend(found_kdoc)
+                if strict_kdoc or (mod_set is not None and len(mod_set) > 0):
+                    found_kdoc = find_missing_architectural_kdoc(path, kt_raw, mod_set)
+                    if strict_kdoc:
+                        all_issues.extend(found_kdoc)
+                    else:
+                        kdoc_advisories.extend(found_kdoc)
+                if mod_set is None or len(mod_set) > 0 or args.all:
+                    release_state_advisories.extend(find_release_and_lifecycle_advisories(path, kt_raw, mod_set))
             except OSError:
                 pass
         base_lines = None if args.all else _baseline_line_count(eff_scan_repo, path, baseline_dir)
@@ -2368,6 +2453,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
     for s_adv in size_advisories[:20]:
         rel_s = _safe_rel(s_adv["file"]).replace("\\", "/")
         print(f"[LARGE-FILE-ADVISORY] {rel_s}:{s_adv['line']} -> {s_adv['msg']}")
+    for rs_adv in release_state_advisories[:20]:
+        rel_rs = _safe_rel(rs_adv["file"]).replace("\\", "/")
+        tag = "RELEASE-ADVISORY" if rs_adv["type"] == "R8_UNANNOTATED_GSON_DTO" else "STATE-ADVISORY"
+        print(f"[{tag}] {rel_rs}:{rs_adv['line']} -> {rs_adv['msg']}")
 
     if not all_issues:
         print("[SUCCESS] Fast Kotlin Lint passed! 0 syntax/architectural violations detected.")

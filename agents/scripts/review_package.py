@@ -762,6 +762,18 @@ def generate_task_brief(
         brief_lines.append(
             "- **UI Paradigm, Theme & RTL Layout Audit**: Verify touched UI files preserve the screen's existing UI paradigm (never mix unrequested XML-to-Compose rewrites), use design-system/theme tokens rather than hardcoded colors, and enforce bidirectional RTL layout hygiene (`padding(start/end)` / `Arrangement.spacedBy` / `Icons.AutoMirrored` in Compose; `paddingStart`/`paddingEnd`, `layout_marginStart`/`layout_marginEnd`, and `android:autoMirrored=\"true\"` on directional drawables in XML)."
         )
+    if ({"COMPOSE_UI", "XML_UI", "NAVIGATION"} & set(expected_surfaces)) and reviewer == "arch-regression-reviewer-agent":
+        brief_lines.append(
+            "- **Process Death, SavedState & Android 15/16 Edge-to-Edge Audit**: Verify user-entered form/wizard state and navigation arguments survive process death and configuration changes (`SavedStateHandle` / `rememberSaveable`), and that touched screens apply `WindowInsets` (`Scaffold` `innerPadding`, `safeDrawingPadding`, `imePadding`) without content clipping under Android 15/16 mandatory Edge-to-Edge."
+        )
+    if ({"NETWORK", "PERSISTENCE", "BUILD_CONFIG"} & set(expected_surfaces)) and reviewer in ("bug-test-reviewer-agent", "security-perf-reviewer-agent"):
+        brief_lines.append(
+            "- **R8 / ProGuard & Serialization Release Audit**: Verify new/changed DTOs, enums, `@Serializable` navigation routes, and Gson/Moshi/Kotlinx Serialization models survive R8 release minification (`@SerializedName`, `@Keep`, `@Serializable`, or explicit `proguard-rules.pro` rules) without reflection or obfuscation crashes."
+        )
+    if any("/src/commonmain/" in p.lower() for p in changed_paths) and reviewer in ("arch-regression-reviewer-agent", "bug-test-reviewer-agent"):
+        brief_lines.append(
+            "- **Compose Multiplatform (`commonMain`) Audit**: Verify shared code uses multiplatform-safe resources (`org.jetbrains.compose.resources.*`), time/formatting/UUID APIs (no `java.*`/`android.*`/`LocalContext`/`androidx.compose.ui.res.*` leaks), and compatible `expect`/`actual` contracts."
+        )
     delta_files = [str(f) for f in ((policy.get("fix_delta") or {}).get("files") or []) if str(f).strip()]
     if delta_files:
         brief_lines.append("- **Follow-Up Delta Files (Modified Since Prior Run — Focus Here First, Full Absolute Paths)**:")
@@ -787,8 +799,12 @@ def generate_task_brief(
         ])
 
     routed = set(policy.get("reviewers") or [])
-    completeness_owner = "bug-test-reviewer-agent" if "bug-test-reviewer-agent" in routed else "arch-regression-reviewer-agent"
-    if reviewer in (completeness_owner, "spec-compliance-agent"):
+    completeness_owner = (
+        "spec-compliance-agent"
+        if "spec-compliance-agent" in routed
+        else ("bug-test-reviewer-agent" if "bug-test-reviewer-agent" in routed else "arch-regression-reviewer-agent")
+    )
+    if reviewer == completeness_owner:
         # Real app: a task reached the commit question with half its approved approach undone (the paywall
         # part was postponed) and every reviewer passed it; nobody was shown the approach.
         brief_lines.extend([

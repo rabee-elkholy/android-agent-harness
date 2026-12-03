@@ -134,23 +134,122 @@ def _active_task_directory(repo: Path) -> Path | None:
         return None
 
 
+def _foreground_service_issues(now_text: str, before_text: str) -> list[str]:
+    """Detect Android 14+ foreground-service manifest errors newly introduced in the diff."""
+    try:
+        now_root = ET.fromstring(now_text)
+    except ET.ParseError:
+        return []
+    try:
+        before_root = ET.fromstring(before_text) if before_text.strip() else None
+    except ET.ParseError:
+        before_root = None
+
+    def _uses_permissions(root: ET.Element | None) -> set[str]:
+        if root is None:
+            return set()
+        return {
+            (el.get(f"{ANDROID}name") or "").strip()
+            for el in root.iter("uses-permission")
+            if (el.get(f"{ANDROID}name") or "").strip()
+        }
+
+    def _blank_fgs_services(root: ET.Element | None) -> set[str]:
+        if root is None:
+            return set()
+        bad: set[str] = set()
+        for el in root.iter("service"):
+            fgs_attr = el.get(f"{ANDROID}foregroundServiceType")
+            if fgs_attr is not None and not fgs_attr.strip():
+                bad.add((el.get(f"{ANDROID}name") or "<unnamed-service>").strip())
+        return bad
+
+    issues: list[str] = []
+    now_perms = _uses_permissions(now_root)
+    before_perms = _uses_permissions(before_root)
+    has_base_fgs_now = "android.permission.FOREGROUND_SERVICE" in now_perms
+    has_base_fgs_before = "android.permission.FOREGROUND_SERVICE" in before_perms
+    has_typed_fgs_now = any(p.startswith("android.permission.FOREGROUND_SERVICE_") for p in now_perms)
+    if has_base_fgs_now and not has_base_fgs_before and not has_typed_fgs_now:
+        issues.append(
+            "FOREGROUND_SERVICE_TYPE_PERMISSION_MISSING: newly added android.permission.FOREGROUND_SERVICE "
+            "without a specific android.permission.FOREGROUND_SERVICE_<TYPE> permission (crashes with SecurityException on Android 14+ API 34+)"
+        )
+    newly_blank = sorted(_blank_fgs_services(now_root) - _blank_fgs_services(before_root))
+    for svc_name in newly_blank:
+        issues.append(
+            f"BLANK_FOREGROUND_SERVICE_TYPE: <service android:name=\"{svc_name}\"> declares empty android:foregroundServiceType"
+        )
+    return issues
+
+
+def _android16_orientation_lock_advisories(now_text: str, before_text: str) -> list[str]:
+    """Return non-blocking advisories for newly added orientation/resizeable locks ignored on Android 16 large screens."""
+    try:
+        now_root = ET.fromstring(now_text)
+    except ET.ParseError:
+        return []
+    try:
+        before_root = ET.fromstring(before_text) if before_text.strip() else None
+    except ET.ParseError:
+        before_root = None
+
+    def _locked_activities(root: ET.Element | None) -> dict[str, str]:
+        if root is None:
+            return {}
+        locked: dict[str, str] = {}
+        for el in root.iter("activity"):
+            name = (el.get(f"{ANDROID}name") or "").strip()
+            if not name:
+                continue
+            orient = (el.get(f"{ANDROID}screenOrientation") or "").strip().lower()
+            resizeable = (el.get(f"{ANDROID}resizeableActivity") or "").strip().lower()
+            reasons = []
+            if orient and orient not in ("unspecified", "fulluser", "fullsensor", "user"):
+                reasons.append(f"screenOrientation={orient}")
+            if resizeable == "false":
+                reasons.append("resizeableActivity=false")
+            if reasons:
+                locked[name] = ", ".join(reasons)
+        return locked
+
+    now_locked = _locked_activities(now_root)
+    before_locked = _locked_activities(before_root)
+    return [
+        f"<activity {name} ({detail})>"
+        for name, detail in sorted(now_locked.items())
+        if before_locked.get(name) != detail
+    ]
+
+
 def check(repo: Path, paths: list[str], accepted: set[str] | None = None) -> tuple[bool, str]:
     if accepted is None:
         directory = _active_task_directory(repo)
         accepted = accepted_names(directory) if directory else set()
     findings = newly_open_components(repo, paths, accepted)
+    fgs_findings: list[str] = []
+    advisories: list[str] = []
+    for rel in sorted(p for p in paths if p.endswith("AndroidManifest.xml")):
+        mf = repo / rel
+        if not mf.is_file():
+            continue
+        now_text = mf.read_text(encoding="utf-8", errors="replace")
+        before_text = _head_text(repo, rel)
+        for item in _foreground_service_issues(now_text, before_text):
+            fgs_findings.append(f"{rel}: {item}")
+        for item in partially_protected_providers(now_text):
+            advisories.append(f"{rel}: <provider {item}>")
+        for item in _android16_orientation_lock_advisories(now_text, before_text):
+            advisories.append(
+                f"{rel}: {item} (Android 16 API 36 ignores orientation/resizability locks on large screens >=600dp; ensure adaptive layout)"
+            )
+    if fgs_findings and not findings:
+        return False, "; ".join(fgs_findings)
     if not findings:
-        advisories: list[str] = []
-        for rel in sorted(p for p in paths if p.endswith("AndroidManifest.xml")):
-            mf = repo / rel
-            if mf.is_file():
-                for item in partially_protected_providers(mf.read_text(encoding="utf-8", errors="replace")):
-                    advisories.append(f"{rel}: <provider {item}>")
         if advisories:
             return True, (
                 "no newly exported component without a permission "
-                "(ADVISORY — one-sided ContentProvider permission on " + "; ".join(advisories)
-                + ": verify unguarded read/write entry points throw SecurityException/UnsupportedOperationException or add full permission)"
+                "(ADVISORY — " + "; ".join(advisories) + ")"
             )
         return True, "no newly exported component without a permission"
     receiver_note = ""
@@ -161,8 +260,9 @@ def check(repo: Path, paths: list[str], accepted: set[str] | None = None) -> tup
             "other apps must target the package (Intent.setPackage or an explicit component), so tell the developer "
             "and put it in the phone checks."
         )
+    extra_fgs = ("; " + "; ".join(fgs_findings)) if fgs_findings else ""
     return False, (
-        "EXPORTED_COMPONENT_WITHOUT_PERMISSION: " + "; ".join(findings)
+        "EXPORTED_COMPONENT_WITHOUT_PERMISSION: " + "; ".join(findings) + extra_fgs
         + ". Any app can invoke these. Add android:permission (a signature-level permission for internal callers) "
         "or set android:exported=\"false\". If public access is intended, that is the developer's decision: stop and ask "
         "the developer to run, in their own terminal, `python .agents/scripts/exported_component_guard.py --accept "

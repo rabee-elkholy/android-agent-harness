@@ -228,13 +228,24 @@ _ACTUAL_DECL_RE = re.compile(
 
 _KMP_ANDROID_JVM_PKG_GROUP = (
     r"(?:android\.(?:content|view|os|util|app|widget|graphics|database|net|provider|webkit|hardware|media|telephony|bluetooth|location|nfc|security|service|text|transition|animation|accessibilityservice)"
+    r"|androidx\.(?:activity\.compose|fragment|appcompat|compose\.ui\.platform\.LocalContext|compose\.ui\.res\.(?:stringResource|painterResource|pluralStringResource|colorResource|dimensionResource|booleanResource|integerResource))"
     r"|dalvik\.[A-Za-z0-9_]+"
-    r"|java\.(?:io|net|sql|awt|nio|rmi|beans|lang\.reflect|util\.concurrent)"
-    r"|javax\.swing)\.[A-Za-z0-9_.*]+"
+    r"|java\.(?:io|net|sql|awt|nio|rmi|beans|time|text|lang\.reflect|util\.(?:concurrent|regex|Locale|UUID|Date|Calendar|TimeZone|SimpleTimeZone))"
+    r"|javax\.swing)(?:\.[A-Za-z0-9_.*]+)?"
 )
 _KMP_IOS_NATIVE_PKG_GROUP = (
     r"(?:platform\.(?:UIKit|Foundation|darwin|posix|CoreFoundation|CoreGraphics|QuartzCore|Security|StoreKit|AVFoundation|CoreLocation|CoreBluetooth|UserNotifications|WebKit|MapKit|Metal)"
     r"|kotlinx\.cinterop)\.[A-Za-z0-9_.*]+"
+)
+
+_KMP_FORBIDDEN_COMMON_CALL_RE = re.compile(
+    r"\b("
+    r"System\.(?:currentTimeMillis|nanoTime|getenv|getProperty|exit)"
+    r"|Thread\.sleep"
+    r"|String\.format"
+    r"|Locale\.getDefault"
+    r"|UUID\.randomUUID"
+    r")\s*\("
 )
 
 _KMP_FORBIDDEN_ANDROID_JVM_IMPORT_RE = re.compile(
@@ -305,6 +316,10 @@ def check_kmp_common_main_purity(repo: Path, changed_rel_paths: list[str] | None
             for match in _KMP_FORBIDDEN_COMMON_IMPORT_RE.finditer(clean):
                 violations.append(
                     f"{rel_posix} imports forbidden platform API '{match.group(1)}' inside commonMain"
+                )
+            for match in _KMP_FORBIDDEN_COMMON_CALL_RE.finditer(clean):
+                violations.append(
+                    f"{rel_posix} calls JVM-only API '{match.group(1)}()' inside commonMain (use Compose Multiplatform / kotlinx multiplatform APIs instead)"
                 )
         elif ss in _IOS_SOURCE_SETS:
             for match in _KMP_FORBIDDEN_ANDROID_JVM_IMPORT_RE.finditer(clean):

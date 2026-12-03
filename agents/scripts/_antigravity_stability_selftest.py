@@ -8440,7 +8440,8 @@ class TestV1319ForensicIntegration(unittest.TestCase):
             arch_b = review_package.generate_task_brief(
                 repo, "t-offload", "arch-regression-reviewer-agent", pkg_dir, meta_b, plan_no_approach, pol_2phase_arch, [{"path": "app/src/main/kotlin/com/demo/A.kt"}]
             ).read_text(encoding="utf-8")
-            self.assertIn("Plan completeness (you own this check)", bug_b)
+            # When spec-compliance-agent is routed, it owns plan completeness exclusively (no duplicate findings with bug-test)
+            self.assertNotIn("Plan completeness (you own this check)", bug_b)
             self.assertIn("Plan completeness (you own this check)", spec_b)
             self.assertIn("UI Paradigm, Theme & RTL Layout Audit", arch_b)
 
@@ -13083,6 +13084,208 @@ class TestV1523Antigravity2370AndDec2026Hardening(unittest.TestCase):
             self.assertEqual("MIT", plugin_meta.get("license"))
             self.assertIsInstance(plugin_meta.get("keywords"), list)
             self.assertGreaterEqual(len(plugin_meta["keywords"]), 3)
+
+
+class TestV1528AndroidAndComposeMultiplatformGuards(unittest.TestCase):
+    """Android + Compose Multiplatform guards (no Swift/iOS additions) & reviewer lineup upgrades."""
+
+    def test_v1528_01_compose_multiplatform_common_main_purity(self) -> None:
+        import _modules
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            bad_file = repo / "shared/src/commonMain/kotlin/com/demo/BadSharedUi.kt"
+            bad_file.parent.mkdir(parents=True)
+            bad_file.write_text(
+                "\n".join([
+                    "package com.demo",
+                    "import androidx.compose.ui.platform.LocalContext",
+                    "import androidx.compose.ui.res.stringResource",
+                    "import java.time.Instant",
+                    "import java.util.UUID",
+                    "fun bad() {",
+                    "    val now = System.currentTimeMillis()",
+                    "    val fmt = String.format(\"%d\", now)",
+                    "    val id = UUID.randomUUID()",
+                    "    Thread.sleep(10)",
+                    "}",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            ok_bad, violations = _modules.check_kmp_common_main_purity(
+                repo, ["shared/src/commonMain/kotlin/com/demo/BadSharedUi.kt"]
+            )
+            self.assertFalse(ok_bad)
+            joined = "\n".join(violations)
+            for needle in ("LocalContext", "stringResource", "java.time.Instant", "System.currentTimeMillis", "String.format", "UUID.randomUUID", "Thread.sleep"):
+                self.assertIn(needle, joined)
+
+            good_file = repo / "shared/src/commonMain/kotlin/com/demo/GoodSharedUi.kt"
+            good_file.write_text(
+                "\n".join([
+                    "package com.demo",
+                    "import org.jetbrains.compose.resources.stringResource",
+                    "import kotlinx.coroutines.Dispatchers",
+                    "import kotlinx.datetime.Clock",
+                    "// Comment mentioning System.currentTimeMillis() and java.time.Instant must be ignored",
+                    "val note = \"String.format(\\\"%s\\\", x)\"",
+                    "fun good() = Dispatchers.IO",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            ok_good, v_good = _modules.check_kmp_common_main_purity(
+                repo, ["shared/src/commonMain/kotlin/com/demo/GoodSharedUi.kt"]
+            )
+            self.assertTrue(ok_good, v_good)
+
+    def test_v1528_02_manifest_fgs_android16_and_fast_kt_lint_advisories(self) -> None:
+        import exported_component_guard as ecg
+        import fast_kt_lint as fkl
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo, check=True)
+            mf = repo / "app/src/main/AndroidManifest.xml"
+            mf.parent.mkdir(parents=True)
+            mf.write_text(
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application/></manifest>\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+            # 1) Newly added FOREGROUND_SERVICE without typed permission fails closed
+            mf.write_text(
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>'
+                '<application/></manifest>\n',
+                encoding="utf-8",
+            )
+            ok_fgs, msg_fgs = ecg.check(repo, ["app/src/main/AndroidManifest.xml"], accepted=set())
+            self.assertFalse(ok_fgs)
+            self.assertIn("FOREGROUND_SERVICE_TYPE_PERMISSION_MISSING", msg_fgs)
+
+            # 2) Blank foregroundServiceType fails closed
+            mf.write_text(
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>'
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>'
+                '<application><service android:name=".SyncSvc" android:exported="false" android:foregroundServiceType="  "/></application>'
+                '</manifest>\n',
+                encoding="utf-8",
+            )
+            ok_blank, msg_blank = ecg.check(repo, ["app/src/main/AndroidManifest.xml"], accepted=set())
+            self.assertFalse(ok_blank)
+            self.assertIn("BLANK_FOREGROUND_SERVICE_TYPE", msg_blank)
+
+            # 3) Properly typed FGS passes, and newly locked screenOrientation emits non-blocking Android 16 advisory
+            mf.write_text(
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>'
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>'
+                '<application>'
+                '<service android:name=".SyncSvc" android:exported="false" android:foregroundServiceType="dataSync"/>'
+                '<activity android:name=".DetailActivity" android:screenOrientation="portrait"/>'
+                '</application></manifest>\n',
+                encoding="utf-8",
+            )
+            ok_typed, msg_typed = ecg.check(repo, ["app/src/main/AndroidManifest.xml"], accepted=set())
+            self.assertTrue(ok_typed, msg_typed)
+            self.assertIn("Android 16 API 36", msg_typed)
+
+            # 4) R8/ProGuard Gson DTO & Compose process-death advisories in fast_kt_lint
+            dto_bad = repo / "app/src/main/kotlin/com/demo/UserDto.kt"
+            dto_bad.parent.mkdir(parents=True)
+            dto_bad_txt = (
+                "package com.demo\n"
+                "import com.google.gson.Gson\n"
+                "data class UserDto(val id: String, val email: String)\n"
+            )
+            dto_bad.write_text(dto_bad_txt, encoding="utf-8")
+            adv_bad = fkl.find_release_and_lifecycle_advisories(dto_bad, dto_bad_txt, None)
+            self.assertEqual(["R8_UNANNOTATED_GSON_DTO"], [a["type"] for a in adv_bad])
+
+            dto_good = repo / "app/src/main/kotlin/com/demo/SafeUserDto.kt"
+            dto_good_txt = (
+                "package com.demo\n"
+                "import com.google.gson.annotations.SerializedName\n"
+                "data class SafeUserDto(@SerializedName(\"id\") val id: String)\n"
+            )
+            dto_good.write_text(dto_good_txt, encoding="utf-8")
+            self.assertEqual([], fkl.find_release_and_lifecycle_advisories(dto_good, dto_good_txt, None))
+
+            screen = repo / "app/src/main/kotlin/com/demo/SearchScreen.kt"
+            screen_txt = (
+                "package com.demo\n"
+                "@Composable\n"
+                "fun SearchScreen() {\n"
+                "    var searchQuery by remember { mutableStateOf(\"\") }\n"
+                "    var isTooltipVisible by remember { mutableStateOf(false) }\n"
+                "    var savedStep by rememberSaveable { mutableStateOf(0) }\n"
+                "}\n"
+            )
+            screen.write_text(screen_txt, encoding="utf-8")
+            adv_screen = fkl.find_release_and_lifecycle_advisories(screen, screen_txt, None)
+            self.assertEqual(["PROCESS_DEATH_REMEMBER_STATE"], [a["type"] for a in adv_screen])
+            self.assertIn("searchQuery", adv_screen[0]["msg"])
+
+    def test_v1528_03_hydrogen_neon_risk_and_surface_scoped_review_briefs(self) -> None:
+        import review_models as rm
+        import review_package
+
+        # 1) hydrogen-neon-risk preset & interactive choices
+        self.assertEqual(
+            ({"schema_version": 1, "default": "hydrogen-neon-risk", "overrides": {}}, "project"),
+            rm.resolve_interactive_choice("hydrogen-neon-risk-project"),
+        )
+        self.assertEqual(
+            {"schema_version": 1, "default": "hydrogen-neon-risk", "overrides": {}},
+            rm.resolve_preset_policy("hydrogen-neon-risk"),
+        )
+        self.assertEqual(
+            ("gemini-4-hydrogen-medium", "medium"),
+            rm.resolve_antigravity_model("hydrogen-neon-risk", "bug-test-reviewer-agent", "NORMAL", complexity_tier="SIMPLE"),
+        )
+        self.assertEqual(
+            ("gemini-4-neon-high", "high"),
+            rm.resolve_antigravity_model("hydrogen-neon-risk", "security-perf-reviewer-agent", "DEEP", complexity_tier="COMPLEX"),
+        )
+        self.assertEqual(
+            ("gemini-4-neon-high", "high"),
+            rm.resolve_antigravity_model("hydrogen-neon-risk", "bug-test-reviewer-agent", "NORMAL", complexity_tier="CRITICAL"),
+        )
+        self.assertFalse(rm.is_deprecated_antigravity_model("hydrogen-neon-risk"))
+
+        # 2) Surface-scoped directives & deduplicated plan completeness
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            pkg_dir = repo / "pkg"
+            pkg_dir.mkdir(parents=True)
+            meta = {"run_id": "RUN_1", "package_sha256": "abcdef123456"}
+            plan = {
+                "task_id": "t-cmp",
+                "task_kind": "FEATURE",
+                "requested_outcome": "Shared Compose screen with network DTO",
+                "approach": "Add DTO and shared Compose screen",
+                "expected_surfaces": ["COMPOSE_UI", "NETWORK"],
+            }
+            policy = {
+                "surfaces": ["COMPOSE_UI", "NETWORK"],
+                "reviewers": ["bug-test-reviewer-agent", "arch-regression-reviewer-agent", "spec-compliance-agent"],
+            }
+            changes = [{"path": "shared/src/commonMain/kotlin/com/demo/FeedScreen.kt"}]
+            bug_b = review_package.generate_task_brief(repo, "t-cmp", "bug-test-reviewer-agent", pkg_dir, meta, plan, policy, changes).read_text(encoding="utf-8")
+            arch_b = review_package.generate_task_brief(repo, "t-cmp", "arch-regression-reviewer-agent", pkg_dir, meta, plan, policy, changes).read_text(encoding="utf-8")
+            spec_b = review_package.generate_task_brief(repo, "t-cmp", "spec-compliance-agent", pkg_dir, meta, plan, policy, changes).read_text(encoding="utf-8")
+
+            self.assertIn("Plan completeness (you own this check)", spec_b)
+            self.assertNotIn("Plan completeness (you own this check)", bug_b)
+            self.assertIn("R8 / ProGuard & Serialization Release Audit", bug_b)
+            self.assertIn("Compose Multiplatform (`commonMain`) Audit", bug_b)
+            self.assertIn("Process Death, SavedState & Android 15/16 Edge-to-Edge Audit", arch_b)
+            self.assertIn("Compose Multiplatform (`commonMain`) Audit", arch_b)
 
 
 if __name__ == "__main__":

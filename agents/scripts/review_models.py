@@ -33,6 +33,7 @@ ANTIGRAVITY_MODEL_CHOICES = (
     "safe-cache-hybrid",
     "hydrogen-dynamic",
     "hydrogen-risk-hybrid",
+    "hydrogen-neon-risk",
     "gemini-4-hydrogen",
     "gemini-4-hydrogen-low",
     "gemini-4-hydrogen-medium",
@@ -127,6 +128,7 @@ ANTIGRAVITY_META_PRESETS = (
     "safe-cache-hybrid",
     "hydrogen-dynamic",
     "hydrogen-risk-hybrid",
+    "hydrogen-neon-risk",
     "flash-argon-hybrid",
     "risk-hybrid",
     "flash-dynamic",
@@ -139,6 +141,7 @@ _COMPLEXITY_AWARE_PRESETS = (
     "hydrogen-argon-hybrid",
     "safe-cache-hybrid",
     "hydrogen-dynamic",
+    "hydrogen-neon-risk",
     "flash-argon-hybrid",
 )
 MODEL_CHOICES = ANTIGRAVITY_MODEL_CHOICES
@@ -401,6 +404,33 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "label_en": "Gemini 4 Neon — always for this project",
         "policy": {"schema_version": 1, "default": "neon-dynamic", "overrides": {}},
     },
+    "hydrogen-neon-risk-project": {
+        "id": "hydrogen-neon-risk-project",
+        "index": 28,
+        "scope": "project",
+        "preset": "hydrogen-neon-risk",
+        "label": "Gemini 4 Hydrogen + Neon High on critical tasks — always for this project",
+        "label_en": "Gemini 4 Hydrogen + Neon High on critical tasks — always for this project",
+        "policy": {"schema_version": 1, "default": "hydrogen-neon-risk", "overrides": {}},
+    },
+    "hydrogen-neon-risk-task": {
+        "id": "hydrogen-neon-risk-task",
+        "index": 29,
+        "scope": "task",
+        "preset": "hydrogen-neon-risk",
+        "label": "Gemini 4 Hydrogen + Neon High on critical tasks — this task only",
+        "label_en": "Gemini 4 Hydrogen + Neon High on critical tasks — this task only",
+        "policy": {"schema_version": 1, "default": "hydrogen-neon-risk", "overrides": {}},
+    },
+    "hydrogen-neon-risk-once": {
+        "id": "hydrogen-neon-risk-once",
+        "index": 30,
+        "scope": "run",
+        "preset": "hydrogen-neon-risk",
+        "label": "Gemini 4 Hydrogen + Neon High on critical tasks — this review only",
+        "label_en": "Gemini 4 Hydrogen + Neon High on critical tasks — this review only",
+        "policy": {"schema_version": 1, "default": "hydrogen-neon-risk", "overrides": {}},
+    },
 }
 
 _SHORTHAND_MAP = {
@@ -529,6 +559,8 @@ def resolve_preset_policy(preset: str) -> dict:
         return {"schema_version": 1, "default": "hydrogen-dynamic", "overrides": {}}
     if norm in ("hydrogen-risk-hybrid", "hydrogen-risk"):
         return {"schema_version": 1, "default": "hydrogen-risk-hybrid", "overrides": {}}
+    if norm in ("hydrogen-neon-risk", "hydrogen-neon-hybrid", "hydrogen-neon"):
+        return {"schema_version": 1, "default": "hydrogen-neon-risk", "overrides": {}}
     if norm in ("flash-argon-hybrid", "argon-flash-hybrid", "flash-argon", "argon-hybrid"):
         return {"schema_version": 1, "default": "flash-argon-hybrid", "overrides": {}}
     if norm in ("flash-dynamic", "flash"):
@@ -592,6 +624,10 @@ def resolve_antigravity_model(
         return "gemini-4-hydrogen-medium", "medium"
     if req == "hydrogen-risk-hybrid":
         return ("inherit", "inherit") if is_deep else ("gemini-4-hydrogen-medium", "medium")
+    if req == "hydrogen-neon-risk":
+        if tier == "CRITICAL" or is_deep:
+            return "gemini-4-neon-high", "high"
+        return "gemini-4-hydrogen-medium", "medium"
     if req in ("gemini-4-hydrogen", "hydrogen"):
         return "gemini-4-hydrogen-high", "high"
     if req == "flash-argon-hybrid":
@@ -2276,7 +2312,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--task", "--task-id", dest="task")
     parser.add_argument("--host")
     parser.add_argument("--choice", "--mode", dest="choice", help="Interactive choice ID (e.g. hydrogen-argon-project, hydrogen-argon-task, hydrogen-dynamic-project, hydrogen-risk-project, flash-argon-project, inherit-task)")
-    parser.add_argument("--preset", choices=("hydrogen-argon-hybrid", "argon-hydrogen-hybrid", "hydrogen-argon", "hydrogen-hybrid", "safe-cache-hybrid", "safe-cache", "hydrogen-safe-cache", "hydrogen-dynamic", "hydrogen", "hydrogen-risk-hybrid", "hydrogen-risk", "flash-argon-hybrid", "argon-flash-hybrid", "flash-argon", "flash-dynamic", "argon-dynamic", "argon", "carbon-dynamic", "carbon", "neon-dynamic", "neon", "risk-hybrid", "adaptive-hybrid", "inherit", "hybrid-smart", "flash", "hybrid"), help="Preset reviewer model profile")
+    parser.add_argument("--preset", choices=("hydrogen-argon-hybrid", "argon-hydrogen-hybrid", "hydrogen-argon", "hydrogen-hybrid", "safe-cache-hybrid", "safe-cache", "hydrogen-safe-cache", "hydrogen-dynamic", "hydrogen", "hydrogen-risk-hybrid", "hydrogen-risk", "hydrogen-neon-risk", "hydrogen-neon-hybrid", "hydrogen-neon", "flash-argon-hybrid", "argon-flash-hybrid", "flash-argon", "flash-dynamic", "argon-dynamic", "argon", "carbon-dynamic", "carbon", "neon-dynamic", "neon", "risk-hybrid", "adaptive-hybrid", "inherit", "hybrid-smart", "flash", "hybrid"), help="Preset reviewer model profile")
     parser.add_argument("--scope", choices=("project", "task", "run"), default=None, help="Policy persistence scope (project, task, or run/once)")
     parser.add_argument("--default", default="inherit", help="Default reviewer model or model@effort")
     parser.add_argument("--reviewer", action="append", default=[], metavar="ROLE=MODEL")
