@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.29] - 2026-12-03
+
+### Align `compose-inspector` Skill Modularity Wording with `GOD_FILE` Lint Contract
+
+- **Skill & Lint Alignment (`agents/skills/compose-inspector/SKILL.md`)**: Clarified the `Component Modularity` rule in `compose-inspector` to match `harness-rules.md` and `fast_kt_lint.py` verbatim: target `<= 450` pure code lines and hard `[GOD_FILE]` limit `> 650` pure code lines for newly created production files only (excluding KDoc, comments, and blank lines), while edits to existing files emit non-blocking advisories and never block.
+
 ## [1.5.28] - 2026-12-03
 
 ### Compose Multiplatform Purity, Android 14–16/R8 Guards & Reviewer Lineup Upgrade
