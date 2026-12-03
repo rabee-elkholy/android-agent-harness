@@ -513,7 +513,7 @@ class ReviewerModelsTests(unittest.TestCase):
         self.assertEqual("SELECT_REVIEW_MODEL", prompt["code"])
         choice_ids = [c["id"] for c in prompt["choices"]]
         self.assertEqual(
-            ["hydrogen-dynamic-project", "hydrogen-dynamic-task", "safe-cache-project", "hydrogen-risk-project", "inherit-task"],
+            ["hydrogen-dynamic-project", "hydrogen-dynamic-task", "hydrogen-risk-project", "inherit-task", "inherit-project"],
             choice_ids,
         )
 

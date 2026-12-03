@@ -51,7 +51,7 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "platforms": ("all",),
         "default_enabled": True,
         "retired_on": "2026-11-30",
-        "summary": "Detects silent Gemini 3.8 Flash HTTP 503 regional capacity backoff loops (Gemini 3.8 Flash retires upstream on Nov 30, 2026).",
+        "summary": "Detects silent Gemini 3.8 Flash HTTP 503 regional capacity backoff loops (Gemini 3.8 Flash retired on consumer plans Nov 30, 2026; Enterprise-only).",
     },
     "AGY_198417_199301_WIN_STDIO_MCP": {
         "issues": ("#198417", "#199301"),
@@ -72,7 +72,7 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "platforms": ("all",),
         "default_enabled": True,
         "retired_on": "2026-11-30",
-        "summary": "Guards against Remote Mode ignoring Model='flash' and draining 3x Argon weekly quota (Gemini 4 Argon retires upstream on Nov 30, 2026).",
+        "summary": "Guards against Remote Mode ignoring Model='flash' and draining 3x Argon weekly quota (Gemini 4 Argon retired on consumer plans Nov 30, 2026; Enterprise-only).",
     },
     "AGY_199713_ZOMBIE_SUBAGENT_SCHEDULE": {
         "issues": ("#199713",),
@@ -114,8 +114,8 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#200037", "#203416"),
         "platforms": ("win32",),
         "default_enabled": True,
-        "fixed_upstream_in": {"antigravity_app": "2.33.0", "agy_cli": "1.5.11"},
-        "summary": "Detects unsigned Antigravity IDE v2.7.0 / v2.8.0 installs and installers triggering Windows 11 Smart App Control Error 4551 (re-regressed in IDE v2.8.0 #203416; App v2.33.0+ and agy CLI v1.5.11+ remain signed).",
+        "fixed_upstream_in": {"antigravity_app": "2.33.0", "agy_cli": "1.5.11", "antigravity_ide": "2.9.0"},
+        "summary": "Detects unsigned Antigravity IDE v2.7.0 / v2.8.0 installs and installers triggering Windows 11 Smart App Control Error 4551 (superseded by IDE v2.9.0+, App v2.37.0+, and agy CLI v1.5.11+).",
     },
     "AGY_200144_CLI_SUBAGENT_MODEL_ID": {
         "issues": ("#200144", "#171228"),
@@ -128,7 +128,7 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "platforms": ("all",),
         "default_enabled": True,
         "retired_on": "2026-11-30",
-        "summary": "Warns when Hydrogen Extra / xhigh silently drains 3x Argon weekly quota (Gemini 4 Argon retires upstream on Nov 30, 2026).",
+        "summary": "Warns when Hydrogen Extra / xhigh silently drains 3x Argon weekly quota (Gemini 4 Argon retired on consumer plans Nov 30, 2026; Enterprise-only).",
     },
     "AGY_200619_INLINE_DIFF_AUTO_ACCEPT": {
         "issues": ("#200619",),
@@ -229,13 +229,43 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#203336",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Antigravity native Orchestrator mode downgrades model: inherit verification subagents to Hydrogen after exit_plan_mode and excludes Gemini 4 Neon from Executor Model; keep Harness orchestrator + direct single-model Lead (Neon High / Carbon High).",
+        "summary": "Antigravity native Orchestrator mode can downgrade model: inherit verification subagents to Hydrogen after exit_plan_mode and double-plan over Harness hooks (Neon is now selectable as Executor on Pro/Ultra); keep Harness orchestrator + direct single-model Lead (Neon High / Carbon High).",
     },
     "AGY_206231_CLI_CUSTOM_AGENT_QUOTA_4X": {
         "issues": ("#206231", "#206348"),
         "platforms": ("all",),
         "default_enabled": True,
         "summary": "Tracks agy CLI v1.5.18+ custom --agent 4x Gemini quota burn (#206231) and v2.36.0 Neon execution-error quota drains (#206348); keep Harness review_budget and lean review profile active.",
+    },
+    "AGY_2165_LS_CLI_TRAJECTORY_SPAM": {
+        "issues": ("#2165",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Detects Antigravity Desktop App 2.37.0 language_server.log bloat caused by continuous CORTEX_TRAJECTORY_SOURCE_CLI indexing failure loops when App and agy CLI coexist.",
+    },
+    "AGY_2170_WIN_GLOB_RULES_MISS": {
+        "issues": ("#2170",),
+        "platforms": ("win32",),
+        "default_enabled": True,
+        "summary": "Warns on Windows agy CLI 1.5.22 where glob-triggered .agents/rules/*.md files may fail to auto-load (always_on harness-rules.md and central skill routing remain authoritative).",
+    },
+    "AGY_2171_WIN_SANDBOX_HOOK_ACCESS_DENIED": {
+        "issues": ("#2171",),
+        "platforms": ("win32",),
+        "default_enabled": True,
+        "summary": "Diagnoses Windows 11 agy CLI 1.5.20-1.5.22 sandboxed PreToolUse hook cmd.exe 'Access is denied' launch failures.",
+    },
+    "AGY_2173_WIN_MIXED_CRLF_EDIT_FAIL": {
+        "issues": ("#2173",),
+        "platforms": ("win32",),
+        "default_enabled": True,
+        "summary": "Normalizes mixed CRLF/LF files surgically in PreToolUse before edit_file so built-in edit_file does not fail with 'target content not found' on Windows (#2173).",
+    },
+    "AGY_2175_NUMERIC_PREFIX_SKILL_DROP": {
+        "issues": ("#2175",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Warns when custom .agents/skills/ folders start with digits (e.g. 00-spec), which agy CLI 1.5.21-1.5.22 misclassifies as versioned skill directories and silently drops all but one.",
     },
 }
 

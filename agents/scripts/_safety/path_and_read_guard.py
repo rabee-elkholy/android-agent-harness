@@ -143,11 +143,14 @@ def _safe_target(raw_target: str, repo: Path | None = None) -> tuple[bool, str, 
         return False, f"Cannot mutate generated build output '{relative}'. Generated code is diagnostic evidence only; edit the source entity/DAO/contract or generator configuration instead.", False
     return True, relative, False
 def _normalize_crlf_for_edit(repo: Path, targets: list[str], args: dict, *, env: dict[str, str] | None = None) -> None:
-    """Normalize CRLF to LF on authorized edit targets for legacy (<1.5.1) Antigravity CLI hosts.
+    """Normalize CRLF/mixed line endings on authorized edit targets before host `edit_file`.
 
-    Antigravity CLI 1.5.1+ (and 1.5.10+ for append) natively handles CRLF targets without
-    requiring PreToolUse disk normalization. When CLI >= 1.5.1 (or App >= 2.33.0 / IDE >= 2.7.1)
-    is declared—or `AGY_WIN_CRLF_EDIT_NORMALIZATION` is disabled—files stay untouched on disk.
+    - Legacy hosts (<1.5.1 / App <2.33.0 / IDE <2.7.1): normalize CRLF files to LF when
+      an LF target chunk matches.
+    - Modern hosts (CLI >=1.5.1 / App >=2.33.0): pure CRLF files are untouched, while files
+      with *mixed* CRLF + bare-LF line endings (#2173) are normalized to uniform LF (for LF
+      targets) or uniform CRLF (for CRLF targets) when `AGY_2173_WIN_MIXED_CRLF_EDIT_FAIL`
+      is enabled so built-in `edit_file` does not fail with `target content not found`.
     """
     target_chunks: list[str] = []
     for key in ("Target", "target", "TargetContent", "targetContent", "old_string", "OldString", "old_str", "OldStr"):
@@ -168,10 +171,22 @@ def _normalize_crlf_for_edit(repo: Path, targets: list[str], args: dict, *, env:
         for chunk in target_chunks
         if "\n" in chunk and "\r\n" not in chunk
     ]
-    if not multiline_lf_targets:
+    multiline_crlf_targets = [
+        chunk.encode("utf-8", errors="surrogateescape")
+        for chunk in target_chunks
+        if "\r\n" in chunk
+    ]
+    if not multiline_lf_targets and not multiline_crlf_targets:
         return
     from antigravity_runtime import should_normalize_crlf_for_edit
-    if not should_normalize_crlf_for_edit(repo=repo, env=env):
+    legacy_crlf_on = should_normalize_crlf_for_edit(repo=repo, env=env)
+    mixed_2173_on = True
+    try:
+        from platform_quirks import is_quirk_enabled
+        mixed_2173_on = is_quirk_enabled("2173", repo=repo, env=env)
+    except ImportError:
+        mixed_2173_on = True
+    if not legacy_crlf_on and not mixed_2173_on:
         return
     from _vnext_common import atomic_write_bytes
     for t in targets:
@@ -182,9 +197,19 @@ def _normalize_crlf_for_edit(repo: Path, targets: list[str], args: dict, *, env:
             if not cand.is_file() or cand.is_symlink():
                 continue
             data = cand.read_bytes()
-            if b"\r\n" in data and b"\x00" not in data:
-                lf_data = data.replace(b"\r\n", b"\n")
-                if any(chunk in lf_data for chunk in multiline_lf_targets):
+            if b"\x00" in data or b"\r\n" not in data:
+                continue
+            lf_data = data.replace(b"\r\n", b"\n")
+            is_mixed = b"\n" in data.replace(b"\r\n", b"")
+            if legacy_crlf_on and multiline_lf_targets and any(chunk in lf_data for chunk in multiline_lf_targets):
+                atomic_write_bytes(cand, lf_data)
+            elif mixed_2173_on and is_mixed:
+                if multiline_crlf_targets:
+                    crlf_data = lf_data.replace(b"\n", b"\r\n")
+                    if any(chunk in crlf_data for chunk in multiline_crlf_targets):
+                        atomic_write_bytes(cand, crlf_data)
+                        continue
+                if multiline_lf_targets and any(chunk in lf_data for chunk in multiline_lf_targets):
                     atomic_write_bytes(cand, lf_data)
         except OSError:
             pass

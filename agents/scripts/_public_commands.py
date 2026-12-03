@@ -527,10 +527,10 @@ PUBLIC_COMMANDS: list[dict[str, Any]] = [
     {
         "command": "device install-start",
         "read_only": False,
-        "valid_states": ["VERIFYING"],
+        "valid_states": ["VERIFYING", "READY_FOR_DELIVERY"],
         "required_inputs": [],
         "model_facing": True,
-        "description": "Install and start debug build on resolved Android target device.",
+        "description": "Build the APK automatically if missing/stale (or with --build), then install and start debug build on resolved Android target device.",
     },
     {
         "command": "device skip-validation",
@@ -538,7 +538,7 @@ PUBLIC_COMMANDS: list[dict[str, Any]] = [
         "valid_states": ["VERIFYING"],
         "required_inputs": ["task_id", "proof_reference"],
         "model_facing": True,
-        "description": "Record explicit developer approval to skip mobile device verification.",
+        "description": "Record explicit developer approval to skip both APK build (assemble) and mobile device verification.",
     },
     {
         "command": "device validate-automatically",

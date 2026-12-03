@@ -261,11 +261,14 @@ def _failure_hook_response() -> str:
         {
             "injectSteps": [
                 {
-                    "ephemeralMessage": (
-                        f"{prod_name} hook selftest FAILED after a harness change. "
-                        "Do not assemble. Run `python .agents/scripts/_hook_selftest.py` "
-                        "and fix the failures before delivery."
-                    )
+                    "systemMessage": {
+                        "systemMessage": (
+                            f"{prod_name} hook selftest FAILED after a harness change. "
+                            "Do not assemble. Run `python .agents/scripts/_hook_selftest.py` "
+                            "and fix the failures before delivery."
+                        ),
+                        "metadata": {"source": "android-agent-harness"},
+                    }
                 }
             ]
         }

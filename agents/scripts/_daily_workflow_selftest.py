@@ -3359,6 +3359,7 @@ class NextActionEngineTests(DailyWorkflowSelftest):
         policy["gates"] = ["preflight", "unit_tests", "assemble"]
         policy["reviewers"] = ["code_review"]
         policy["assemble_required"] = True
+        policy["device_required"] = False
         write_policy_fixture(Path(current["policy"]), policy)
 
         self._record_evidence(manifest, run_id, "preflight", "PASS")
@@ -3583,6 +3584,7 @@ class NextActionEngineTests(DailyWorkflowSelftest):
         policy["gates"] = ["preflight", "unit_tests", "assemble"]
         policy["reviewers"] = []
         policy["assemble_required"] = True
+        policy["device_required"] = False
         write_policy_fixture(Path(current["policy"]), policy)
 
         # 1. Preflight

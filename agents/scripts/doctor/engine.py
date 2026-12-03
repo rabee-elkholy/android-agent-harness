@@ -799,6 +799,36 @@ class HarnessDoctor:
                 "Zero custom skill collisions with agy CLI built-in slash commands (/grill-me, /plan, /compact, /goal).",
             )
 
+        # #2175: agy CLI 1.5.21-1.5.22 misclassifies numeric-prefixed skill directories (e.g. 00-spec) as versioned folders
+        quirk_2175_on = True
+        try:
+            from platform_quirks import is_quirk_enabled as _is_q2175
+            quirk_2175_on = _is_q2175("2175", repo=self.repo)
+        except ImportError:
+            pass
+        numeric_prefix_skills: list[str] = []
+        if quirk_2175_on and skills_dir.is_dir():
+            for sk_md in sorted(skills_dir.glob("*/SKILL.md")):
+                if re.match(r"^[0-9]", sk_md.parent.name):
+                    numeric_prefix_skills.append(sk_md.parent.name)
+        if numeric_prefix_skills:
+            self.log(
+                category,
+                "Numeric-Prefixed Skill Directories",
+                "WARN",
+                f"Skill folder(s) start with digits ({', '.join(numeric_prefix_skills)}): agy CLI 1.5.21-1.5.22 misclassifies numeric-prefixed skill folders as versioned skills and silently drops all but one (#2175).",
+                [
+                    "Rename numeric-prefixed skill folders to start with a letter (e.g. `step-00-spec` instead of `00-spec`) and match `name:` in `SKILL.md`.",
+                ],
+            )
+        else:
+            self.log(
+                category,
+                "Numeric-Prefixed Skill Directories",
+                "PASS",
+                "Zero numeric-prefixed skill directories at risk of agy CLI 1.5.21+ version-folder pruning (#2175).",
+            )
+
         ref_dir = self.agents_dir / "skills" / "android-harness" / "references"
         if not ref_dir.is_dir():
             self.log(category, "Domain References", "FAIL", f"Missing references directory at {ref_dir}")
@@ -1568,9 +1598,17 @@ class HarnessDoctor:
                             agent_errors.append(f"{u_role}: unexpected model ({u_fm.get('model')})")
                     if set(u_fm.get("tools") or []) != set(u_spec["tools"]):
                         agent_errors.append(f"{u_role}: tools mismatch")
-                    unmapped_ag_tools = set(u_fm.get("tools") or []) & {"read_file", "write_file", "edit_file", "schedule"}
+                    unmapped_ag_tools = set(u_fm.get("tools") or []) & {
+                        "view_file",
+                        "write_to_file",
+                        "replace_file_content",
+                        "multi_replace_file_content",
+                        "grep_search",
+                        "find_by_name",
+                        "list_dir",
+                    }
                     if unmapped_ag_tools:
-                        agent_errors.append(f"{u_role}: unmapped Antigravity tool(s) {sorted(unmapped_ag_tools)} risk subagent hang")
+                        agent_errors.append(f"{u_role}: unmapped/retired Antigravity tool(s) {sorted(unmapped_ag_tools)} risk subagent hang")
                     if u_spec["fingerprint"] not in u_txt:
                         agent_errors.append(f"{u_role}: missing fingerprint")
                 except Exception as exc:
@@ -1592,9 +1630,17 @@ class HarnessDoctor:
                     sp_tools_set = set(sp_fm.get("tools") or [])
                     if sp_tools_set != set(ANTIGRAVITY_SCOUT_TOOLS):
                         agent_errors.append(f"{sp_role}: tools mismatch ({sp_tools_set})")
-                    sp_unmapped = sp_tools_set & {"read_file", "write_file", "edit_file", "schedule"}
+                    sp_unmapped = sp_tools_set & {
+                        "view_file",
+                        "write_to_file",
+                        "replace_file_content",
+                        "multi_replace_file_content",
+                        "grep_search",
+                        "find_by_name",
+                        "list_dir",
+                    }
                     if sp_unmapped:
-                        agent_errors.append(f"{sp_role}: unmapped Antigravity tool(s) {sorted(sp_unmapped)} risk subagent hang")
+                        agent_errors.append(f"{sp_role}: unmapped/retired Antigravity tool(s) {sorted(sp_unmapped)} risk subagent hang")
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     agent_errors.append(f"{sp_role}: unreadable ({exc})")
             if agent_errors:
@@ -1636,10 +1682,10 @@ class HarnessDoctor:
                     "Deprecated Reviewer Models (Nov 30, 2026)",
                     "WARN",
                     (
-                        f"Configured reviewer model policy (scope={rm_scope}) references model(s) retiring on "
-                        f"{DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE} (Gemini 3.8 Flash / Gemini 4 Argon): {', '.join(details)}. "
+                        f"Configured reviewer model policy (scope={rm_scope}) references model(s) retired on consumer plans on "
+                        f"{DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE} (Gemini 3.8 Flash / Gemini 4 Argon; Enterprise-only): {', '.join(details)}. "
                         f"Migrate via: python .agents/harness.py review models set --choice {first_choice} "
-                        f"--source conversation --proof-reference 'Migrate off retiring Nov 30 models'"
+                        f"--source conversation --proof-reference 'Migrate off retired Nov 30 models'"
                     ),
                 )
             else:
@@ -1762,15 +1808,21 @@ class HarnessDoctor:
 
         if bloated:
             first = bloated[0]
-            spin_note = f" (WatchVersionControlState spin loop: {first['vcs_hits_in_tail']} hits in tail)" if first.get("vcs_spin_loop") else ""
+            reasons_ls: list[str] = []
+            if first.get("vcs_spin_loop"):
+                reasons_ls.append(f"WatchVersionControlState spin loop: {first['vcs_hits_in_tail']} hits (#198689)")
+            if first.get("cli_trajectory_spam"):
+                reasons_ls.append(f"CORTEX_TRAJECTORY_SOURCE_CLI index spam: {first['cli_trajectory_hits_in_tail']} hits (#2165)")
+            spin_note = f" ({'; '.join(reasons_ls)})" if reasons_ls else ""
+            issue_ref = "#2165" if (first.get("cli_trajectory_spam") and not first.get("vcs_spin_loop")) else "#198689"
             self.log(
                 category,
                 "Antigravity Log & Remote Guard",
                 "WARN",
-                f"Bloated language_server.log detected: {first['path']} ({first['size_mb']} MB){spin_note} (#198689).",
+                f"Bloated language_server.log detected: {first['path']} ({first['size_mb']} MB){spin_note} ({issue_ref}).",
                 [
                     "Close Antigravity and truncate language_server.log to reclaim disk space immediately.",
-                    "Upgrade Antigravity App to v2.33.0+ (fixes Windows background git.exe leaks) and IDE / Language Server to v2.31.0+.",
+                    "Upgrade Antigravity App to v2.37.0+ and agy CLI to v1.5.23+ (note #2165: if App 2.37.0 spams CORTEX_TRAJECTORY_SOURCE_CLI logs while coexisting with agy CLI, run `agy conversations clean` or keep CLI/App data dirs isolated).",
                 ],
             )
         elif is_remote and not rem_override:
@@ -1863,7 +1915,7 @@ class HarnessDoctor:
                 f"Antigravity IDE v2.7.0 / v2.8.0 Windows 11 Smart App Control Error 4551 hazard detected ({arts}) (#200037/#203416).",
                 [
                     "Do NOT disable Windows 11 Smart App Control (cannot be re-enabled without reinstalling Windows).",
-                    "Avoid unsigned IDE v2.7.0 and v2.8.0 builds (#203416); stay on signed IDE v2.7.1 / Antigravity App v2.33.0+ / VS Code extension / agy CLI 1.5.14+ until a re-signed IDE v2.8.1+ ships, and delete unsigned 2.7.0/2.8.0 installers from Downloads.",
+                    "Avoid unsigned IDE v2.7.0 and v2.8.0 builds (#203416); upgrade to IDE v2.9.0+ / Antigravity App v2.37.0+ / VS Code extension / agy CLI 1.5.23+, and delete unsigned 2.7.0/2.8.0 installers from Downloads.",
                 ],
             )
         else:
@@ -2152,6 +2204,31 @@ class HarnessDoctor:
                     )
         except Exception as exc:
             self.log(category, "macOS Sandbox Symlink PWD Guard", "WARN", f"Could not inspect macOS symlink PWD state: {exc}")
+
+        # 9m. Windows agy CLI 1.5.22 Glob-Rule Miss Guard (#2170)
+        try:
+            from antigravity_runtime import detect_antigravity_versions
+            from platform_quirks import is_quirk_enabled as _is_q2170
+            sim_plat = str(os.environ.get("HARNESS_SIMULATE_PLATFORM") or "").strip().lower()
+            is_win_2170 = sim_plat == "win32" or (not sim_plat and sys.platform == "win32")
+            if is_win_2170 and _is_q2170("2170", repo=self.repo):
+                vers_2170 = detect_antigravity_versions()
+                cli_v_str = str(vers_2170.get("cli_version") or "").strip()
+                if re.search(r"(?:^|[^0-9])1\.5\.22(?:$|[^0-9])", cli_v_str):
+                    self.log(
+                        category,
+                        "Windows Glob Rule Activation Guard",
+                        "WARN",
+                        (
+                            f"Antigravity CLI {cli_v_str} on Windows has a known glob-rule matching bug (#2170) where "
+                            "`trigger: glob` rules in `.agents/rules/*.md` (compose-context.md, gradle-context.md, kmp-context.md) may not auto-fire."
+                        ),
+                        [
+                            "Upgrade to agy CLI 1.5.23+; always_on `harness-rules.md` and central skill routing remain active in the meantime.",
+                        ],
+                    )
+        except Exception as exc:
+            self.log(category, "Windows Glob Rule Activation Guard", "WARN", f"Could not inspect Windows glob-rule quirk (#2170): {exc}")
 
     def check_update_journal(self) -> None:
         """An interrupted or rolled-back update must not pass as a healthy install (short certification O59)."""

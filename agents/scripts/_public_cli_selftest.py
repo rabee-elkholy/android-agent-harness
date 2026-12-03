@@ -2454,7 +2454,7 @@ class UpdateNoticeSelftest(unittest.TestCase):
                     mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": invocation}))), \
                     contextlib.redirect_stdout(buf):
                 pre_invocation_reminder.main()
-            message = json.loads(buf.getvalue())["injectSteps"][0]["ephemeralMessage"]
+            message = json.loads(buf.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertEqual(expected, "UPDATE-NOTICE" in message, invocation)
 
     def test_reminder_deduplicates_unchanged_state_per_conversation_and_task_flag_aliases(self) -> None:
@@ -2479,16 +2479,15 @@ class UpdateNoticeSelftest(unittest.TestCase):
                 with mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 2, "conversationId": "conv-abc"}))), \
                      contextlib.redirect_stdout(buf1):
                     pre_invocation_reminder.main()
-                msg1 = json.loads(buf1.getvalue())["injectSteps"][0]["ephemeralMessage"]
+                msg1 = json.loads(buf1.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertEqual("FULL-IMPLEMENTING-REMINDER", msg1)
 
                 buf2 = io.StringIO()
                 with mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 3, "conversationId": "conv-abc"}))), \
                      contextlib.redirect_stdout(buf2):
                     pre_invocation_reminder.main()
-                msg2 = json.loads(buf2.getvalue())["injectSteps"][0]["ephemeralMessage"]
-                self.assertIn("State unchanged", msg2)
-                self.assertLess(len(msg2), len("FULL-IMPLEMENTING-REMINDER") * 5)
+                # Unchanged active-task state emits {} (zero extra tokens, preserving prompt cache)
+                self.assertEqual({}, json.loads(buf2.getvalue()))
 
             with mock.patch.object(pre_invocation_reminder, "REPO", repo_dir), \
                  mock.patch.object(pre_invocation_reminder, "_current_task_state", return_value=("t-123", "VERIFYING")), \
@@ -2497,7 +2496,7 @@ class UpdateNoticeSelftest(unittest.TestCase):
                 with mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 4, "conversationId": "conv-abc"}))), \
                      contextlib.redirect_stdout(buf3):
                     pre_invocation_reminder.main()
-                msg3 = json.loads(buf3.getvalue())["injectSteps"][0]["ephemeralMessage"]
+                msg3 = json.loads(buf3.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertEqual("FULL-VERIFYING-REMINDER", msg3)
 
 
@@ -2854,15 +2853,14 @@ class CommandEfficiencySelftest(unittest.TestCase):
                 b0 = io.StringIO()
                 with mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 0, "conversationId": "parent-conv"}))),                      contextlib.redirect_stdout(b0):
                     pre_invocation_reminder.main()
-                m0 = json.loads(b0.getvalue())["injectSteps"][0]["ephemeralMessage"]
+                m0 = json.loads(b0.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertIn("NOTICE-ONCE", m0)
 
                 b1 = io.StringIO()
                 with mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 1, "conversationId": "parent-conv"}))),                      contextlib.redirect_stdout(b1):
                     pre_invocation_reminder.main()
-                m1 = json.loads(b1.getvalue())["injectSteps"][0]["ephemeralMessage"]
-                self.assertNotIn("NOTICE-ONCE", m1)
-                self.assertIn("State unchanged", m1)
+                # Unchanged state on Turn 1 emits {} (zero-token cache preservation)
+                self.assertEqual({}, json.loads(b1.getvalue()))
                 self.assertEqual(1, len(notice_calls))
 
     def test_new_public_commands_have_real_cli_parsers(self):

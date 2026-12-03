@@ -350,7 +350,7 @@ def validate_reviewer_precondition_before_assemble(
     status = str(plan_data.get("status") or "").upper()
     if status == "IMPLEMENTING":
         return True, "DIAGNOSTIC_ASSEMBLE_DURING_IMPLEMENTATION"
-    if status != "VERIFYING":
+    if status not in ("VERIFYING", "READY_FOR_DELIVERY"):
         return False, f"Active task status {status or 'UNKNOWN'} does not authorize assemble"
 
     current_run_p = state_dir / "tasks" / tid / "current-run.json"

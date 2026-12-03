@@ -2391,6 +2391,368 @@ class DeviceFlowTests(MobileValidationTests):
         self.assertEqual("PASS", latest["status"])
         self.assertEqual(2, latest["attempt"])
 
+    def test_DEVICE_FLOW_015_mobile_decision_before_assemble_and_skip_skips_apk(self) -> None:
+        """DEVICE_FLOW_015: Interactive device tasks ask before assembling APK, and skip-validation skips assemble too."""
+        from final_verifier import verify
+        from run_device import _handle_skip_validation
+        from workflow import resolve_next_action
+
+        plan, tdir, policy, manifest = self._setup_verifying_task("dev-flow-015")
+        current = read_json(tdir / "current-run.json")
+        run_id = current["run_id"]
+        policy["gates"] = ["preflight", "assemble"]
+        policy["reviewers"] = []
+        policy["assemble_required"] = True
+        policy["device_required"] = True
+        write_policy_fixture(Path(current["policy"]), policy)
+        self._record_evidence(manifest, run_id, "preflight", "PASS", producer="preflight_check")
+
+        # 1) Before assemble runs, default confirm policy asks MOBILE_VALIDATION_DECISION first (never wastes APK build).
+        act = resolve_next_action(self.repo, "dev-flow-015", plan)
+        self.assertEqual("MOBILE_VALIDATION_DECISION", act["code"])
+        self.assertEqual(["run", "skip"], [c["id"] for c in act["choices"]])
+        self.assertIn("device install-start --build", act["choices"][0]["command"])
+        self.assertIn("device skip-validation", act["choices"][1]["command"])
+
+        # 2) Developer chooses skip -> skips BOTH APK build and mobile install -> router advances to COMPLETE_TASK.
+        args = argparse.Namespace(
+            action="skip-validation", task_id="dev-flow-015",
+            source="conversation", proof_reference="don't install on phone or build apk",
+        )
+        with mock.patch("run_device.REPO", self.repo):
+            self.assertEqual(0, _handle_skip_validation(args))
+            # Repeated identical skip is idempotent (attempt stays 1)
+            self.assertEqual(0, _handle_skip_validation(args))
+        skip_rec = EvidenceStore(state_root(self.repo)).read(manifest["delivery_snapshot_sha256"], run_id, "mobile_validation_skip")
+        self.assertEqual(1, skip_rec["attempt"])
+
+        act_after = resolve_next_action(self.repo, "dev-flow-015", plan)
+        self.assertEqual("COMPLETE_TASK", act_after["code"])
+
+        # 3) final_verifier.verify() approves with assemble=SKIPPED and mobile_validation=SKIPPED.
+        with mock.patch("final_verifier.check_material_drift", return_value=[]), \
+             mock.patch("final_verifier.validate_policy_artifact", return_value=(policy, None, "PASS")):
+            res = verify(
+                self.repo,
+                plan_path=tdir / "plan.json",
+                policy_path=Path(current["policy"]),
+                manifest_path=Path(current["manifest"]),
+                state_root=state_root(self.repo),
+                run_id=run_id,
+            )
+        self.assertEqual("APPROVED", res["status"], res)
+        checks_by_name = {c["name"]: c["status"] for c in res["checks"]}
+        self.assertEqual("SKIPPED", checks_by_name.get("assemble"))
+        self.assertEqual("SKIPPED", checks_by_name.get("mobile_validation"))
+
+    def test_DEVICE_FLOW_016_recorded_assemble_fail_cannot_be_bypassed_by_mobile_skip(self) -> None:
+        """DEVICE_FLOW_016: A recorded assemble compile FAIL cannot be bypassed by skipping mobile validation."""
+        from final_verifier import verify
+        from run_device import _handle_skip_validation
+        from workflow import resolve_next_action
+
+        plan, tdir, policy, manifest = self._setup_verifying_task("dev-flow-016")
+        current = read_json(tdir / "current-run.json")
+        run_id = current["run_id"]
+        policy["gates"] = ["preflight", "assemble"]
+        policy["reviewers"] = []
+        policy["assemble_required"] = True
+        policy["device_required"] = True
+        write_policy_fixture(Path(current["policy"]), policy)
+        self._record_evidence(manifest, run_id, "preflight", "PASS", producer="preflight_check")
+        self._record_evidence(manifest, run_id, "assemble", "FAIL", producer="run_gradle_task")
+
+        args = argparse.Namespace(
+            action="skip-validation", task_id="dev-flow-016",
+            source="conversation", proof_reference="skip mobile install",
+        )
+        with mock.patch("run_device.REPO", self.repo):
+            self.assertEqual(0, _handle_skip_validation(args))
+
+        act = resolve_next_action(self.repo, "dev-flow-016", plan)
+        self.assertNotEqual("COMPLETE_TASK", act["code"])
+        self.assertIn("assemble", json.dumps(act).lower())
+
+        with mock.patch("final_verifier.check_material_drift", return_value=[]), \
+             mock.patch("final_verifier.validate_policy_artifact", return_value=(policy, None, "PASS")):
+            res = verify(
+                self.repo,
+                plan_path=tdir / "plan.json",
+                policy_path=Path(current["policy"]),
+                manifest_path=Path(current["manifest"]),
+                state_root=state_root(self.repo),
+                run_id=run_id,
+            )
+        self.assertNotEqual("APPROVED", res["status"])
+        checks_by_name = {c["name"]: c["status"] for c in res["checks"]}
+        self.assertEqual("FAIL", checks_by_name.get("assemble"))
+
+    def test_DEVICE_FLOW_017_change_mind_in_verifying_supersedes_skip_and_reskip_works(self) -> None:
+        """DEVICE_FLOW_017: Installing after skip during VERIFYING supersedes skip (even same second); re-skipping restores skip."""
+        from final_verifier import effective_mobile_validation_skip, verify
+        from run_device import _handle_skip_validation
+        from workflow import resolve_next_action
+
+        plan, tdir, policy, manifest = self._setup_verifying_task("dev-flow-017")
+        current = read_json(tdir / "current-run.json")
+        run_id = current["run_id"]
+        policy["gates"] = ["preflight", "assemble", "device"]
+        policy["reviewers"] = []
+        policy["assemble_required"] = True
+        policy["device_required"] = True
+        write_policy_fixture(Path(current["policy"]), policy)
+        self._record_evidence(manifest, run_id, "preflight", "PASS", producer="preflight_check")
+
+        # 1) Initial skip
+        args_skip = argparse.Namespace(
+            action="skip-validation", task_id="dev-flow-017",
+            source="conversation", proof_reference="skip phone for now",
+        )
+        with mock.patch("run_device.REPO", self.repo):
+            self.assertEqual(0, _handle_skip_validation(args_skip))
+        store = EvidenceStore(state_root(self.repo))
+        snap = manifest["delivery_snapshot_sha256"]
+        skip_v1 = store.read(snap, run_id, "mobile_validation_skip")
+        self.assertTrue(effective_mobile_validation_skip(store, snap, run_id, skip_v1))
+
+        # 2) Developer changes mind in VERIFYING -> failed install attempt (e.g., phone unplugged) supersedes skip
+        store.write(
+            snapshot=snap, run_id=run_id, name="device_install", producer="run_device",
+            harness_version=self.harness_version, change_set=manifest["change_set_sha256"],
+            status="ENV",
+            evidence={"detail": "no connected phone", "supersedes_mobile_skip_sha256": skip_v1["artifact_sha256"]},
+        )
+        self.assertFalse(effective_mobile_validation_skip(store, snap, run_id, skip_v1))
+        act_fail = resolve_next_action(self.repo, "dev-flow-017", plan)
+        self.assertEqual("MOBILE_VALIDATION_DECISION", act_fail["code"])
+        self.assertIn("device install-start --build", act_fail["choices"][0]["command"])
+
+        # 3) Developer decides to skip again after failed install -> attempt #2 supersedes the failed install
+        args_reskip = argparse.Namespace(
+            action="skip-validation", task_id="dev-flow-017",
+            source="conversation", proof_reference="phone still unplugged, skip again",
+        )
+        with mock.patch("run_device.REPO", self.repo):
+            self.assertEqual(0, _handle_skip_validation(args_reskip))
+        skip_v2 = store.read(snap, run_id, "mobile_validation_skip")
+        self.assertEqual(2, skip_v2["attempt"])
+        self.assertTrue(effective_mobile_validation_skip(store, snap, run_id, skip_v2))
+        self.assertEqual("COMPLETE_TASK", resolve_next_action(self.repo, "dev-flow-017", plan)["code"])
+
+        # 4) Developer connects phone and builds+installs successfully -> supersedes skip_v2 and requires signoff
+        self._record_evidence(manifest, run_id, "assemble", "PASS", producer="run_gradle_task")
+        store.write(
+            snapshot=snap, run_id=run_id, name="device_install", producer="run_device",
+            harness_version=self.harness_version, change_set=manifest["change_set_sha256"],
+            status="PASS",
+            evidence={
+                "artifact_set_sha256": "a" * 64,
+                "supersedes_mobile_skip_sha256": skip_v2["artifact_sha256"],
+            },
+            allow_pass_retry=True,
+        )
+        self._record_evidence(manifest, run_id, "device_launch", "PASS", producer="run_device", evidence={"artifact_set_sha256": "a" * 64})
+        self.assertFalse(effective_mobile_validation_skip(store, snap, run_id, skip_v2))
+        self.assertEqual("DEVICE_SIGNOFF_REQUIRED", resolve_next_action(self.repo, "dev-flow-017", plan)["code"])
+        with mock.patch("final_verifier.check_material_drift", return_value=[]), \
+             mock.patch("final_verifier.validate_policy_artifact", return_value=(policy, None, "PASS")):
+            res = verify(
+                self.repo,
+                plan_path=tdir / "plan.json",
+                policy_path=Path(current["policy"]),
+                manifest_path=Path(current["manifest"]),
+                state_root=state_root(self.repo),
+                run_id=run_id,
+            )
+        self.assertNotEqual("APPROVED", res["status"])
+
+    def test_DEVICE_FLOW_018_post_ready_install_auto_builds_and_preserves_delivery_approval(self) -> None:
+        """DEVICE_FLOW_018: In READY_FOR_DELIVERY after skip, device install-start auto-builds APK, sets post_ready_check, and keeps verify APPROVED."""
+        import run_device
+        import run_gradle_task
+        from final_verifier import effective_mobile_validation_skip, verify
+        from _vnext_common import atomic_write_json
+
+        plan, tdir, policy, manifest = self._setup_verifying_task("dev-flow-018")
+        current = read_json(tdir / "current-run.json")
+        run_id = current["run_id"]
+        policy["gates"] = ["preflight", "assemble"]
+        policy["reviewers"] = []
+        policy["assemble_required"] = True
+        policy["device_required"] = True
+        write_policy_fixture(Path(current["policy"]), policy)
+        self._record_evidence(manifest, run_id, "preflight", "PASS", producer="preflight_check")
+
+        args_skip = argparse.Namespace(
+            action="skip-validation", task_id="dev-flow-018",
+            source="conversation", proof_reference="skip mobile validation",
+        )
+        with mock.patch("run_device.REPO", self.repo):
+            self.assertEqual(0, run_device._handle_skip_validation(args_skip))
+
+        # Seal task to READY_FOR_DELIVERY
+        plan["status"] = "READY_FOR_DELIVERY"
+        plan["ready_run_id"] = run_id
+        atomic_write_json(tdir / "plan.json", plan)
+
+        # 1) validate_reviewer_precondition_before_assemble allows READY_FOR_DELIVERY
+        allowed, reason = run_gradle_task.validate_reviewer_precondition_before_assemble(self.repo, state_root(self.repo))
+        self.assertTrue(allowed, reason)
+
+        # 2) run_device.main() with install-start (no prior assemble) auto-builds APK and tags post_ready_check=True
+        from artifact_set import build_artifact_set
+        apk_file = self.repo / "app/build/outputs/apk/debug/app-debug.apk"
+        apk_file.parent.mkdir(parents=True, exist_ok=True)
+        apk_file.write_bytes(b"fake-apk-bytes-v1")
+        art_set = build_artifact_set(self.repo, ":app:assembleDebug", [apk_file], application_id="com.example.app")
+        gate_store: dict[str, dict] = {}
+        gradle_calls: list[list[str]] = []
+
+        def fake_run_gradle(task_args, cwd=None):
+            gradle_calls.append(list(task_args))
+            gate_store["assemble_app_debug"] = {
+                "status": "PASS",
+                "task": task_args[0],
+                "artifact_set": art_set,
+                "delivery_snapshot_sha256": manifest["delivery_snapshot_sha256"],
+                "change_set_sha256": manifest["change_set_sha256"],
+                "external_inputs_sha256": manifest["external_inputs_sha256"],
+            }
+            self._record_evidence(manifest, run_id, "assemble", "PASS", producer="run_gradle_task", evidence={"artifact_set": art_set, "artifact_set_sha256": art_set["artifact_set_sha256"]})
+            return 0
+
+        recorded_calls: list[tuple[str, dict]] = []
+
+        def spy_write_gate(name, data, **kwargs):
+            recorded_calls.append((name, dict(data)))
+            if name == "device_install":
+                EvidenceStore(state_root(self.repo)).write(
+                    snapshot=manifest["delivery_snapshot_sha256"],
+                    run_id=run_id,
+                    name="device_install",
+                    producer="run_device",
+                    harness_version=self.harness_version,
+                    change_set=manifest["change_set_sha256"],
+                    status=str(data.get("status") or "PASS"),
+                    evidence=dict(data),
+                    allow_pass_retry=True,
+                )
+            return None
+
+        with mock.patch.object(run_device, "REPO", self.repo), \
+             mock.patch.object(run_device, "resolve_or_raise", return_value=(None, ":app:assembleDebug")), \
+             mock.patch.object(run_device, "require_serial", return_value="SERIAL123"), \
+             mock.patch.object(run_device, "gate_artifact_name", return_value="assemble_app_debug"), \
+             mock.patch.object(run_device, "read_gate_result", side_effect=lambda k: gate_store.get(k)), \
+             mock.patch.object(run_device, "verify_artifact_set", return_value=[apk_file]), \
+             mock.patch.object(run_device, "build_manifest", return_value=manifest), \
+             mock.patch.object(run_device, "resolve_target_user", return_value="0"), \
+             mock.patch.object(run_device, "run_adb", return_value=(0, "Success")), \
+             mock.patch.object(run_device, "check_startup", return_value={"status": "PASS", "detail": "ok"}), \
+             mock.patch.object(run_device, "write_gate_result", side_effect=spy_write_gate), \
+             mock.patch.object(run_gradle_task, "run_gradle", side_effect=fake_run_gradle), \
+             mock.patch("sys.argv", ["run_device.py", "install-start"]):
+            rc = run_device.main()
+        self.assertEqual(0, rc)
+        self.assertEqual([[":app:assembleDebug"]], gradle_calls)
+        inst_payloads = [p for n, p in recorded_calls if n == "device_install"]
+        self.assertTrue(inst_payloads)
+        self.assertTrue(inst_payloads[-1].get("post_ready_check"))
+
+        # 3) Verify mobile_validation_skip remains effective and verify() stays APPROVED without retroactive device_signoff!
+        store = EvidenceStore(state_root(self.repo))
+        skip_rec = store.read(manifest["delivery_snapshot_sha256"], run_id, "mobile_validation_skip")
+        self.assertTrue(effective_mobile_validation_skip(store, manifest["delivery_snapshot_sha256"], run_id, skip_rec))
+        with mock.patch("final_verifier.check_material_drift", return_value=[]), \
+             mock.patch("final_verifier.validate_policy_artifact", return_value=(policy, None, "PASS")):
+            res = verify(
+                self.repo,
+                plan_path=tdir / "plan.json",
+                policy_path=Path(current["policy"]),
+                manifest_path=Path(current["manifest"]),
+                state_root=state_root(self.repo),
+                run_id=run_id,
+            )
+        self.assertEqual("APPROVED", res["status"], res)
+
+        # 4) --build with start is rejected cleanly
+        with mock.patch("sys.argv", ["run_device.py", "start", "--build"]), \
+             self.assertRaises(SystemExit) as cm:
+            run_device.main()
+        self.assertEqual(2, cm.exception.code)
+
+    def test_DEVICE_FLOW_019a_unattended_allow_runs_assemble_unless_skipped(self) -> None:
+        """DEVICE_FLOW_019a: INSTALL_CONFIRM=allow runs ASSEMBLE unless mobile validation is skipped."""
+        import _product
+        from run_device import _handle_skip_validation
+        from workflow import resolve_next_action
+
+        plan, tdir, policy, manifest = self._setup_verifying_task("dev-flow-019a")
+        current = read_json(tdir / "current-run.json")
+        run_id = current["run_id"]
+        policy["gates"] = ["preflight", "assemble"]
+        policy["reviewers"] = []
+        policy["assemble_required"] = True
+        policy["device_required"] = True
+        write_policy_fixture(Path(current["policy"]), policy)
+        self._record_evidence(manifest, run_id, "preflight", "PASS", producer="preflight_check")
+
+        with mock.patch.object(_product, "INSTALL_CONFIRM", "allow"):
+            self.assertEqual("ASSEMBLE", resolve_next_action(self.repo, "dev-flow-019a", plan)["code"])
+            args_skip = argparse.Namespace(
+                action="skip-validation", task_id="dev-flow-019a",
+                source="conversation", proof_reference="user asked not to install on phone",
+            )
+            with mock.patch("run_device.REPO", self.repo):
+                self.assertEqual(0, _handle_skip_validation(args_skip))
+            self.assertEqual("COMPLETE_TASK", resolve_next_action(self.repo, "dev-flow-019a", plan)["code"])
+
+    def test_DEVICE_FLOW_019b_non_device_task_still_requires_assemble(self) -> None:
+        """DEVICE_FLOW_019b: Non-device task (device_required=False) still requires ASSEMBLE even if mobile_validation_skip exists."""
+        from final_verifier import verify
+        from workflow import resolve_next_action
+
+        plan_b, tdir_b, policy_b, manifest_b = self._setup_verifying_task("dev-flow-019b")
+        current_b = read_json(tdir_b / "current-run.json")
+        run_id_b = current_b["run_id"]
+        policy_b["gates"] = ["preflight", "assemble"]
+        policy_b["reviewers"] = []
+        policy_b["assemble_required"] = True
+        policy_b["device_required"] = False
+        write_policy_fixture(Path(current_b["policy"]), policy_b)
+        self._record_evidence(manifest_b, run_id_b, "preflight", "PASS", producer="preflight_check")
+        EvidenceStore(state_root(self.repo)).write(
+            snapshot=manifest_b["delivery_snapshot_sha256"],
+            run_id=run_id_b,
+            name="mobile_validation_skip",
+            producer="developer_approval",
+            harness_version=self.harness_version,
+            change_set=manifest_b["change_set_sha256"],
+            status="SKIPPED",
+            evidence={
+                "task_id": "dev-flow-019b",
+                "plan_sha256": plan_b["plan_sha256"],
+                "run_id": run_id_b,
+                "delivery_snapshot_sha256": manifest_b["delivery_snapshot_sha256"],
+                "change_set_sha256": manifest_b["change_set_sha256"],
+                "approval_source": "conversation",
+                "enforcement_tier": "RULE_ENFORCED",
+                "proof_reference_sha256": canonical_sha256("injected skip"),
+            },
+        )
+        self.assertEqual("ASSEMBLE", resolve_next_action(self.repo, "dev-flow-019b", plan_b)["code"])
+        with mock.patch("final_verifier.check_material_drift", return_value=[]), \
+             mock.patch("final_verifier.validate_policy_artifact", return_value=(policy_b, None, "PASS")):
+            res_b = verify(
+                self.repo,
+                plan_path=tdir_b / "plan.json",
+                policy_path=Path(current_b["policy"]),
+                manifest_path=Path(current_b["manifest"]),
+                state_root=state_root(self.repo),
+                run_id=run_id_b,
+            )
+        self.assertNotEqual("APPROVED", res_b["status"])
+
 
 if __name__ == "__main__":
     unittest.main()

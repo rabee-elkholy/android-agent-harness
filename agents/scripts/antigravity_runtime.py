@@ -428,14 +428,18 @@ def inspect_language_server_logs(env: dict[str, str] | None = None) -> dict[str,
                     fh.seek(max(0, size_bytes - 16384))
                     tail_text = fh.read(16384).decode("utf-8", errors="replace")
             vcs_hits = tail_text.count("WatchVersionControlState")
+            cli_traj_hits = tail_text.count("CORTEX_TRAJECTORY_SOURCE_CLI")
             is_spin_loop = vcs_hits >= 20 or (size_bytes >= LANGUAGE_SERVER_VCS_LOOP_MIN_BYTES and vcs_hits >= 8)
-            if size_bytes >= LANGUAGE_SERVER_LOG_WARN_BYTES or is_spin_loop:
+            is_cli_traj_spam = cli_traj_hits >= 20 or (size_bytes >= LANGUAGE_SERVER_VCS_LOOP_MIN_BYTES and cli_traj_hits >= 8)
+            if size_bytes >= LANGUAGE_SERVER_LOG_WARN_BYTES or is_spin_loop or is_cli_traj_spam:
                 bloated.append({
                     "path": str(log_path),
                     "size_bytes": size_bytes,
                     "size_mb": round(size_bytes / (1024 * 1024), 1),
                     "vcs_spin_loop": is_spin_loop,
                     "vcs_hits_in_tail": vcs_hits,
+                    "cli_trajectory_spam": is_cli_traj_spam,
+                    "cli_trajectory_hits_in_tail": cli_traj_hits,
                 })
         except OSError:
             continue
@@ -450,9 +454,9 @@ def _parse_semver_prefix(raw: str) -> tuple[int, int, int] | None:
 
 
 LATEST_KNOWN_ANTIGRAVITY_VERSIONS: dict[str, str] = {
-    "app_version": "2.36.0",
-    "ide_version": "2.8.0",
-    "cli_version": "1.5.19",
+    "app_version": "2.37.0",
+    "ide_version": "2.9.0",
+    "cli_version": "1.5.23",
     "vscode_extension_version": "1.13.0",
 }
 
@@ -707,7 +711,19 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
                 "Server-side Gemini 4 Turn-3 +701 token injection / cachedContentTokenCount=0 drop or multi-shard KV split "
                 "detected on daily-cloudcode-pa (#200026). Prefer pure agy CLI (3.41% regression) over ACP IDE extensions (5.86%), "
                 "keep V2 reviewers Zero-Hop (1-2 turns, completing before Turn 3), and keep multi-turn Scout/reviewer sweeps "
-                "on hydrogen-dynamic-project or inherit-project (Gemini 3.8 Flash retires Nov 30, 2026)."
+                "on hydrogen-dynamic-project or inherit-project (Gemini 3.8 Flash retired on consumer plans Nov 30, 2026)."
+            ),
+        }
+    if (
+        "access is denied" in low
+        and any(tok in low for tok in ("pretooluse", "cmd.exe", "hook"))
+    ):
+        return {
+            "code": "WIN_SANDBOX_PRETOOL_HOOK_ACCESS_DENIED",
+            "issue": "#2171",
+            "remedy": (
+                "Windows 11 sandboxed PreToolUse hook failed to launch cmd.exe with 'Access is denied' (agy CLI 1.5.20-1.5.22 #2171). "
+                "Upgrade to agy CLI 1.5.23+ or disable terminal sandbox temporarily for this workspace while keeping Harness PreToolUse hooks active."
             ),
         }
     if "orchestrator" in low and (
@@ -719,10 +735,10 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
             "code": "ORCHESTRATOR_VERIFIER_HYDROGEN_DOWNGRADE",
             "issue": "#203336",
             "remedy": (
-                "Antigravity native Orchestrator mode downgrades `model: inherit` verification subagents to Hydrogen "
-                "after `exit_plan_mode` and excludes Gemini 4 Neon from Executor Model (#203336). Keep Harness "
-                "review_orchestrator active and select a direct single model (`Gemini 4 Neon High` or `Carbon High`) "
-                "on the Lead chat instead of native Orchestrator mode."
+                "Antigravity native Orchestrator mode can downgrade `model: inherit` verification subagents to Hydrogen "
+                "after `exit_plan_mode` (#203336; Neon is now selectable as Executor on Pro/Ultra, but native Orchestrator "
+                "double-plans over Harness hooks). Keep Harness review_orchestrator active and select a direct single model "
+                "(`Gemini 4 Neon High` or `Carbon High`) on the Lead chat instead of native Orchestrator mode."
             ),
         }
     if "orchestrator" in low and ("effort isn't adjustable" in low or "effort is not adjustable" in low or "double" in low or "re-plan" in low):
@@ -804,7 +820,7 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
             "issue": "Hydrogen-Rollout",
             "remedy": (
                 "Gemini 4 Hydrogen is not yet active or entitled on this account/region. "
-                "Fall back cleanly to parent inheritance (or Neon Dynamic; Gemini 3.8 Flash & Argon retire Nov 30, 2026) via: "
+                "Fall back cleanly to parent inheritance (or Neon Dynamic; Gemini 3.8 Flash & Argon retired on consumer plans Nov 30, 2026) via: "
                 "python .agents/harness.py review models set --choice inherit-project --source conversation "
                 "--proof-reference \"Fallback to inherit while Hydrogen rolls out\""
             ),

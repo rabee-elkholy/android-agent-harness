@@ -164,6 +164,20 @@ def _has_fresh_unbound_subagent_spawn(repo: Path, conversation_id: str) -> bool:
     return False
 
 
+def _system_message_payload(message: str) -> str:
+    """Format canonical Antigravity PreInvocation injectSteps payload (replaces deprecated ephemeralMessage)."""
+    return json.dumps({
+        "injectSteps": [
+            {
+                "systemMessage": {
+                    "systemMessage": message,
+                    "metadata": {"source": "android-agent-harness"},
+                }
+            }
+        ]
+    })
+
+
 def _is_reviewer_conversation(repo: Path, conversation_id: str, payload: dict | None = None) -> bool:
     """Prevent injecting implementer workflow/ask_question prompts into isolated reviewer or utility subagents.
 
@@ -172,6 +186,9 @@ def _is_reviewer_conversation(repo: Path, conversation_id: str, payload: dict | 
     """
     if isinstance(payload, dict):
         if payload.get("isSubagent") is True or payload.get("parentConversationId") or payload.get("parent_conversation_id") or payload.get("subagentType"):
+            return True
+        root_cid = str(payload.get("rootConversationId") or payload.get("root_conversation_id") or "").strip()
+        if root_cid and conversation_id and root_cid != conversation_id:
             return True
     if not conversation_id:
         return False
@@ -394,7 +411,7 @@ def main() -> None:
                     from delegation_policy import get_subagent_budget_reminder
                     sub_rem = get_subagent_budget_reminder(REPO, conversation_id, invocation)
                     if sub_rem:
-                        print(json.dumps({"injectSteps": [{"ephemeralMessage": sub_rem}]}))
+                        print(_system_message_payload(sub_rem))
                         return
                 except (ImportError, OSError, ValueError, KeyError, TypeError, ValidationError):
                     sub_rem = ""
@@ -414,6 +431,10 @@ def main() -> None:
         if ("4.6" in m_low and "claude" in m_low) or "gpt-oss-120b" in m_low or "gpt-oss 120b" in m_low:
             model_hazard_prefix = (
                 f"[MODEL RETIRED (Nov 18, 2026): `{model_name}` was removed from Antigravity] Switch model selector to `Claude Sonnet 5.5 (Thinking)`, `Claude Opus 5.5 (Thinking)`, or `Gemini 4 Hydrogen High`. "
+            )
+        elif any(tok in m_low for tok in ("gemini-3.8-flash", "gemini 3.8 flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-4-argon", "gemini 4 argon", "gemini-3.1-pro", "gemini 3.1 pro")):
+            model_hazard_prefix = (
+                f"[MODEL RETIRED ON CONSUMER PLANS (Nov 30, 2026; Enterprise-only): `{model_name}`] Switch model selector to `Gemini 4 Hydrogen High`, `Gemini 4 Neon High`, or `Gemini 4 Carbon` (Enterprise accounts may ignore). "
             )
         elif "hydrogen" in m_low and "medium" in m_low:
             try:
@@ -444,7 +465,10 @@ def main() -> None:
             tid, st = _current_task_state()
             state_key = f"{tid}:{st}:{wave_key}" if wave_key else f"{tid}:{st}"
             if _has_seen_state(conversation_id, state_key):
-                if not tid and st == "IDLE" and not wave_directive and not model_hazard_prefix and not _bridge_reminder():
+                # Injected systemMessage steps persist in conversation history; emit {} when state is unchanged
+                # and no new wave directive, model hazard, or pending idle bridge requires attention.
+                has_idle_bridge = (not tid and st == "IDLE" and bool(_bridge_reminder()))
+                if not wave_directive and not model_hazard_prefix and not has_idle_bridge:
                     print("{}")
                     return
                 msg = _unchanged_state_message(tid, st)
@@ -457,7 +481,7 @@ def main() -> None:
             msg = _compact_message()
         if model_hazard_prefix:
             msg = f"{model_hazard_prefix}{msg}"
-        print(json.dumps({"injectSteps": [{"ephemeralMessage": msg}]}))
+        print(_system_message_payload(msg))
     except Exception:
         print("{}")
 

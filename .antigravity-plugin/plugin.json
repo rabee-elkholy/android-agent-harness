@@ -1,4 +1,5 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "android-agent-harness",
   "displayName": "Android Agent Harness",
   "version": "1.5.26",
@@ -9,6 +10,16 @@
   },
   "homepage": "https://github.com/rabee-elkholy/android-agent-harness",
   "repository": "https://github.com/rabee-elkholy/android-agent-harness",
+  "license": "MIT",
+  "keywords": [
+    "android",
+    "kotlin",
+    "kmp",
+    "jetpack-compose",
+    "verification",
+    "code-review",
+    "harness"
+  ],
   "suggestedPrompts": [
     "Run Android Agent Harness doctor checks on this repository",
     "Inspect impacted Android modules and draft an approval-first plan",

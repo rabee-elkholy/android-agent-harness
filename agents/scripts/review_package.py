@@ -268,7 +268,7 @@ def generate_review_topology(repo: Path, changed_paths: list[str]) -> str:
             lines.extend(["\n### Source-grounded architecture context (advisory)",
                           "```json", json.dumps(advisory, ensure_ascii=True, sort_keys=True), "```"])
         lines.append("\n### Reviewer Call-Chain Guidance:")
-        lines.append("- Inspect any identified callers or contract files directly with `view_file` (maximum 2 hops).")
+        lines.append("- Inspect any identified callers or contract files directly with `read_file` (maximum 2 hops).")
         lines.append("- Topology guidance is advisory; inspect callers and related contracts directly when verifying cross-component impact.")
         lines.append("")
         return "\n".join(lines)
@@ -710,7 +710,7 @@ def generate_task_brief(
         f"- **Task Kind**: {task_kind}",
         f"- **Expected Surfaces**: {', '.join(expected_surfaces) or 'NONE'}",
         f"- **Expected Modules**: {', '.join(expected_modules) or 'NONE'}",
-        f"- **Repository Root (Mandatory Absolute Paths for File Tools)**: `{repo.resolve().as_posix()}` — Antigravity `read_file`/`view_file` tools REQUIRE full absolute paths (never pass repo-relative paths like `app/src/...`).",
+        f"- **Repository Root (Mandatory Absolute Paths for File Tools)**: `{repo.resolve().as_posix()}` — Antigravity `read_file` requires full absolute paths (never pass repo-relative paths like `app/src/...`).",
     ]
     try:
         from plan_notes import brief_note_lines
@@ -772,7 +772,7 @@ def generate_task_brief(
             "  * *(Follow-up review round: evaluate the delta diff in the package and any unresolved finding validations below without re-reading unchanged task files unless required to verify an unresolved finding.)*"
         )
     brief_lines.extend(_prior_owner_blocking_finding_lines(repo, policy, reviewer))
-    brief_lines.append("- **Target Changed Paths (Use Full Absolute Path in `read_file`/`view_file`)**:")
+    brief_lines.append("- **Target Changed Paths (Use Full Absolute Path in `read_file`)**:")
     focus_paths = reading_guide["focus_files"] if reading_guide else changed_paths
     for p in focus_paths[:20]:
         abs_p = (repo / p).resolve().as_posix()
@@ -849,7 +849,7 @@ def generate_task_brief(
     ]
     if can_inline_pkg:
         pkg_ref_lines.extend([
-            "**ZERO-HOP FAST PATH (ALREADY INLINED BELOW)**: The complete canonical `review-package.md` (with blast-radius topology, unified git diff, and project notes) is embedded verbatim below. **Do NOT call `view_file` on `review-package.md`** — review it directly from this brief!",
+            "**ZERO-HOP FAST PATH (ALREADY INLINED BELOW)**: The complete canonical `review-package.md` (with blast-radius topology, unified git diff, and project notes) is embedded verbatim below. **Do NOT call `read_file` on `review-package.md`** — review it directly from this brief!",
             "",
             "--- BEGIN INLINED CANONICAL REVIEW PACKAGE ---",
             package_content,
@@ -870,7 +870,7 @@ def generate_task_brief(
         "",
         "## 5. Evidence-Bounded Review Directives (Strict 2-Turn Budget)",
         "- **Zero-Hop Package Rule**: When Section 3 embeds the canonical package inline, NEVER re-read `review-package.md`; if the inlined diff + topology answer all checks, emit your `HARNESS_REVIEW_RESULT_V2` verdict immediately with ZERO extra tool calls.",
-        "- **Strict 2-Turn Cap & Parallel Tool Batching**: Issue at most ONE parallel `view_file` batch (4-8 files/ranges in a single turn, max 2 hops) when external caller/source verification is genuinely required, then emit `HARNESS_REVIEW_RESULT_V2` on the very next turn. Never chain 3+ sequential file-read turns.",
+        "- **Strict 2-Turn Cap & Parallel Tool Batching**: Issue at most ONE parallel `read_file` batch (4-8 files/ranges in a single turn, max 2 hops) when external caller/source verification is genuinely required, then emit `HARNESS_REVIEW_RESULT_V2` on the very next turn. Never chain 3+ sequential file-read turns.",
         "- **Self-Contained Plan Context**: Never search for or read `plan.md` or `plan.json`; Sections 1-2 above already contain the complete Approved Objective, Approved Approach, and recorded `Mid-Task Developer Refinements (plan-notes)`.",
         "- Inspect source only when needed to verify a concrete claim.",
         "- Stay inside review_scope.",

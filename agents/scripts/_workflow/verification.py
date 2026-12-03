@@ -619,24 +619,9 @@ def build_device_action(context: VerificationContext) -> dict | None:
     sensitive_pending = context.sensitive_pending
     sensitive_command = context.sensitive_command
     assemble_required = ("assemble" in policy_gates) or bool(policy.get("assemble_required"))
-    if assemble_required:
-        if not has_pass_evidence("assemble"):
-            failed = failed_gate_action("assemble")
-            if failed:
-                return failed
-            flavor = policy.get("flavor") or None
-            assemble_task = _engine.resolve_assemble_task(repo, flavor=flavor)
-            return {
-                "code": "ASSEMBLE",
-                "kind": "HARNESS_COMMAND",
-                "command": f"python .agents/harness.py assemble {assemble_task}",
-                "blocking": True,
-                "reason": f"Build the application ({assemble_task}).",
-                "inputs": {"repo": ".", "task_id": task_id, "run_id": run_id, "assemble_task": assemble_task},
-                "expected": {"success_exit_codes": [0]},
-            }
 
-    # 6. Device deploy
+    # Inspect device install / mobile skip state before assemble so skipping mobile validation
+    # also skips building the APK, and interactive projects ask before running assemble.
     try:
         install_record = store.read(snapshot, run_id, "device_install")
         install_attempted = True
@@ -644,7 +629,94 @@ def build_device_action(context: VerificationContext) -> dict | None:
         install_record = {}
         install_attempted = False
     install_failed = install_attempted and str((install_record or {}).get("status") or "").upper() != "PASS"
-    device_required = bool(policy.get("device_required")) or ("device" in policy_gates) or install_failed
+    device_required_by_policy = bool(policy.get("device_required")) or ("device" in policy_gates)
+    device_required = device_required_by_policy or install_failed
+
+    effective_mobile_skipped = False
+    if device_required and has_skip_evidence("mobile_validation_skip"):
+        try:
+            from final_verifier import effective_mobile_validation_skip
+            skip_record = store.read(snapshot, run_id, "mobile_validation_skip")
+            effective_mobile_skipped = effective_mobile_validation_skip(store, snapshot, run_id, skip_record)
+        except Exception:
+            effective_mobile_skipped = False
+
+    if assemble_required:
+        if not has_pass_evidence("assemble"):
+            # A recorded code/compile FAIL on assemble can never be bypassed by skipping mobile validation.
+            try:
+                asm_record = store.read(snapshot, run_id, "assemble")
+                asm_status = str((asm_record or {}).get("status") or "").upper()
+            except Exception:
+                asm_record = None
+                asm_status = ""
+            if asm_record is not None and asm_status in ("FAIL", "EMERGENCY_UNVERIFIED"):
+                failed = failed_gate_action("assemble")
+                if failed:
+                    return failed
+            if device_required_by_policy and effective_mobile_skipped:
+                # Developer explicitly skipped mobile validation; skip APK assemble too.
+                pass
+            elif device_required and not effective_mobile_skipped and (_engine._install_confirm_policy() != "allow" or install_failed):
+                # Ask the developer whether to build & install on mobile BEFORE spending time assembling an APK.
+                flavor = policy.get("flavor") or None
+                assemble_task = _engine.resolve_assemble_task(repo, flavor=flavor)
+                reason = (
+                    f"Mobile validation is recommended/required by policy (APK build `{assemble_task}` has not been run yet). "
+                    "Ask the developer whether to build the APK and install on the phone, or skip both APK build and mobile validation."
+                )
+                choices = [
+                    {
+                        "id": "run",
+                        "label": "Build APK & Run Mobile Validation",
+                        "command": "python .agents/harness.py device install-start --build",
+                    },
+                    {
+                        "id": "skip",
+                        "label": "Skip Mobile Validation & APK Build",
+                        "command": f'python .agents/harness.py device skip-validation --task-id {task_id} --source conversation --proof-reference "<developer phrase>"',
+                    },
+                ]
+                failed_detail = str(((install_record or {}).get("evidence") or {}).get("detail") or "")
+                if install_failed:
+                    reason = (
+                        f"The install failed{': ' + failed_detail[:200] if failed_detail else ''}. Ask the developer how "
+                        "to fix it and retry; recommend a retry, never skipping (skip only when the developer chooses it"
+                        f"{', and this change touches ' + ', '.join(sensitive_touched) if sensitive_touched else ''})."
+                    )
+                    if "VERSION_DOWNGRADE" in failed_detail.upper():
+                        choices.insert(1, {
+                            "id": "allow_downgrade",
+                            "label": "Install over the newer build on the phone (keeps the app's data)",
+                            "command": "python .agents/harness.py device install-start --build --allow-downgrade",
+                        })
+                return {
+                    "code": "MOBILE_VALIDATION_DECISION",
+                    "kind": "DEVELOPER_ACTION",
+                    "command": "python .agents/harness.py device install-start --build",
+                    "blocking": True,
+                    "reason": reason,
+                    "choices": choices,
+                    "inputs": {"repo": ".", "task_id": task_id, "run_id": run_id, "assemble_task": assemble_task},
+                    "expected": {},
+                }
+            else:
+                failed = failed_gate_action("assemble")
+                if failed:
+                    return failed
+                flavor = policy.get("flavor") or None
+                assemble_task = _engine.resolve_assemble_task(repo, flavor=flavor)
+                return {
+                    "code": "ASSEMBLE",
+                    "kind": "HARNESS_COMMAND",
+                    "command": f"python .agents/harness.py assemble {assemble_task}",
+                    "blocking": True,
+                    "reason": f"Build the application ({assemble_task}).",
+                    "inputs": {"repo": ".", "task_id": task_id, "run_id": run_id, "assemble_task": assemble_task},
+                    "expected": {"success_exit_codes": [0]},
+                }
+
+    # 6. Device deploy
     if install_attempted and not device_required:
         try:
             sign_rec = store.read(snapshot, run_id, "device_signoff")
@@ -661,7 +733,7 @@ def build_device_action(context: VerificationContext) -> dict | None:
         except (OSError, ValueError, _engine.ValidationError):
             pass
     if device_required:
-        if not has_skip_evidence("mobile_validation_skip"):
+        if not effective_mobile_skipped:
             if not has_pass_evidence("device_install") or not has_pass_evidence("device_launch"):
                 if _engine._install_confirm_policy() == "allow" and not install_attempted:
                     # The developer chose unattended install at setup; ask only if it does not work.

@@ -341,7 +341,7 @@ def antigravity_agent_markdown(data: dict, *, model: str | None = None) -> str:
         f"---\n\n"
         f"{prompt}\n"
         "\nReviewer fast-execution contract: Blast-radius topology and callers are pre-computed in your review brief/package. "
-        "Use at most ONE batched parallel `view_file` turn (4-8 files/ranges, max 2 hops) only when needed to verify a concrete claim, "
+        "Use at most ONE batched parallel `read_file` turn (4-8 files/ranges, max 2 hops) only when needed to verify a concrete claim, "
         "then emit `HARNESS_REVIEW_RESULT_V2` immediately. Never run shell commands, builds, tests, writes, or sequential single-file reads.\n"
     )
 

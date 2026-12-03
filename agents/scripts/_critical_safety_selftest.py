@@ -1521,7 +1521,7 @@ class AntigravityAuditRegressionTests(unittest.TestCase):
                     rc = checker.main()
                     self.assertEqual(0, rc)
                     payload = json.loads(out.getvalue().strip())
-                    self.assertIn("Do not assemble", payload["injectSteps"][0]["ephemeralMessage"])
+                    self.assertIn("Do not assemble", payload["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # 3. CLI / preflight mode runs selftest synchronously and fails with exit code 1 when selftest fails
             with mock.patch.multiple(checker, AGENTS=root, SCRIPTS=scripts, CACHE=cache_file), \
@@ -1699,7 +1699,7 @@ class AntigravityAuditRegressionTests(unittest.TestCase):
                 mock.patch.object(reminder, "_message", side_effect=AssertionError("full reminder")), \
                 mock.patch.object(reminder, "_update_notice", side_effect=AssertionError("network check")), contextlib.redirect_stdout(out):
             reminder.main()
-        self.assertEqual("compact", json.loads(out.getvalue())["injectSteps"][0]["ephemeralMessage"])
+        self.assertEqual("compact", json.loads(out.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_antigravity_audit_rotates_by_bytes_and_keeps_latest_record(self):
         import pre_tool_safety as hook

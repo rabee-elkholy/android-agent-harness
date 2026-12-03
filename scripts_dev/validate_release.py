@@ -250,6 +250,7 @@ def validate_release(repo_root: Path, tag: str) -> list[str]:
     plugin_manifest_path = repo_root / ".antigravity-plugin" / "plugin.json"
     if plugin_manifest_path.is_file():
         allowed_plugin_fields = {
+            "$schema",
             "name",
             "displayName",
             "version",
@@ -257,9 +258,13 @@ def validate_release(repo_root: Path, tag: str) -> list[str]:
             "author",
             "homepage",
             "repository",
+            "license",
+            "keywords",
             "logo",
             "suggestedPrompts",
+            "skills",
             "disabled",
+            "extensions",
         }
         try:
             pm_data = json.loads(plugin_manifest_path.read_text(encoding="utf-8"))

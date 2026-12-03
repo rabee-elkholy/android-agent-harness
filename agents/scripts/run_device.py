@@ -87,6 +87,38 @@ def adb_result_ok(code: int, log: str) -> bool:
     return code == 0 and not any(marker in lowered for marker in ADB_ERROR_MARKERS)
 
 
+def _active_install_context() -> tuple[str, str]:
+    """Return (active_status, active_mobile_skip_sha256) for causal skip/install tracking."""
+    try:
+        from mutation_guard import active_plan
+        active = active_plan(REPO) or {}
+    except Exception:
+        return "", ""
+    status = str(active.get("status") or "").upper()
+    if status != "VERIFYING":
+        return status, ""
+    task_id = str(active.get("task_id") or "")
+    if not task_id:
+        return status, ""
+    state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+    current_path = state / "tasks" / task_id / "current-run.json"
+    if not current_path.is_file():
+        return status, ""
+    try:
+        from evidence_store import EvidenceStore
+        current_run = read_json(current_path)
+        snapshot = str(current_run.get("delivery_snapshot_sha256") or "")
+        run_id = str(current_run.get("run_id") or "")
+        if not snapshot or not run_id:
+            return status, ""
+        skip_rec = EvidenceStore(state).read(snapshot, run_id, "mobile_validation_skip")
+        if str(skip_rec.get("status") or "").upper() == "SKIPPED":
+            return status, str(skip_rec.get("artifact_sha256") or "")
+    except (OSError, ValueError, ValidationError):
+        return status, ""
+    return status, ""
+
+
 def record_device(
     action: str,
     status: str,
@@ -123,6 +155,12 @@ def record_device(
         payload["preexisting_package"] = preexisting_package
     if startup_probe is not None:
         payload['startup_probe'] = startup_probe
+    if action in ("install", "install-start"):
+        active_status, skip_sha = _active_install_context()
+        if active_status == "READY_FOR_DELIVERY":
+            payload["post_ready_check"] = True
+        elif skip_sha:
+            payload["supersedes_mobile_skip_sha256"] = skip_sha
     name = "device_install" if action in ("install", "install-start") else "device_launch" if action == "start" else "device"
     write_gate_result(name, payload)
     write_gate_result("device", payload)
@@ -1004,6 +1042,26 @@ def _handle_skip_validation(args: argparse.Namespace) -> int:
         return 1
     harness_version = _read_harness_version(REPO)
 
+    existing_skip = None
+    try:
+        existing_skip = store.read(snapshot, run_id, "mobile_validation_skip")
+    except (OSError, ValueError, ValidationError):
+        existing_skip = None
+    if existing_skip is not None:
+        from final_verifier import effective_mobile_validation_skip
+        if effective_mobile_validation_skip(store, snapshot, run_id, existing_skip):
+            live_print(
+                f"[SUCCESS] Mobile validation skip already recorded (idempotent): status=SKIPPED for task {task_id} (run {run_id[:12]})"
+            )
+            return 0
+
+    existing_install_sha = ""
+    try:
+        existing_install = store.read(snapshot, run_id, "device_install")
+        existing_install_sha = str(existing_install.get("artifact_sha256") or "")
+    except (OSError, ValueError, ValidationError):
+        existing_install_sha = ""
+
     evidence = {
         "task_id": task_id,
         "plan_sha256": plan.get("plan_sha256") or "",
@@ -1014,7 +1072,10 @@ def _handle_skip_validation(args: argparse.Namespace) -> int:
         "enforcement_tier": "HARD_ENFORCED" if source == "host_native" else "RULE_ENFORCED",
         "proof_reference_sha256": canonical_sha256(proof_ref),
         "reason": "developer explicitly skipped manual mobile validation",
+        "skips_assemble": True,
     }
+    if existing_install_sha:
+        evidence["supersedes_device_install_sha256"] = existing_install_sha
 
     store.write(
         snapshot=snapshot,
@@ -1025,8 +1086,9 @@ def _handle_skip_validation(args: argparse.Namespace) -> int:
         change_set=change_set,
         status="SKIPPED",
         evidence=evidence,
+        allow_pass_retry=True,
     )
-    live_print(f"[SUCCESS] Mobile validation skip recorded: status=SKIPPED for task {task_id} (run {run_id[:12]})")
+    live_print(f"[SUCCESS] Mobile validation & APK build skip recorded: status=SKIPPED for task {task_id} (run {run_id[:12]})")
     return 0
 
 
@@ -1063,6 +1125,11 @@ def main() -> int:
     parser.add_argument("--user", default=None, help="Target user ID for multi-user / work profile devices (e.g. 0)")
     parser.add_argument('--expect-resource-id', default=None, help='Exact visible startup resource ID to assert; no visual PASS is claimed without it')
     parser.add_argument('--startup-timeout', type=float, default=15, help='Startup observation budget in seconds (1..30; default: 15)')
+    parser.add_argument(
+        "--build",
+        action="store_true",
+        help="Automatically run Gradle assemble before installing if fresh APK evidence is missing or stale.",
+    )
     parser.add_argument("--force", action="store_true", help="Bypass APK freshness check (emergency manual use only)")
     parser.add_argument("--grant-runtime-permissions", action="store_true", help="Explicitly grant requested runtime permissions during install")
     parser.add_argument(
@@ -1085,6 +1152,10 @@ def main() -> int:
         parser.error('--expect-resource-id must be one fully qualified Android resource ID')
     if args.expect_resource_id and args.action not in ('start', 'install-start'):
         parser.error('--expect-resource-id requires start or install-start')
+    if getattr(args, "build", False) and args.action not in ("install", "install-start"):
+        parser.error("--build requires install or install-start")
+    if getattr(args, "build", False) and args.apk:
+        parser.error("--build cannot be combined with --apk")
 
     if args.action in ("install", "start", "install-start") and not args.force and _device_verification_disabled():
         live_print(
@@ -1169,16 +1240,35 @@ def main() -> int:
         else ("delivery_snapshot_sha256", "change_set_sha256", "external_inputs_sha256")
     )
 
+    assemble_record: dict = {}
     artifact_set = None
     apk_paths: list[Path] = []
     if args.action in ("install", "install-start", "start"):
+        def _resolve_verified_assemble() -> tuple[dict, dict, list[Path], dict]:
+            rec = read_gate_result(gate_artifact_name(_task)) or {}
+            rec_art = rec.get("artifact_set")
+            if rec.get("status") != "PASS" or not isinstance(rec_art, dict):
+                raise HarnessError(f"passing assemble evidence is missing for {_task}")
+            paths = verify_artifact_set(REPO, rec_art)
+            if args.apk:
+                requested_paths = [Path(item).resolve() if Path(item).is_absolute() else (REPO / item).resolve() for item in args.apk]
+                requested = build_artifact_set(REPO, _task, requested_paths, application_id=str(rec_art.get("application_id") or APPLICATION_ID))
+                if requested["artifact_set_sha256"] != rec_art.get("artifact_set_sha256"):
+                    raise HarnessError("explicit APK paths do not match the active assemble artifact set")
+            cur_man = build_manifest(REPO)
+            for field in manifest_fields:
+                if rec.get(field) != cur_man.get(field):
+                    raise HarnessError(f"assemble evidence is stale: {field}")
+            return rec, rec_art, paths, cur_man
+
         try:
-            assemble_record = read_gate_result(gate_artifact_name(_task)) or {}
-            recorded = assemble_record.get("artifact_set")
             if args.force and args.apk:
+                assemble_record = read_gate_result(gate_artifact_name(_task)) or {}
                 apk_paths = [Path(item).resolve() if Path(item).is_absolute() else (REPO / item).resolve() for item in args.apk]
                 artifact_set = build_artifact_set(REPO, _task, apk_paths, application_id=APPLICATION_ID)
             elif args.force:
+                assemble_record = read_gate_result(gate_artifact_name(_task)) or {}
+                recorded = assemble_record.get("artifact_set")
                 if isinstance(recorded, dict):
                     artifact_set = recorded
                     apk_paths = verify_artifact_set(REPO, recorded)
@@ -1187,19 +1277,26 @@ def main() -> int:
                     artifact_set = build_artifact_set(REPO, _task, [fallback], application_id=APPLICATION_ID)
                     apk_paths = [fallback]
             else:
-                if assemble_record.get("status") != "PASS" or not isinstance(recorded, dict):
-                    raise HarnessError(f"passing assemble evidence is missing for {_task}")
-                apk_paths = verify_artifact_set(REPO, recorded)
-                artifact_set = recorded
-                if args.apk:
-                    requested_paths = [Path(item).resolve() if Path(item).is_absolute() else (REPO / item).resolve() for item in args.apk]
-                    requested = build_artifact_set(REPO, _task, requested_paths, application_id=str(recorded.get("application_id") or APPLICATION_ID))
-                    if requested["artifact_set_sha256"] != recorded.get("artifact_set_sha256"):
-                        raise HarnessError("explicit APK paths do not match the active assemble artifact set")
-                current_manifest = build_manifest(REPO)
-                for field in manifest_fields:
-                    if assemble_record.get(field) != current_manifest.get(field):
-                        raise HarnessError(f"assemble evidence is stale: {field}")
+                try:
+                    assemble_record, artifact_set, apk_paths, current_manifest = _resolve_verified_assemble()
+                except HarnessError as missing_exc:
+                    can_auto_build = (
+                        args.action in ("install", "install-start")
+                        and not args.apk
+                        and (getattr(args, "build", False) or active_status in ("VERIFYING", "READY_FOR_DELIVERY"))
+                    )
+                    if not can_auto_build:
+                        raise
+                    live_print(f"[*] Fresh APK evidence not available ({missing_exc}); building {_task} before installing...")
+                    import run_gradle_task
+                    build_code = run_gradle_task.run_gradle([_task], cwd=REPO)
+                    if build_code != 0:
+                        live_print(
+                            f"[!] DEVICE_NOT_INSTALLED: Automatic APK build ({_task}) failed with exit {build_code}.",
+                            err=True,
+                        )
+                        return build_code
+                    assemble_record, artifact_set, apk_paths, current_manifest = _resolve_verified_assemble()
         except HarnessError as exc:
             verdict = FailureVerdict(CLASS_ENV, str(exc))
             record_device("install", "ENV", EXIT_ENV, serial, verdict.env_class, verdict.reason)

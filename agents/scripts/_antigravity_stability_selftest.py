@@ -92,8 +92,11 @@ class TestAgentYaml(unittest.TestCase):
                 parts = content.split("---")
                 self.assertGreaterEqual(len(parts), 3)
                 frontmatter = parts[1]
-                self.assertIn("tools:\n  - view_file\n  - grep_search\n  - find_by_name", frontmatter)
+                self.assertIn("tools:\n  - read_file", frontmatter)
+                self.assertNotIn("view_file", frontmatter)
                 self.assertNotIn("write_to_file", frontmatter)
+                self.assertNotIn("write_file", frontmatter)
+                self.assertNotIn("edit_file", frontmatter)
                 self.assertNotIn("run_command", frontmatter)
                 self.assertNotIn("list_dir", frontmatter)
                 self.assertNotIn("invoke_subagent", frontmatter)
@@ -9084,7 +9087,7 @@ class TestV145AntigravityUpgrades(unittest.TestCase):
                 b_t0 = io.StringIO()
                 with unittest.mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 0, "conversationId": "c-consult-1"}))), contextlib.redirect_stdout(b_t0):
                     pir.main()
-                m_t0 = json.loads(b_t0.getvalue())["injectSteps"][0]["ephemeralMessage"]
+                m_t0 = json.loads(b_t0.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertIn("Android Harness: Idle (no active task).", m_t0)
 
                 b_t1 = io.StringIO()
@@ -9096,7 +9099,7 @@ class TestV145AntigravityUpgrades(unittest.TestCase):
                 b_ret = io.StringIO()
                 with unittest.mock.patch("sys.stdin", io.StringIO(json.dumps({"invocationNum": 2, "conversationId": "c-consult-1", "modelName": "Claude Sonnet 4.6 (Thinking)"}))), contextlib.redirect_stdout(b_ret):
                     pir.main()
-                m_ret = json.loads(b_ret.getvalue())["injectSteps"][0]["ephemeralMessage"]
+                m_ret = json.loads(b_ret.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertIn("MODEL RETIRED (Nov 18, 2026)", m_ret)
 
     def test_py_launcher_flags_slash_skill_disable_and_version_gated_quirks(self) -> None:
@@ -10018,9 +10021,9 @@ class TestV154Antigravity1512AndIssue1649Hardening(unittest.TestCase):
 
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("#1649"))
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("201731"))
-        self.assertEqual("2.36.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.19", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
-        self.assertEqual("2.8.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("2.37.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.23", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.9.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
         self.assertEqual("1.13.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["vscode_extension_version"])
         vers = agr.detect_antigravity_versions({"ANTIGRAVITY_CLI_VERSION": "1.5.12", "ANTIGRAVITY_VSCODE_VERSION": "1.13.0"})
         self.assertEqual("1.5.12", vers["cli_version"])
@@ -10102,7 +10105,7 @@ class TestV154Antigravity1512AndIssue1649Hardening(unittest.TestCase):
                         io.StringIO(json.dumps({"invocationNum": 0, "conversationId": "cid-h-med", "modelName": "Gemini 4 Hydrogen (Medium)"})),
                     ), contextlib.redirect_stdout(buf_p):
                         pir.main()
-                    ephem = json.loads(buf_p.getvalue())["injectSteps"][0]["ephemeralMessage"]
+                    ephem = json.loads(buf_p.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
                     self.assertIn("THINKING-DROP GUARD #1649", ephem)
 
                 # Doctor check_antigravity_installation logs WARN for Windows Hydrogen Medium
@@ -11558,14 +11561,20 @@ class TestV155MediumAndPortabilityFixes(unittest.TestCase):
         self.assertEqual("AGY_200632_WIN_POWERSHELL_TURBO", pq.resolve_quirk_id("#1718"))
         self.assertEqual("AGY_1720_NEON_XHIGH_CACHE_COLLAPSE", pq.resolve_quirk_id("#1720"))
         self.assertEqual("AGY_1722_ACP_ADC_60M_OAUTH_CANCEL", pq.resolve_quirk_id("#1722"))
-        self.assertNotIn(
-            "antigravity_ide",
-            pq.PLATFORM_QUIRKS["AGY_200037_WIN11_SAC_ERROR_4551"]["fixed_upstream_in"],
+        self.assertEqual(
+            "2.9.0",
+            pq.PLATFORM_QUIRKS["AGY_200037_WIN11_SAC_ERROR_4551"]["fixed_upstream_in"].get("antigravity_ide"),
         )
         self.assertFalse(
             pq.is_quirk_mitigated_upstream(
                 "AGY_200037_WIN11_SAC_ERROR_4551",
                 env={"ANTIGRAVITY_IDE_VERSION": "2.8.0"},
+            )
+        )
+        self.assertTrue(
+            pq.is_quirk_mitigated_upstream(
+                "AGY_200037_WIN11_SAC_ERROR_4551",
+                env={"ANTIGRAVITY_IDE_VERSION": "2.9.0"},
             )
         )
         self.assertTrue(
@@ -12777,8 +12786,8 @@ class TestV1522Antigravity2360AndDeprecationHardening(unittest.TestCase):
         import session_forensics as sf
         from unittest import mock
 
-        self.assertEqual("2.36.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.19", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.37.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.23", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
         self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1667"))
         self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1828"))
         self.assertEqual("AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG", pq.resolve_quirk_id("#1691"))
@@ -12906,6 +12915,174 @@ class TestV1522Antigravity2360AndDeprecationHardening(unittest.TestCase):
             doc2.check_antigravity_installation()
             dep_res2 = next(r for r in doc2.results if r.name == "Deprecated Reviewer Models (Nov 30, 2026)")
             self.assertEqual("PASS", dep_res2.status, dep_res2.message)
+
+
+class TestV1523Antigravity2370AndDec2026Hardening(unittest.TestCase):
+    """Dec 2026 Antigravity App v2.37.0 / CLI v1.5.23 / IDE v2.9.0 hardening & schema alignment."""
+
+    def test_v1523_01_hooks_root_conversation_id_system_message_and_nov30_warning(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        import pre_invocation_reminder as pir
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            (repo / ".agents/state").mkdir(parents=True)
+            with mock.patch.object(pir, "REPO", repo), \
+                 mock.patch.object(pir, "_update_notice", return_value=""), \
+                 mock.patch.object(pir, "_current_task_state", return_value=("t-dec", "IMPLEMENTING")), \
+                 mock.patch.object(pir, "_compact_message", return_value="ACTIVE-TASK-MSG"):
+                # 1) Deterministic Turn-0 subagent bypass via rootConversationId != conversationId (agy 1.5.22+)
+                b_sub = io.StringIO()
+                with mock.patch(
+                    "sys.stdin",
+                    io.StringIO(json.dumps({
+                        "invocationNum": 0,
+                        "conversationId": "sub-child-1",
+                        "rootConversationId": "parent-root-1",
+                    })),
+                ), contextlib.redirect_stdout(b_sub):
+                    pir.main()
+                self.assertEqual({}, json.loads(b_sub.getvalue()))
+
+                # 2) Parent emits canonical systemMessage on first active turn, then {} on unchanged state
+                b_p0 = io.StringIO()
+                with mock.patch(
+                    "sys.stdin",
+                    io.StringIO(json.dumps({
+                        "invocationNum": 0,
+                        "conversationId": "parent-root-1",
+                        "rootConversationId": "parent-root-1",
+                    })),
+                ), contextlib.redirect_stdout(b_p0):
+                    pir.main()
+                p0 = json.loads(b_p0.getvalue())
+                self.assertIn("systemMessage", p0["injectSteps"][0])
+                self.assertNotIn("ephemeralMessage", p0["injectSteps"][0])
+                self.assertIn("ACTIVE-TASK-MSG", p0["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                b_p1 = io.StringIO()
+                with mock.patch(
+                    "sys.stdin",
+                    io.StringIO(json.dumps({
+                        "invocationNum": 1,
+                        "conversationId": "parent-root-1",
+                        "rootConversationId": "parent-root-1",
+                    })),
+                ), contextlib.redirect_stdout(b_p1):
+                    pir.main()
+                self.assertEqual({}, json.loads(b_p1.getvalue()))
+
+                # 3) Retired Nov 30 consumer models surface explicit warning even on unchanged turn
+                b_ret = io.StringIO()
+                with mock.patch(
+                    "sys.stdin",
+                    io.StringIO(json.dumps({
+                        "invocationNum": 2,
+                        "conversationId": "parent-root-1",
+                        "modelName": "Gemini 4 Argon (High)",
+                    })),
+                ), contextlib.redirect_stdout(b_ret):
+                    pir.main()
+                ret_msg = json.loads(b_ret.getvalue())["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("MODEL RETIRED ON CONSUMER PLANS (Nov 30, 2026", ret_msg)
+
+    def test_v1523_02_dec2026_quirks_2165_2170_2171_2173_2175_and_plugin_schema(self) -> None:
+        from unittest import mock
+        import antigravity_runtime as agr
+        import platform_quirks as pq
+        import session_forensics as sf
+        from _safety.path_and_read_guard import _normalize_crlf_for_edit
+        from doctor.engine import HarnessDoctor
+
+        for alias, canonical in (
+            ("#2165", "AGY_2165_LS_CLI_TRAJECTORY_SPAM"),
+            ("#2170", "AGY_2170_WIN_GLOB_RULES_MISS"),
+            ("#2171", "AGY_2171_WIN_SANDBOX_HOOK_ACCESS_DENIED"),
+            ("#2173", "AGY_2173_WIN_MIXED_CRLF_EDIT_FAIL"),
+            ("#2175", "AGY_2175_NUMERIC_PREFIX_SKILL_DROP"),
+        ):
+            self.assertEqual(canonical, pq.resolve_quirk_id(alias))
+
+        # #2171 classifier
+        cls_2171 = agr.classify_antigravity_quota_or_capacity_error(
+            "PreToolUse hook blocked in Windows sandbox: Access is denied (os error 5)"
+        )
+        self.assertIsNotNone(cls_2171)
+        self.assertEqual("WIN_SANDBOX_PRETOOL_HOOK_ACCESS_DENIED", cls_2171["code"])
+
+        # #2173 mixed CRLF + LF edit normalization on modern host vs pure CRLF untouched
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            pure_crlf = root / "Pure.kt"
+            pure_crlf.write_bytes(b"line1\r\nline2\r\nline3\r\n")
+            mixed_lf_target = root / "MixedLf.kt"
+            mixed_lf_target.write_bytes(b"line1\r\nline2\nline3\r\n")
+            mixed_crlf_target = root / "MixedCrlf.kt"
+            mixed_crlf_target.write_bytes(b"line1\r\nline2\r\nline3\n")
+
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_CLI_VERSION": "1.5.23"}, clear=False):
+                # Pure CRLF untouched on CLI 1.5.23 (quirk 201025 fixed upstream)
+                _normalize_crlf_for_edit(root, [str(pure_crlf)], {"Path": str(pure_crlf), "Target": "line1\nline2"})
+                self.assertIn(b"\r\n", pure_crlf.read_bytes())
+
+                # Mixed file normalized to LF when LF target matches
+                _normalize_crlf_for_edit(root, [str(mixed_lf_target)], {"Path": str(mixed_lf_target), "Target": "line1\nline2"})
+                self.assertNotIn(b"\r\n", mixed_lf_target.read_bytes())
+
+                # Mixed file normalized to uniform CRLF when CRLF target matches
+                _normalize_crlf_for_edit(root, [str(mixed_crlf_target)], {"Path": str(mixed_crlf_target), "Target": "line1\r\nline2\r\nline3"})
+                self.assertEqual(b"line1\r\nline2\r\nline3\r\n", mixed_crlf_target.read_bytes())
+
+            # #2165 log spam detection
+            ls_dir = root / "ls_logs"
+            ls_dir.mkdir(parents=True)
+            ls_log = ls_dir / "language_server.log"
+            ls_log.write_text("\n".join(["CORTEX_TRAJECTORY_SOURCE_CLI unknown enum"] * 24) + "\n", encoding="utf-8")
+            log_info = agr.inspect_language_server_logs(env={"ANTIGRAVITY_LOG_DIR": str(ls_dir)})
+            self.assertTrue(log_info["bloated_logs"])
+            self.assertTrue(log_info["bloated_logs"][0]["cli_trajectory_spam"])
+            self.assertGreaterEqual(log_info["bloated_logs"][0]["cli_trajectory_hits_in_tail"], 24)
+
+            # #2171 session forensics detection
+            repo = root / "app"
+            (repo / ".agents" / "skills" / "01-bad-skill").mkdir(parents=True)
+            (repo / ".agents" / "skills" / "01-bad-skill" / "SKILL.md").write_text("---\nname: bad\ndescription: d\n---\n", encoding="utf-8")
+            (repo / ".agents" / "rules").mkdir(parents=True)
+            (repo / ".agents" / "rules" / "scoped.md").write_text("---\ntrigger: glob\nglobs: \"**/*.kt\"\n---\nRule\n", encoding="utf-8")
+            tx_dir = root / "brain" / "conv-2171" / ".system_generated" / "logs"
+            tx_dir.mkdir(parents=True)
+            (tx_dir / "transcript.jsonl").write_text(
+                json.dumps({"role": "system", "text": "PreToolUse hook failed in Windows sandbox: Access is denied (os error 5)"}) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA": str(root)}, clear=False):
+                report = sf.diagnose_session(repo, conversation_id="conv-2171")
+            codes = {f["code"] for f in report.get("findings") or []}
+            self.assertIn("WIN_SANDBOX_PRETOOL_HOOK_ACCESS_DENIED", codes)
+
+            # #2170 Windows 1.5.22 glob rule guard & #2175 numeric-prefixed skill check in Doctor
+
+            doc = HarnessDoctor(repo, run_selftest=False)
+            doc.check_skills_and_workflows()
+            num_chk = next(r for r in doc.results if r.name == "Numeric-Prefixed Skill Directories")
+            self.assertEqual("WARN", num_chk.status)
+            self.assertIn("01-bad-skill", num_chk.message)
+
+            with mock.patch.dict(os.environ, {"HARNESS_SIMULATE_PLATFORM": "win32", "ANTIGRAVITY_CLI_VERSION": "1.5.22"}, clear=False):
+                doc_win = HarnessDoctor(repo, run_selftest=False)
+                doc_win.check_antigravity_installation()
+                glob_chk = next(r for r in doc_win.results if r.name == "Windows Glob Rule Activation Guard")
+                self.assertEqual("WARN", glob_chk.status)
+
+            # .antigravity-plugin/plugin.json v1.1.0 schema alignment
+            kit_root = Path(__file__).resolve().parents[2]
+            plugin_meta = json.loads((kit_root / ".antigravity-plugin" / "plugin.json").read_text(encoding="utf-8"))
+            self.assertIn("$schema", plugin_meta)
+            self.assertEqual("MIT", plugin_meta.get("license"))
+            self.assertIsInstance(plugin_meta.get("keywords"), list)
+            self.assertGreaterEqual(len(plugin_meta["keywords"]), 3)
 
 
 if __name__ == "__main__":

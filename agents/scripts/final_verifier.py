@@ -339,6 +339,38 @@ def _validate_mobile_skip(
     return record, None
 
 
+def effective_mobile_validation_skip(
+    store: EvidenceStore,
+    snapshot: str,
+    run_id: str,
+    mobile_skip: dict | None,
+) -> bool:
+    """True when a valid mobile_validation_skip is active and not superseded by a later VERIFYING install."""
+    if not isinstance(mobile_skip, dict) or str(mobile_skip.get("status") or "").upper() != "SKIPPED":
+        return False
+    try:
+        device_install = store.read(snapshot, run_id, "device_install")
+    except (OSError, ValueError, ValidationError):
+        return True
+    if not isinstance(device_install, dict):
+        return True
+    install_ev = device_install.get("evidence") or {}
+    if install_ev.get("post_ready_check"):
+        return True
+    skip_sha = str(mobile_skip.get("artifact_sha256") or "")
+    install_sha = str(device_install.get("artifact_sha256") or "")
+    skip_ev = mobile_skip.get("evidence") or {}
+    if skip_sha and str(install_ev.get("supersedes_mobile_skip_sha256") or "") == skip_sha:
+        return False
+    if install_sha and str(skip_ev.get("supersedes_device_install_sha256") or "") == install_sha:
+        return True
+    install_ts = str(device_install.get("created_at") or "")
+    skip_ts = str(mobile_skip.get("created_at") or "")
+    if install_ts and skip_ts and install_ts > skip_ts:
+        return False
+    return True
+
+
 def policy_integrity_error(policy: dict, policy_path: Path) -> str | None:
     """Shared early check for the router and verifier; never repairs policy evidence."""
     if policy.get("policy_sha256") != canonical_sha256({k: v for k, v in policy.items() if k != "policy_sha256"}):
@@ -690,12 +722,30 @@ def verify(repo: Path, *, plan_path: Path, policy_path: Path, manifest_path: Pat
         plan_task_id=plan.get("task_id"),
         plan_sha256=expected_plan_hash,
     )
-    device_skipped = mobile_skip is not None and skip_error is None
+    device_required_by_policy = bool(policy.get("device_required")) or ("device" in (policy.get("gates") or []))
+    device_skipped = (
+        mobile_skip is not None
+        and skip_error is None
+        and effective_mobile_validation_skip(store, snapshot, run_id, mobile_skip)
+    )
     if skip_error:
         reasons.append(skip_error)
         checks.append({"name": "mobile_validation", "status": "FAIL", "detail": skip_error})
 
+    assemble_skipped = False
     gate_names = [name for name in policy.get("gates") or [] if name not in ("manifest", "device")]
+    if device_required_by_policy and device_skipped and "assemble" in gate_names:
+        assemble_record = None
+        try:
+            assemble_record = store.read(snapshot, run_id, "assemble")
+        except (OSError, ValueError, ValidationError):
+            assemble_record = None
+        assemble_status = str((assemble_record or {}).get("status") or "").upper()
+        # Only waive assemble when no APK build exists (or only an ENV error).
+        # A recorded compile/code FAIL or EMERGENCY_UNVERIFIED build cannot be bypassed by skipping mobile validation.
+        if assemble_record is None or assemble_status == "ENV":
+            gate_names = [name for name in gate_names if name != "assemble"]
+            assemble_skipped = True
     if "device" in (policy.get("gates") or []) and not device_skipped:
         gate_names.extend(["device_install", "device_launch"])
     for name in gate_names:
@@ -703,13 +753,19 @@ def verify(repo: Path, *, plan_path: Path, policy_path: Path, manifest_path: Pat
         checks.append({"name": name, "status": "PASS" if error is None else "FAIL", "detail": error or "bound evidence PASS"})
         if error:
             reasons.append(error)
+    if assemble_skipped:
+        checks.append({
+            "name": "assemble",
+            "status": "SKIPPED",
+            "detail": "APK assemble skipped with developer-authorized mobile validation skip",
+        })
 
-    if policy.get("device_required") or "device" in (policy.get("gates") or []):
+    if device_required_by_policy:
         if device_skipped:
             checks.append({
                 "name": "mobile_validation",
                 "status": "SKIPPED",
-                "detail": "developer explicitly skipped manual mobile validation",
+                "detail": "developer explicitly skipped manual mobile validation (and APK assemble)" if assemble_skipped else "developer explicitly skipped manual mobile validation",
             })
         else:
             automatic_pass = False

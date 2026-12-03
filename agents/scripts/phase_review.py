@@ -960,10 +960,10 @@ def _publish_phase_package(repo: Path, metadata: dict, target_phase: dict, diff:
             f"- **Phase**: {phase_label}",
             f"- **Description**: {target_phase.get('description', '')}",
             f"- **Focus**: {r_info['focus']}",
-            f"- **Repository Root (Mandatory Absolute Paths for File Tools)**: `{repo.resolve().as_posix()}` — Antigravity `read_file`/`view_file` tools REQUIRE full absolute paths (never pass repo-relative paths like `app/src/...`).",
+            f"- **Repository Root (Mandatory Absolute Paths for File Tools)**: `{repo.resolve().as_posix()}` — Antigravity `read_file` requires full absolute paths (never pass repo-relative paths like `app/src/...`).",
             *(
                 [
-                    "- **Target Phase Delta Paths (Use Full Absolute Path in `read_file`/`view_file`)**:",
+                    "- **Target Phase Delta Paths (Use Full Absolute Path in `read_file`)**:",
                     *(f"  * `{(repo / pp).resolve().as_posix()}` (`{pp}`)" for pp in raw_phase_paths[:20]),
                     *([f"  * *(and {len(raw_phase_paths) - 20} more files; see phase package)*"] if len(raw_phase_paths) > 20 else []),
                 ]
@@ -988,7 +988,7 @@ def _publish_phase_package(repo: Path, metadata: dict, target_phase: dict, diff:
             f"Canonical phase package path: `{package_path}`",
             *(
                 [
-                    "- **ZERO-HOP FAST PATH (INLINED BELOW)**: The complete phase review package (including pre-computed `GraphEngine` Blast-Radius Topology) is embedded below. **Do NOT call `view_file` on `phase-review-package.md`**; emit `HARNESS_REVIEW_RESULT_V2` immediately (or after at most ONE batched parallel `view_file` turn of 4-8 files/ranges if caller verification is needed; hard hook cap: 12 calls).",
+                    "- **ZERO-HOP FAST PATH (INLINED BELOW)**: The complete phase review package (including pre-computed `GraphEngine` Blast-Radius Topology) is embedded below. **Do NOT call `read_file` on `phase-review-package.md`**; emit `HARNESS_REVIEW_RESULT_V2` immediately (or after at most ONE batched parallel `read_file` turn of 4-8 files/ranges if caller verification is needed; hard hook cap: 12 calls).",
                     "",
                     "--- BEGIN INLINED PHASE REVIEW PACKAGE ---",
                     content,
@@ -996,7 +996,7 @@ def _publish_phase_package(repo: Path, metadata: dict, target_phase: dict, diff:
                 ]
                 if len(content.encode("utf-8")) <= MAX_INLINE_PACKAGE_BYTES and content.count("\n") <= MAX_INLINE_PACKAGE_LINES
                 else [
-                    "- **Strict 2-Turn Cap & Parallel Tool Batching (Hard 12-Call Hook Cap)**: Read `phase-review-package.md` (which includes pre-computed `GraphEngine` Blast-Radius Topology), issue at most ONE parallel `view_file` batch (4-8 ranges/files at once) if caller verification is needed, and emit `HARNESS_REVIEW_RESULT_V2` immediately on the next turn.",
+                    "- **Strict 2-Turn Cap & Parallel Tool Batching (Hard 12-Call Hook Cap)**: Read `phase-review-package.md` (which includes pre-computed `GraphEngine` Blast-Radius Topology), issue at most ONE parallel `read_file` batch (4-8 ranges/files at once) if caller verification is needed, and emit `HARNESS_REVIEW_RESULT_V2` immediately on the next turn.",
                 ]
             ),
             "- **Self-Contained Plan Context**: Never search for or read `plan.md` or `plan.json`; Section 1 above already contains the approved phase objective and any recorded `plan-notes`.",

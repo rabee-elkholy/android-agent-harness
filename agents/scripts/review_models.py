@@ -93,7 +93,7 @@ DEPRECATED_ANTIGRAVITY_PRESETS = frozenset({
 
 
 def is_deprecated_antigravity_model(token: str) -> bool:
-    """Return True if a model token or preset relies on Gemini 3.8 Flash or Gemini 4 Argon (retiring 2026-11-30)."""
+    """Return True if a model token or preset relies on Gemini 3.8 Flash or Gemini 4 Argon (retired on consumer plans 2026-11-30; Enterprise-only)."""
     norm = str(normalize_model_token(token) if "normalize_model_token" in globals() else token or "").strip().lower()
     if not norm:
         return False
@@ -103,21 +103,21 @@ def is_deprecated_antigravity_model(token: str) -> bool:
 
 
 def deprecated_model_replacement(token: str) -> tuple[str, str]:
-    """Return (recommended_choice, reason) for a retired/retiring Nov 30, 2026 model token."""
+    """Return (recommended_choice, reason) for a retired Nov 30, 2026 consumer model token."""
     norm = str(normalize_model_token(token) if "normalize_model_token" in globals() else token or "").strip().lower()
     if norm in ("argon", "argon-dynamic") or norm.startswith("gemini-4-argon"):
         return (
             "neon-dynamic-project",
-            f"Gemini 4 Argon retires on {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}; migrate to Gemini 4 Neon (`neon-dynamic-project`) or `inherit-project`.",
+            f"Gemini 4 Argon retired on consumer plans on {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE} (Enterprise-only); migrate to Gemini 4 Neon (`neon-dynamic-project`) or `inherit-project`.",
         )
     if norm == "risk-hybrid":
         return (
             "hydrogen-risk-project",
-            f"risk-hybrid uses Gemini 3.8 Flash (retires {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}); migrate to `hydrogen-risk-project` (Gemini 4 Hydrogen + parent escalation).",
+            f"risk-hybrid uses Gemini 3.8 Flash (retired on consumer plans {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}; Enterprise-only); migrate to `hydrogen-risk-project` (Gemini 4 Hydrogen + parent escalation).",
         )
     return (
         "hydrogen-dynamic-project",
-        f"'{norm}' relies on Gemini 3.8 Flash / Gemini 4 Argon (retiring {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}); migrate to `hydrogen-dynamic-project`.",
+        f"'{norm}' relies on Gemini 3.8 Flash / Gemini 4 Argon (retired on consumer plans {DEPRECATED_ANTIGRAVITY_RETIREMENT_DATE}; Enterprise-only); migrate to `hydrogen-dynamic-project`.",
     )
 
 
@@ -191,8 +191,8 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "index": 5,
         "scope": "project",
         "preset": "safe-cache-hybrid",
-        "label": "Cache-Safe Flash + Hydrogen — project (deprecated; retires Nov 30)",
-        "label_en": "Cache-Safe Flash + Hydrogen — project (deprecated; retires Nov 30)",
+        "label": "Cache-Safe Flash + Hydrogen — project (retired Nov 30 on consumer plans; Enterprise-only)",
+        "label_en": "Cache-Safe Flash + Hydrogen — project (retired Nov 30 on consumer plans; Enterprise-only)",
         "policy": {"schema_version": 1, "default": "safe-cache-hybrid", "overrides": {}},
     },
     "hydrogen-argon-project": {
@@ -254,8 +254,8 @@ ANTIGRAVITY_INTERACTIVE_CHOICES: dict[str, dict[str, Any]] = {
         "index": 12,
         "scope": "project",
         "preset": "flash-argon-hybrid",
-        "label": "Flash 3.8 + Argon Low — project (deprecated; retires Nov 30)",
-        "label_en": "Flash 3.8 + Argon Low — project (deprecated; retires Nov 30)",
+        "label": "Flash 3.8 + Argon Low — project (retired Nov 30 on consumer plans; Enterprise-only)",
+        "label_en": "Flash 3.8 + Argon Low — project (retired Nov 30 on consumer plans; Enterprise-only)",
         "policy": {"schema_version": 1, "default": "flash-argon-hybrid", "overrides": {}},
     },
     "flash-argon-task": {
@@ -718,7 +718,13 @@ def host_capability(host: str) -> dict:
                     "label_en": item["label_en"],
                 }
                 for item in sorted(ANTIGRAVITY_INTERACTIVE_CHOICES.values(), key=lambda x: int(x["index"]))
-                if item["index"] in (1, 2, 3, 4, 5)
+                if item["id"] in (
+                    "hydrogen-dynamic-project",
+                    "hydrogen-dynamic-task",
+                    "hydrogen-risk-project",
+                    "inherit-task",
+                    "inherit-project",
+                )
             ],
             "argument_name": None,
             "agent_frontmatter_field": "model",
@@ -1928,9 +1934,9 @@ def build_antigravity_model_prompt(
     for key in (
         "hydrogen-dynamic-project",
         "hydrogen-dynamic-task",
-        "safe-cache-project",
         "hydrogen-risk-project",
         "inherit-task",
+        "inherit-project",
     ):
         item = ANTIGRAVITY_INTERACTIVE_CHOICES[key]
         options.append({

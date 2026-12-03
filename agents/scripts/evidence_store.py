@@ -228,7 +228,7 @@ class EvidenceStore:
                 latest, previous_attempt = self._read_attempt_chain(snapshot, run_id, name)
                 previous_status = str(latest.get("status") or "").upper()
                 if previous_status not in ("FAIL", "ENV", "BLOCKED", "STALE", "EMERGENCY_UNVERIFIED") and not (
-                    allow_pass_retry and previous_status == "PASS"
+                    allow_pass_retry and previous_status in ("PASS", "SKIPPED")
                 ):
                     raise ValidationError(f"append-only artifact already exists: {primary.name}")
                 if (

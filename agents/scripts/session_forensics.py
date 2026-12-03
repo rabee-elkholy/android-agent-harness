@@ -185,6 +185,7 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
     saw_adc_signal = bool(str(os.environ.get("AGY_ADC_AUTH") or "").strip())
     acp_oauth_context_canceled_hits = 0
     acp_silent_empty_end_turn_hits = 0
+    win_sandbox_hook_denied_hits = 0
     prev_step_was_user_input = False
     runaway_sep_re = re.compile(r"(?:\u23af|\u2500|\u2014){24,}")
     iso_ts_re = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))")
@@ -298,6 +299,8 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
                 or ("oauth" in low and "token" in low)
             ):
                 acp_oauth_context_canceled_hits += 1
+            if "access is denied" in low and ("pretooluse" in low or "cmd.exe" in low or "hook" in low):
+                win_sandbox_hook_denied_hits += 1
             if not (ln.strip().startswith("{") and ln.strip().endswith("}")):
                 continue
             try:
@@ -566,6 +569,7 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
         "acp_adc_session_detected": bool(saw_acp_signal and saw_adc_signal),
         "acp_oauth_context_canceled_hits": acp_oauth_context_canceled_hits,
         "acp_silent_empty_end_turn_hits": acp_silent_empty_end_turn_hits,
+        "win_sandbox_hook_denied_hits": win_sandbox_hook_denied_hits,
         "top_tools": dict(tool_counts.most_common(8)),
     }
 
@@ -872,6 +876,16 @@ def diagnose_session(
                 "or use interactive `agy` TUI / `oauth-personal` auth until Google creates ADC `TokenSource` with `context.Background()` (#1722)."
             ),
         })
+    if transcript.get("win_sandbox_hook_denied_hits", 0) > 0:
+        findings.append({
+            "code": "WIN_SANDBOX_PRETOOL_HOOK_ACCESS_DENIED",
+            "severity": "HIGH",
+            "evidence": (
+                f"Detected {transcript['win_sandbox_hook_denied_hits']} Windows sandboxed PreToolUse hook "
+                "`cmd.exe` 'Access is denied' launch failure(s) (#2171, agy CLI 1.5.20-1.5.22)."
+            ),
+            "remedy": "Upgrade to agy CLI 1.5.23+ or disable terminal sandbox for this workspace while keeping Harness PreToolUse hooks active.",
+        })
     if transcript.get("turn3_cache_drop_hits", 0) > 0 or transcript.get("cache_regression_hits", 0) >= 2:
         findings.append({
             "code": "GEMINI4_TURN3_CACHE_DROP_ANOMALY",
@@ -880,7 +894,7 @@ def diagnose_session(
                 f"Detected {transcript.get('turn3_cache_drop_hits', 0)} active cachedContentTokenCount=0 / Turn-3 +701 drop(s) "
                 f"and {transcript.get('cache_regression_hits', 0)} multi-shard KV-cache regression(s) (#200026)."
             ),
-            "remedy": "Prefer pure `agy` CLI (3.41% cache regression) over ACP IDE extensions (5.86%) on long Carbon sessions, keep Scout waves <=2 batched turns, or switch Scout to `safe-cache-project` (3.8 Flash = 0 cache drops).",
+            "remedy": "Prefer pure `agy` CLI (3.41% cache regression) over ACP IDE extensions (5.86%) on long Carbon sessions, keep Scout waves <=2 batched turns, and keep subagents on `hydrogen-dynamic-project` or `inherit-project`.",
         })
     if pacer_info["throttled_events"] > 0:
         findings.append({
@@ -918,7 +932,7 @@ def diagnose_session(
             "code": "FLASH_503_CAPACITY_BACKOFF",
             "severity": "MEDIUM",
             "evidence": f"{transcript['http_503_retries']} silent Gemini 3.8 Flash HTTP 503 capacity retry event(s) detected (#198333).",
-            "remedy": "Upgrade subagent routing to `hydrogen-dynamic-project` (`Gemini 4 Hydrogen`) and batch 4-8 `view_file` reads in a single turn.",
+            "remedy": "Upgrade subagent routing to `hydrogen-dynamic-project` (`Gemini 4 Hydrogen`) and batch 4-8 `read_file` reads in a single turn.",
         })
     if not findings:
         findings.append({
