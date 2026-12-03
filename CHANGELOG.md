@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.28] - 2026-12-03
+
+### Compose Multiplatform Purity, Android 14–16/R8 Guards & Reviewer Lineup Upgrade
+
+- **Compose Multiplatform `commonMain` Purity Hardening (`_modules.py`, `_antigravity_stability_selftest.py`)**: Extended `check_kmp_common_main_purity()` to reject Android-only Compose/UI imports inside `src/commonMain/` (`androidx.compose.ui.platform.LocalContext`, `androidx.compose.ui.res.*Resource`, `androidx.activity.compose.*`, `androidx.fragment.*`, `androidx.appcompat.*`), classic JVM-only packages (`java.time.*`, `java.text.*`, `java.util.{Locale,UUID,Date,Calendar,TimeZone,SimpleTimeZone,regex}`), and direct JVM-only calls (`System.currentTimeMillis/nanoTime/getenv/getProperty/exit()`, `Thread.sleep()`, `String.format()`, `Locale.getDefault()`, `UUID.randomUUID()`), while allowing clean Compose Multiplatform imports (`org.jetbrains.compose.resources.*`, `kotlinx.datetime.*`, `kotlinx.coroutines.Dispatchers.IO`) and ignoring comments/string literals.
+- **Android 14–16 Manifest Guard & R8/Process-Death Advisories (`exported_component_guard.py`, `fast_kt_lint.py`)**: Added diff-scoped `AndroidManifest.xml` checks blocking newly added `android.permission.FOREGROUND_SERVICE` without a specific `FOREGROUND_SERVICE_<TYPE>` permission (Android 14+ API 34+) and blank `android:foregroundServiceType=""` attributes, plus non-blocking Android 16 (API 36) large-screen orientation/resizability lock advisories; added non-blocking `find_release_and_lifecycle_advisories()` in `fast_kt_lint.py` surfacing `[RELEASE-ADVISORY]` for unannotated Gson `data class` DTOs vulnerable to R8 obfuscation and `[STATE-ADVISORY]` for Compose `remember { mutableStateOf(...) }` on user-input/flow state that can be lost on process death.
+- **Reviewer Lineup & Surface-Scoped Audit Upgrades (`review_models.py`, `review_package.py`, `_workflow_insight_selftest.py`)**: Added `hydrogen-neon-risk` (`hydrogen-neon-risk-project`, `hydrogen-neon-risk-task`, `hydrogen-neon-risk-once`) running `Gemini 4 Hydrogen` (`1x`) on routine tasks and explicitly escalating to `Gemini 4 Neon High` on `CRITICAL` or `DEEP`/`MAX` reviews even when the main chat uses Hydrogen; assigned exclusive `Plan completeness` ownership to `spec-compliance-agent` when routed (removing duplicate findings while giving `bug-test-reviewer-agent` full Goldfish blind-specialist independence); and added surface-scoped review directives for R8/ProGuard serialization, Process Death/Android 15–16 Edge-to-Edge `WindowInsets`, and Compose Multiplatform `commonMain` hygiene.
+
 ## [1.5.27] - 2026-12-03
 
 ### Antigravity v2.37.0/CLI v1.5.23 Hardening & APK Skip on Mobile Opt-Out
