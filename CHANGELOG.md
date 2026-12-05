@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.6.2] - 2026-12-05
+
+### Antigravity IDE `v2.10.0` Alignment, `#2249–#2270` Forensics & `#2253` Compaction-Safe Skill Hardening
+
+- **Antigravity IDE `v2.10.0` Version Alignment (`antigravity_runtime.py`, `README.md`, `_antigravity_stability_selftest.py`)**:
+  - Updated `LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"]` to `"2.10.0"` (retaining `AGY_200037_WIN11_SAC_ERROR_4551` `fixed_upstream_in["antigravity_ide"]` at `"2.9.0"`).
+- **`#2270`, `#2266`, `#2256`, `#2249` Session Forensics & Runtime Classifiers (`session_forensics.py`, `platform_quirks.py`, `antigravity_runtime.py`, `_antigravity_stability_selftest.py`)**:
+  - Added `PLATFORM_QUIRKS` entries, `classify_antigravity_quota_or_capacity_error()` matchers, and `diagnose-session` transcript detectors for `#2270` (`LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE` — Linux `run_command` PTY master early-close `SIGHUP` on tail GNU coreutils), `#2266` (`CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED` — CLI `UseAICodeMendel` 0-tool `<mcp_servers>` exposure / omitted `call_mcp_tool`), `#2256` (`ORCHESTRATOR_POST_EXIT_PLAN_KV_CACHE_BUST` — Desktop `v2.38.0` deterministic short-gap KV cache invalidation on first `[Message]` wakeup after `exit_plan_mode`, isolated from `#1623` TTL and `#200026` Turn-3 drops), and `#2249` (`HEADLESS_PRINT_MODE_AUTO_PRE_AUTH_DOWNGRADE` — CLI `v1.5.25` `printmode.go:906` `--mode=auto` fallback to `default`).
+- **`#2253` Compaction-Safe Skill Wording (`git-pr-automator`, `pm-tracker`, `phone-e2e`)**:
+  - Separated conditional developer-authorized gates from unconditional `never` prohibitions across `git-pr-automator/SKILL.md`, `pm-tracker/SKILL.md`, and `phone-e2e/SKILL.md` so `<CONTEXT_SUMMARY>` compaction does not over-promote conditional clauses into blanket bans (while preserving 0-byte diff on `agents/scripts/policy_vocab.py`).
+
 ## [1.6.1] - 2026-12-05
 
 ### Antigravity CLI `v1.5.25` Fail-Closed `PreToolUse` Wrapper, `#209526` `ScrubInternalFields` Classifier & Version Alignment
