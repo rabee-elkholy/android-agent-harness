@@ -13707,7 +13707,7 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
             debug_wf = wf_dir / "debug.md"
             deliver_wf.write_text("Follow `.agents/rules/harness-rules.md`\n# developer customization\n", encoding="utf-8")
             debug_orig = "Follow `.agents/rules/harness-rules.md`\n# pristine\n"
-            debug_wf.write_text(debug_orig, encoding="utf-8")
+            debug_wf.write_bytes(debug_orig.encode("utf-8"))
             ownership = {
                 "entries": [
                     {"path": ".agents/workflows/deliver.md", "ownership": "managed", "post_install_sha256": "0" * 64},
