@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.6.4] - 2026-12-05
+
+### Level-3 Security Boundary, Nested Shell / Patch Hardening & Standalone Plugin `state_root` Isolation
+
+- **`apply_patch` Header & Target Unwrapping (`_safety/engine.py`)**:
+  - Added `_clean_patch_header_path` and broadened `_PATCH_FILE_HEADER_RE` / `_extract_all_targets` to strip surrounding quotes/escapes and `a/`/`b/` prefixes across `---`/`+++`, `*** Update|Add|Delete File:`/`Move to:`, `rename from/to`, `copy from/to`, and `diff --git` headers so quoted or rename-based multi-hunk patches targeting `.agents/` or other protected roots always fail closed with `PROTECTED_PATH`.
+- **Command Boundary, Git/ADB Path Hardening & Nested Shell Unwrapping (`_safety/engine.py`, `_safety/command_policy.py`)**:
+  - Hardened `DANGEROUS` `git_mutation` and `raw_adb` regexes (and aligned `_read_only_git_branch_command`, `_read_only_adb_command`, and `git_read_subs` engine-read checks) to handle leading-slash/drive absolute paths (`/usr/bin/git`, `/usr/bin/adb`), quoted/backslash binaries (`"git"`, `\git`), and arbitrary git global flags (`--git-dir`, `--work-tree`, `--no-pager`, `-P`, `-p`, `--bare`, `-c`, `-C`).
+  - Added recursive `_extract_nested_shell_payloads` for `sh`/`bash`/`zsh`/`dash`/`ksh`/`ash`/`fish`/`cmd` inline scripts (including `env`/`command`/`exec`/`nohup` wrappers) and prevented companion-workspace or audited-command exemptions from downgrading dangerous inner payloads.
+- **`read_url_content`, `browser_*`, `generate_image` & `/btw` `swarm` Guards (`_safety/engine.py`, `_safety/mcp_guard.py`, `agents/hooks.json`)**:
+  - Added explicit `read_url_content` scheme/metadata/secret checks blocking `file://` and non-HTTP(S) URIs, cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`), and credential-bearing URLs.
+  - Added `_iter_browser_urls` checks in `_handle_native_browser_tool` blocking `file://` local secret/engine/protected targets and metadata endpoints, and enforced `_iter_browser_output_paths` validation inside `_handle_generate_image_tool`.
+  - Added `"swarm"` to `/btw` `is_side_question` enforcement and `agents/hooks.json` `PreToolUse` matcher.
+- **Standalone Plugin `state_root` Parity & Windows UTF-8 Safety (`_safety/path_and_read_guard.py`, `pm_grant.py`, `antigravity_runtime.py`, `delivery_manifest.py`, `dynamic_review_workflow.py`, `run_device.py`, `dep_inspect.py`)**:
+  - Routed `_enforce_image_read_parallel_cap` lock/cache storage through `_engine.state_root(_engine.REPO)` so standalone Agent Plugin image reads never create `agents/state/` inside uninitialized repositories, and aligned `pm_grant.py`, `antigravity_runtime.py`, `delivery_manifest.py`, `dynamic_review_workflow.py`, and `run_device.py` with `state_root`.
+  - Added explicit `encoding="utf-8", errors="replace"` to `dep_inspect.py` `javap` subprocess invocation.
+- **Regression Suite (`_antigravity_stability_selftest.py`)**:
+  - Added `test_v164_01_redteam_hook_hardening_and_plugin_state_root` covering all patch/git/adb/nested-shell/URL/browser/image/`swarm` bypass closures and standalone plugin non-pollution.
+
 ## [1.6.3] - 2026-12-05
 
 ### Runtime Import Integrity, Task-Baseline Scoping & Standalone Plugin Hardening
