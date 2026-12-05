@@ -10022,7 +10022,7 @@ class TestV154Antigravity1512AndIssue1649Hardening(unittest.TestCase):
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("201731"))
         self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
         self.assertEqual("1.5.25", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
-        self.assertEqual("2.9.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("2.10.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
         self.assertEqual("1.13.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["vscode_extension_version"])
         vers = agr.detect_antigravity_versions({"ANTIGRAVITY_CLI_VERSION": "1.5.12", "ANTIGRAVITY_VSCODE_VERSION": "1.13.0"})
         self.assertEqual("1.5.12", vers["cli_version"])
@@ -13799,7 +13799,7 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
         # D) Latest known Antigravity versions + #209526 / #2136 quirk & classifier alignment
         self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
         self.assertEqual("1.5.25", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
-        self.assertEqual("2.9.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("2.10.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
         self.assertEqual("AGY_1394_HOOK_SYSTEM_MESSAGE_METADATA_PANIC", pq.resolve_quirk_id("#209526"))
         self.assertEqual("AGY_CLI_1525_PRETOOLUSE_FAIL_OPEN", pq.resolve_quirk_id("#2136"))
         cls_209526 = agr.classify_antigravity_quota_or_capacity_error(
@@ -13808,6 +13808,152 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
         self.assertIsNotNone(cls_209526)
         self.assertEqual("AGY_CLI_MCP_ELICITATION_OR_SCRUB_BUG", cls_209526["code"])
         self.assertIn("#209526", cls_209526["issue"])
+
+    def test_v162_01_ide_210_forensics_2249_2270_and_2253_skill_wording(self) -> None:
+        import antigravity_runtime as agr
+        import platform_quirks as pq
+        import session_forensics as sf
+        import skill_router
+        from unittest import mock
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+
+        # 1) IDE v2.10.0 alignment & new quirks registry entries
+        self.assertEqual("2.10.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("AGY_2270_LINUX_PTY_SIGHUP_RACE", pq.resolve_quirk_id("#2270"))
+        self.assertEqual("AGY_2266_CLI_MCP_MENDEL_ZERO_TOOLS", pq.resolve_quirk_id("#2266"))
+        self.assertEqual("AGY_2256_ORCHESTRATOR_EXIT_PLAN_KV_BUST", pq.resolve_quirk_id("#2256"))
+        self.assertEqual("AGY_2249_HEADLESS_AUTO_PRE_AUTH_DOWNGRADE", pq.resolve_quirk_id("#2249"))
+
+        # 2) antigravity_runtime classifiers for #2270, #2266, #2256, #2249
+        c_2270 = agr.classify_antigravity_quota_or_capacity_error(
+            "run_command rm -rf tmp: Command was terminated by signal or canceled. (SIGHUP)"
+        )
+        self.assertIsNotNone(c_2270)
+        self.assertEqual("LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE", c_2270["code"])
+        self.assertEqual("#2270", c_2270["issue"])
+
+        c_2266 = agr.classify_antigravity_quota_or_capacity_error(
+            "UseAICodeMendel routing switch changed: false -> true; <mcp_servers> lists 0 tools and call_mcp_tool omitted"
+        )
+        self.assertIsNotNone(c_2266)
+        self.assertEqual("CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED", c_2266["code"])
+        self.assertEqual("#2266", c_2266["issue"])
+
+        c_2256 = agr.classify_antigravity_quota_or_capacity_error(
+            "Orchestrator prefix invalidation on first [Message] wakeup after exit_plan_mode KV cache bust (#2256)"
+        )
+        self.assertIsNotNone(c_2256)
+        self.assertEqual("ORCHESTRATOR_POST_EXIT_PLAN_KV_CACHE_BUST", c_2256["code"])
+        self.assertEqual("#2256", c_2256["issue"])
+
+        c_2249 = agr.classify_antigravity_quota_or_capacity_error(
+            "warning: --mode auto is not available for this account; continuing in the default mode."
+        )
+        self.assertIsNotNone(c_2249)
+        self.assertEqual("HEADLESS_PRINT_MODE_AUTO_PRE_AUTH_DOWNGRADE", c_2249["code"])
+        self.assertEqual("#2249", c_2249["issue"])
+
+        # 3) session_forensics transcript detectors & negative/disable checks
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            repo = base / "repo"
+            (repo / ".agents" / "state").mkdir(parents=True, exist_ok=True)
+            app_data = base / "agy_data"
+
+            def _write_tx(cid: str, rows: list[dict[str, object]]) -> None:
+                log_dir = app_data / "brain" / cid / ".system_generated" / "logs"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                raw_jsonl = "\n".join(json.dumps(r) for r in rows) + "\n"
+                (log_dir / "transcript.jsonl").write_bytes(raw_jsonl.encode("utf-8"))
+
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA": str(app_data)}, clear=False):
+                # #2270 positive & disable gate + plain non-run_command negative
+                _write_tx("conv-2270-pos", [
+                    {"step_index": 1, "tool_name": "run_command", "content": "rm -rf /tmp/repro"},
+                    {"step_index": 2, "content": "Command was terminated by signal or canceled."},
+                ])
+                diag_2270 = sf.diagnose_session(repo, conversation_id="conv-2270-pos")
+                self.assertIn("LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE", [f["code"] for f in diag_2270["findings"]])
+                with mock.patch.dict(os.environ, {"HARNESS_DISABLE_QUIRKS": "2270"}, clear=False):
+                    diag_2270_off = sf.diagnose_session(repo, conversation_id="conv-2270-pos")
+                    self.assertNotIn("LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE", [f["code"] for f in diag_2270_off["findings"]])
+
+                _write_tx("conv-2270-neg", [
+                    {"step_index": 1, "content": "User interrupted long operation."},
+                    {"step_index": 2, "content": "Command was terminated by signal or canceled."},
+                ])
+                diag_2270_neg = sf.diagnose_session(repo, conversation_id="conv-2270-neg")
+                self.assertNotIn("LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE", [f["code"] for f in diag_2270_neg["findings"]])
+
+                # #2266 positive (Mendel + empty <mcp_servers>) & healthy negative
+                _write_tx("conv-2266-mendel", [
+                    {"step_index": 1, "content": "UseAICodeMendel routing switch changed: false -> true"},
+                ])
+                self.assertIn(
+                    "CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED",
+                    [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2266-mendel")["findings"]],
+                )
+                _write_tx("conv-2266-empty-xml", [
+                    {"step_index": 1, "content": "<mcp_servers>\n# zoho-sprints\n</mcp_servers>"},
+                ])
+                self.assertIn(
+                    "CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED",
+                    [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2266-empty-xml")["findings"]],
+                )
+                _write_tx("conv-2266-healthy", [
+                    {"step_index": 1, "content": "<mcp_servers>\n# zoho-sprints\nLazy: get_items\n</mcp_servers>"},
+                ])
+                self.assertNotIn(
+                    "CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED",
+                    [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2266-healthy")["findings"]],
+                )
+
+                # #2256 post-exit_plan_mode KV cache bust without misclassifying as TTL or Turn-3 drop
+                _write_tx("conv-2256-pos", [
+                    {"step_index": 1, "timestamp": "2026-12-05T12:00:00Z", "tool_name": "exit_plan_mode", "usage": {"input_tokens": 20000, "cache_read_tokens": 0}},
+                    {"step_index": 2, "timestamp": "2026-12-05T12:00:04Z", "tool_name": "read_file", "usage": {"input_tokens": 5000, "cache_read_tokens": 200000}},
+                    {"step_index": 3, "timestamp": "2026-12-05T12:00:10Z", "content": "[Message] Background task finished", "usage": {"input_tokens": 180000, "cache_read_tokens": 24000}},
+                ])
+                codes_2256 = [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2256-pos")["findings"]]
+                self.assertIn("ORCHESTRATOR_POST_EXIT_PLAN_KV_CACHE_BUST", codes_2256)
+                self.assertNotIn("LONG_WAIT_KV_CACHE_TTL_EXPIRED", codes_2256)
+                self.assertNotIn("GEMINI4_TURN3_CACHE_DROP_ANOMALY", codes_2256)
+                with mock.patch.dict(os.environ, {"HARNESS_DISABLE_QUIRKS": "2256"}, clear=False):
+                    codes_2256_off = [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2256-pos")["findings"]]
+                    self.assertNotIn("ORCHESTRATOR_POST_EXIT_PLAN_KV_CACHE_BUST", codes_2256_off)
+
+                # #2249 positive & disable gate
+                _write_tx("conv-2249-pos", [
+                    {"step_index": 1, "content": "warning: --mode auto is not available for this account; continuing in the default mode."},
+                ])
+                self.assertIn(
+                    "HEADLESS_PRINT_MODE_AUTO_PRE_AUTH_DOWNGRADE",
+                    [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2249-pos")["findings"]],
+                )
+                with mock.patch.dict(os.environ, {"HARNESS_DISABLE_QUIRKS": "2249"}, clear=False):
+                    self.assertNotIn(
+                        "HEADLESS_PRINT_MODE_AUTO_PRE_AUTH_DOWNGRADE",
+                        [f["code"] for f in sf.diagnose_session(repo, conversation_id="conv-2249-pos")["findings"]],
+                    )
+
+        # 4) #2253 compaction-safe skill wording on the 3 targeted SKILL.md files
+        for sk_name in ("git-pr-automator", "pm-tracker", "phone-e2e"):
+            sk_path = REPO_ROOT / "agents" / "skills" / sk_name / "SKILL.md"
+            self.assertLessEqual(sk_path.stat().st_size, 24_000, sk_name)
+            meta, err = skill_router._metadata(sk_path)
+            self.assertIsNotNone(meta, f"{sk_name}: {err}")
+            body = sk_path.read_text(encoding="utf-8")
+            self.assertIn("don't use", body.lower(), sk_name)
+        git_txt = (REPO_ROOT / "agents/skills/git-pr-automator/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("GIT_POLICY", git_txt)
+        self.assertNotRegex(git_txt.lower(), r"never[^.\n]*unless")
+        pm_txt = (REPO_ROOT / "agents/skills/pm-tracker/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Never overwrite or blank an existing Bug/Issue description", pm_txt)
+        self.assertNotRegex(pm_txt.lower(), r"never[^.\n]*unless")
+        e2e_txt = (REPO_ROOT / "agents/skills/phone-e2e/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("never enter real payment credentials automatically", e2e_txt)
+        self.assertNotIn("without explicit confirmation", e2e_txt)
 
 
 if __name__ == "__main__":

@@ -455,7 +455,7 @@ def _parse_semver_prefix(raw: str) -> tuple[int, int, int] | None:
 
 LATEST_KNOWN_ANTIGRAVITY_VERSIONS: dict[str, str] = {
     "app_version": "2.38.0",
-    "ide_version": "2.9.0",
+    "ide_version": "2.10.0",
     "cli_version": "1.5.25",
     "vscode_extension_version": "1.13.0",
 }
@@ -874,6 +874,60 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
                 "Antigravity App v2.35.2-v2.38.0 / CLI v1.5.23-1.5.25 hit upstream MCP elicitation empty-JSON failure under `always-proceed` (#2221) "
                 "or `HookSystemMessage.metadata` `utils.ScrubInternalFields` panic (#1394/#209526). Set `toolPermission` to `default` in `~/.gemini/antigravity-cli/settings.json` "
                 "for interactive MCP prompts and ensure Harness v1.6.0+ (metadata-free `injectSteps`) is installed."
+            ),
+        }
+    if (
+        ("command was terminated by signal or canceled" in low and any(tok in low for tok in ("run_command", "sighup", "pty", "close_stdin", "tool execution was canceled", "rm ", "mv ", "cp ", "touch ", "coreutils", "2270")))
+        or ("pty master" in low and "sighup" in low)
+    ):
+        return {
+            "code": "LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE",
+            "issue": "#2270",
+            "remedy": (
+                "Antigravity CLI v1.5.24-v1.5.25 on Linux can close the run_command PTY master before wait(), sending "
+                "SIGHUP to tail GNU coreutils (rm/touch/mv/cp) during atexit(close_stdin) after the file operation "
+                "already succeeded (#2270). Verify on-disk state before retrying, and avoid bare trailing rm/mv/cp/touch (e.g., append '; true')."
+            ),
+        }
+    if (
+        "useaicodemendel routing switch changed: false -> true" in low
+        or ("useaicodemendel" in low and any(tok in low for tok in ("mcp", "call_mcp_tool", "0 tools", "zero tools")))
+        or ("call_mcp_tool" in low and any(tok in low for tok in ("omitted", "not declared", "missing from declared", "0 eager", "0 lazy", "lists 0 tools")))
+        or ("<mcp_servers>" in low and any(tok in low for tok in ("0 tools", "0 eager", "0 lazy", "lists 0 tools")))
+    ):
+        return {
+            "code": "CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED",
+            "issue": "#2266",
+            "remedy": (
+                "Antigravity CLI v1.5.24-v1.5.25 UseAICodeMendel routing bug connects MCP servers and caches schemas on disk "
+                "yet exposes 0 tools in <mcp_servers> and omits call_mcp_tool (#2266). Run MCP-dependent PM/Zoho flows in "
+                "Antigravity Desktop App (unaffected on the same account/host) until Google patches CLI #2266."
+            ),
+        }
+    if (
+        ("exit_plan_mode" in low and any(tok in low for tok in ("kv cache", "kv-cache", "cache_read_tokens", "cachedcontenttokencount", "prefix invalidation", "2256")))
+        or ("[plan review due]" in low and any(tok in low for tok in ("cache", "uncached", "recomput")))
+    ):
+        return {
+            "code": "ORCHESTRATOR_POST_EXIT_PLAN_KV_CACHE_BUST",
+            "issue": "#2256",
+            "remedy": (
+                "Antigravity Desktop v2.38.0 Plan-Execute Orchestrator deterministically invalidates prompt KV cache on the "
+                "first [Message] wakeup after exit_plan_mode (+56% uncached input overhead, #2256). Disable native Orchestrator "
+                "mode and select a direct single model (Gemini 4 Neon High or Carbon High) on the Lead chat."
+            ),
+        }
+    if (
+        "--mode auto is not available for this account" in low
+        or ("--mode auto is unavailable" in low and any(tok in low for tok in ("rollout flag", "printmode.go", "default mode")))
+    ):
+        return {
+            "code": "HEADLESS_PRINT_MODE_AUTO_PRE_AUTH_DOWNGRADE",
+            "issue": "#2249",
+            "remedy": (
+                "Antigravity CLI v1.5.25 printmode.go:906 checks the --mode=auto rollout flag before silent auth (printmode.go:410) "
+                "and experiment refresh (experiment_manager.go:70), downgrading headless runs to default mode (#2249). "
+                "Use interactive agy after experiment refresh completes (and never invoke agy -p from AI agent subshells — AGY_199748_199756_HEADLESS_LOOP_TOS)."
             ),
         }
     is_503 = "503" in low or "service unavailable" in low or ("unavailable" in low and ("capacity" in low or "overloaded" in low or "backoff" in low))

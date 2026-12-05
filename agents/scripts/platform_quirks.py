@@ -292,6 +292,30 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "default_enabled": True,
         "summary": "Classifies CLI v1.5.23+ MCP interactive elicitation empty-JSON failures when toolPermission is set to always-proceed.",
     },
+    "AGY_2270_LINUX_PTY_SIGHUP_RACE": {
+        "issues": ("#2270",),
+        "platforms": ("linux",),
+        "default_enabled": True,
+        "summary": "Diagnoses Linux CLI v1.5.24-v1.5.25 run_command PTY master early close sending SIGHUP to tail GNU coreutils (rm/touch/mv/cp) after on-disk success (#2270).",
+    },
+    "AGY_2266_CLI_MCP_MENDEL_ZERO_TOOLS": {
+        "issues": ("#2266",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Diagnoses CLI v1.5.24-v1.5.25 UseAICodeMendel MCP routing failure exposing 0 tools in <mcp_servers> and omitting call_mcp_tool despite running servers (#2266).",
+    },
+    "AGY_2256_ORCHESTRATOR_EXIT_PLAN_KV_BUST": {
+        "issues": ("#2256",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Diagnoses Desktop v2.38.0 Plan-Execute Orchestrator deterministic prompt KV-cache invalidation on the first [Message] wakeup after exit_plan_mode (#2256).",
+    },
+    "AGY_2249_HEADLESS_AUTO_PRE_AUTH_DOWNGRADE": {
+        "issues": ("#2249",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Diagnoses CLI v1.5.25 printmode.go:906 --mode=auto rollout check racing ahead of silent auth and experiment refresh and falling back to default mode (#2249).",
+    },
 }
 
 

@@ -13,7 +13,7 @@ Run immediately on the already-installed build when the developer selects **Run 
 1. Start session and bind installed build: `python .agents/harness.py e2e start --task-id <id>` (surface the Antigravity Device Hub pill once when returned).
 2. Add code-derived scenarios (`happy path`, `back navigation`, `empty/invalid input`, `re-entry`, `process restart`): `python .agents/harness.py e2e add --title "..."`.
 3. Execute each scenario: `e2e observe [--screenshot]`, act (`e2e tap --text|--resource-id|--desc|--x --y`, `e2e type --value "..."`, `e2e key --name BACK|ENTER`, `e2e swipe --direction up|down|left|right`, `e2e wait --until-text "..."`, `e2e restart`), re-observe, and record `e2e result --scenario <id> --verdict PASS|FAIL --evidence "..."`.
-4. Pause on OTP/login/2FA/biometric/real-payment boundaries via `e2e need-developer --reason "..."` + `ask_question` (never enter real payments or clear app data without explicit confirmation), then `e2e resume`.
+4. Pause on OTP/login/2FA/biometric/real-payment boundaries via `e2e need-developer --reason "..."` + `ask_question` (never enter real payment credentials automatically; clear app data only after explicit developer confirmation), then `e2e resume`.
 5. Finish with `python .agents/harness.py e2e finish --task-id <id>` and present plain bullet outcomes inside `ask_question` (zero `|` pipe tables inside `ask_question`) for developer `device signoff`.
 
 ## 2. Maestro Flows & LeakCanary

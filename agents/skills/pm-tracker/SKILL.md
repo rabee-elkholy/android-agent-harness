@@ -16,4 +16,4 @@ Governs all external PM MCP servers (`zoho-sprints`, `zoho-projects_mcp`, Jira, 
 ## 2. Preview-First Mutation & Ticket Safety
 1. Present the exact target item ID, status/fields, and formatted comment/description preview to the developer in chat first.
 2. After explicit developer confirmation, mint a scoped grant via `python .agents/harness.py pm authorize --provider <provider> --source conversation --proof-reference "<developer words>"` (or `zoho start-sync` / `zoho delivery-sync` for plan-linked Zoho items).
-3. **Hard Invariants**: Never overwrite or blank an existing Bug/Issue description (post root-cause/fix reports as comments using `pm prepare-report`), and never move items to `Done`/`Closed` unless explicitly instructed by the developer.
+3. **Hard Invariants & Developer-Gated Transitions**: Never overwrite or blank an existing Bug/Issue description (post root-cause/fix reports as comments using `pm prepare-report`). Transition items to `Done`/`Closed` only when explicitly instructed by the developer in chat.

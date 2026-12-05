@@ -186,6 +186,15 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
     acp_oauth_context_canceled_hits = 0
     acp_silent_empty_end_turn_hits = 0
     win_sandbox_hook_denied_hits = 0
+    linux_pty_sighup_hits = 0
+    cli_mcp_mendel_zero_tools_hits = 0
+    orchestrator_post_exit_plan_kv_bust_hits = 0
+    headless_auto_pre_auth_downgrade_hits = 0
+    run_command_cooldown = 0
+    post_exit_plan_first_msg_armed = False
+    post_exit_plan_wakeup_seen = False
+    mcp_servers_block_re = re.compile(r"<mcp_servers>(.*?)</mcp_servers>", re.DOTALL | re.IGNORECASE)
+    mcp_server_header_re = re.compile(r"(?:^|\n)\s*#\s+[a-z0-9_.-]+", re.IGNORECASE)
     prev_step_was_user_input = False
     runaway_sep_re = re.compile(r"(?:\u23af|\u2500|\u2014){24,}")
     iso_ts_re = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))")
@@ -301,6 +310,53 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
                 acp_oauth_context_canceled_hits += 1
             if "access is denied" in low and ("pretooluse" in low or "cmd.exe" in low or "hook" in low):
                 win_sandbox_hook_denied_hits += 1
+            if (
+                (
+                    "command was terminated by signal or canceled" in low
+                    and (
+                        "run_command" in low
+                        or run_command_cooldown > 0
+                        or "tool execution was canceled" in low
+                        or "sighup" in low
+                        or "pty" in low
+                        or any(tok in low for tok in ("rm ", "mv ", "cp ", "touch ", "close_stdin"))
+                    )
+                )
+                or ("pty master" in low and "sighup" in low)
+            ):
+                linux_pty_sighup_hits += 1
+            ln_matched_mcp_block = False
+            if (
+                "useaicodemendel routing switch changed: false -> true" in low
+                or ("useaicodemendel" in low and any(tok in low for tok in ("mcp", "call_mcp_tool", "0 tools", "zero tools")))
+                or ("call_mcp_tool" in low and any(tok in low for tok in ("omitted", "not declared", "missing from declared", "0 eager", "0 lazy", "lists 0 tools")))
+            ):
+                cli_mcp_mendel_zero_tools_hits += 1
+                ln_matched_mcp_block = True
+            else:
+                for m_blk in mcp_servers_block_re.finditer(ln):
+                    blk = m_blk.group(1)
+                    blk_low = blk.lower()
+                    if mcp_server_header_re.search(blk) and "eager:" not in blk_low and "lazy:" not in blk_low:
+                        cli_mcp_mendel_zero_tools_hits += 1
+                        ln_matched_mcp_block = True
+                        break
+            if (
+                "--mode auto is not available for this account" in low
+                or ("--mode auto is unavailable" in low and ("rollout flag" in low or "printmode.go" in low))
+            ):
+                headless_auto_pre_auth_downgrade_hits += 1
+            if post_exit_plan_first_msg_armed and (
+                "[message]" in low or "[plan review due]" in low or "<system_message>" in low
+            ):
+                post_exit_plan_wakeup_seen = True
+            if "exit_plan_mode" in low:
+                post_exit_plan_first_msg_armed = True
+                post_exit_plan_wakeup_seen = False
+            if "run_command" in low:
+                run_command_cooldown = 3
+            elif run_command_cooldown > 0:
+                run_command_cooldown -= 1
             if not (ln.strip().startswith("{") and ln.strip().endswith("}")):
                 continue
             try:
@@ -312,6 +368,13 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
             step_eos_flagged = False
             raw_content = obj.get("content")
             content_str = raw_content if isinstance(raw_content, str) else ""
+            if content_str and not ln_matched_mcp_block:
+                for m_blk in mcp_servers_block_re.finditer(content_str):
+                    blk = m_blk.group(1)
+                    blk_low = blk.lower()
+                    if mcp_server_header_re.search(blk) and "eager:" not in blk_low and "lazy:" not in blk_low:
+                        cli_mcp_mendel_zero_tools_hits += 1
+                        break
             if content_str and (
                 bool(runaway_sep_re.search(content_str))
                 or content_str.count("\u23af") >= 40
@@ -354,6 +417,11 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
                 tool_counts[t_name] += 1
                 if t_name in workspace_read_tools:
                     step_had_workspace_read = True
+                if t_name == "run_command":
+                    run_command_cooldown = 3
+                elif t_name == "exit_plan_mode":
+                    post_exit_plan_first_msg_armed = True
+                    post_exit_plan_wakeup_seen = False
             t_calls_arr = obj.get("tool_calls") if isinstance(obj.get("tool_calls"), list) else []
             sw_in_turn = 0
             for tc_item in t_calls_arr:
@@ -365,6 +433,11 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
                             sw_in_turn += 1
                         if tc_n in workspace_read_tools:
                             step_had_workspace_read = True
+                        if tc_n == "run_command":
+                            run_command_cooldown = 3
+                        elif tc_n == "exit_plan_mode":
+                            post_exit_plan_first_msg_armed = True
+                            post_exit_plan_wakeup_seen = False
             step_model_str = str(
                 obj.get("model")
                 or obj.get("model_name")
@@ -480,6 +553,16 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
                             long_wait_cache_ttl_drops += 1
                             if turn_gap_sec > max_ttl_drop_wait_sec:
                                 max_ttl_drop_wait_sec = turn_gap_sec
+                        elif (
+                            not compacted
+                            and post_exit_plan_wakeup_seen
+                            and turn_gap_sec < 120.0
+                            and prev_cached_tokens >= 4096
+                            and (cache_zero_now or cached_tok <= int(prev_cached_tokens * 0.4))
+                        ):
+                            orchestrator_post_exit_plan_kv_bust_hits += 1
+                            post_exit_plan_wakeup_seen = False
+                            post_exit_plan_first_msg_armed = False
                         elif not compacted and prev_cached_tokens >= 4096:
                             if cache_zero_now:
                                 turn3_cache_drop_hits += 1
@@ -493,6 +576,9 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
                             and (raw_prompt - prev_prompt_tokens) >= 700
                         ):
                             turn3_cache_drop_hits += 1
+                        if post_exit_plan_wakeup_seen:
+                            post_exit_plan_wakeup_seen = False
+                            post_exit_plan_first_msg_armed = False
                         prev_cached_tokens = cached_tok
                         prev_prompt_tokens = raw_prompt
                         if step_epoch is not None:
@@ -570,6 +656,10 @@ def _analyze_transcript(conversation_id: str) -> dict[str, Any]:
         "acp_oauth_context_canceled_hits": acp_oauth_context_canceled_hits,
         "acp_silent_empty_end_turn_hits": acp_silent_empty_end_turn_hits,
         "win_sandbox_hook_denied_hits": win_sandbox_hook_denied_hits,
+        "linux_pty_sighup_hits": linux_pty_sighup_hits,
+        "cli_mcp_mendel_zero_tools_hits": cli_mcp_mendel_zero_tools_hits,
+        "orchestrator_post_exit_plan_kv_bust_hits": orchestrator_post_exit_plan_kv_bust_hits,
+        "headless_auto_pre_auth_downgrade_hits": headless_auto_pre_auth_downgrade_hits,
         "top_tools": dict(tool_counts.most_common(8)),
     }
 
@@ -885,6 +975,70 @@ def diagnose_session(
                 "`cmd.exe` 'Access is denied' launch failure(s) (#2171, agy CLI 1.5.20-1.5.22)."
             ),
             "remedy": "Upgrade to agy CLI 1.5.23+ or disable terminal sandbox for this workspace while keeping Harness PreToolUse hooks active.",
+        })
+    quirk_2270_on = True
+    quirk_2266_on = True
+    quirk_2256_on = True
+    quirk_2249_on = True
+    try:
+        from platform_quirks import is_quirk_enabled as _is_q_v162
+        quirk_2270_on = _is_q_v162("2270", repo=repo)
+        quirk_2266_on = _is_q_v162("2266", repo=repo)
+        quirk_2256_on = _is_q_v162("2256", repo=repo)
+        quirk_2249_on = _is_q_v162("2249", repo=repo)
+    except ImportError:
+        pass
+    if quirk_2270_on and transcript.get("linux_pty_sighup_hits", 0) > 0:
+        findings.append({
+            "code": "LINUX_PTY_MASTER_CLOSE_SIGHUP_RACE",
+            "severity": "HIGH",
+            "evidence": (
+                f"Detected {transcript['linux_pty_sighup_hits']} Linux `run_command` PTY master early-close "
+                "`SIGHUP` termination(s) (`Command was terminated by signal or canceled`) (#2270, CLI 1.5.24-1.5.25)."
+            ),
+            "remedy": (
+                "Verify on-disk file state before retrying failed tail `rm`/`mv`/`cp`/`touch` commands (#2270), "
+                "and append `; true` or run a non-closing trailing statement so GNU coreutils `atexit(close_stdin)` does not race PTY wait()."
+            ),
+        })
+    if quirk_2266_on and transcript.get("cli_mcp_mendel_zero_tools_hits", 0) > 0:
+        findings.append({
+            "code": "CLI_MCP_MENDEL_ZERO_TOOLS_EXPOSED",
+            "severity": "HIGH",
+            "evidence": (
+                f"Detected {transcript['cli_mcp_mendel_zero_tools_hits']} Antigravity CLI `UseAICodeMendel` MCP exposure "
+                "failure(s) (`call_mcp_tool` omitted / `<mcp_servers>` lists 0 tools despite running servers) (#2266)."
+            ),
+            "remedy": (
+                "Run MCP-dependent PM/Zoho flows in Antigravity Desktop App (unaffected on the same account/host) "
+                "until Google patches the CLI `UseAICodeMendel` schema exposure regression (#2266)."
+            ),
+        })
+    if quirk_2256_on and transcript.get("orchestrator_post_exit_plan_kv_bust_hits", 0) > 0:
+        findings.append({
+            "code": "ORCHESTRATOR_POST_EXIT_PLAN_KV_CACHE_BUST",
+            "severity": "HIGH",
+            "evidence": (
+                f"Detected {transcript['orchestrator_post_exit_plan_kv_bust_hits']} deterministic prompt KV-cache bust(s) "
+                "on the first `[Message]` wakeup after `exit_plan_mode` within a short `<120s` gap (#2256, Desktop v2.38.0)."
+            ),
+            "remedy": (
+                "Disable Antigravity native Plan-Execute Orchestrator mode and select a direct single model "
+                "(`Gemini 4 Neon High` or `Carbon High`) on the Lead chat to eliminate +56% uncached prefix recomputation (#2256)."
+            ),
+        })
+    if quirk_2249_on and transcript.get("headless_auto_pre_auth_downgrade_hits", 0) > 0:
+        findings.append({
+            "code": "HEADLESS_PRINT_MODE_AUTO_PRE_AUTH_DOWNGRADE",
+            "severity": "MEDIUM",
+            "evidence": (
+                f"Detected {transcript['headless_auto_pre_auth_downgrade_hits']} CLI headless `--mode=auto` pre-auth rollout "
+                "downgrade warning(s) to `default` mode (#2249, CLI 1.5.25 `printmode.go:906`)."
+            ),
+            "remedy": (
+                "Launch interactive `agy` after `experiment_manager` completes initialization instead of `-p --mode=auto` "
+                "(and never invoke `agy -p` from AI agent subshells — `AGY_199748_199756_HEADLESS_LOOP_TOS`)."
+            ),
         })
     if transcript.get("turn3_cache_drop_hits", 0) > 0 or transcript.get("cache_regression_hits", 0) >= 2:
         findings.append({
