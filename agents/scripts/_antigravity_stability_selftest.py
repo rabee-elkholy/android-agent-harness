@@ -10021,8 +10021,8 @@ class TestV154Antigravity1512AndIssue1649Hardening(unittest.TestCase):
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("#1649"))
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("201731"))
         self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.24", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
-        self.assertEqual("2.10.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("1.5.25", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.9.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
         self.assertEqual("1.13.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["vscode_extension_version"])
         vers = agr.detect_antigravity_versions({"ANTIGRAVITY_CLI_VERSION": "1.5.12", "ANTIGRAVITY_VSCODE_VERSION": "1.13.0"})
         self.assertEqual("1.5.12", vers["cli_version"])
@@ -12786,7 +12786,7 @@ class TestV1522Antigravity2360AndDeprecationHardening(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.24", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("1.5.25", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
         self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1667"))
         self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1828"))
         self.assertEqual("AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG", pq.resolve_quirk_id("#1691"))
@@ -13727,7 +13727,90 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
                 self.assertFalse(res["checked_live"])
                 self.assertFalse(cache_f.exists())
 
+    def test_v161_01_cli_1525_fail_closed_and_209526_version_alignment(self) -> None:
+        import antigravity_runtime as agr
+        import io
+        import platform_quirks as pq
+        import shutil
+        import _vnext_common as vc
+        from _safety import engine as safety_engine
+        from unittest import mock
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        src_pts = REPO_ROOT / "agents/scripts/pre_tool_safety.py"
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+
+            # A) Missing _safety package (ImportError) must exit 0 with explicit fail-closed deny JSON for CLI v1.5.25+
+            iso_missing = base / "missing_pkg"
+            iso_missing.mkdir()
+            pts_missing = iso_missing / "pre_tool_safety.py"
+            shutil.copy2(src_pts, pts_missing)
+            proc_missing = subprocess.run(
+                [sys.executable, str(pts_missing)],
+                input="{}",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, proc_missing.returncode, proc_missing.stderr)
+            dec_missing = json.loads(proc_missing.stdout.strip())
+            self.assertEqual("deny", dec_missing["decision"])
+            self.assertTrue(
+                "ModuleNotFoundError" in dec_missing["reason"] or "ImportError" in dec_missing["reason"],
+                dec_missing,
+            )
+
+            # B) Non-zero SystemExit and BaseException from _safety.engine.main() must exit 0 with deny JSON
+            for exc_stmt in ("raise SystemExit(2)", "raise KeyboardInterrupt('aborted')"):
+                stub_dir = base / ("stub_" + ("exit2" if "SystemExit" in exc_stmt else "kbd"))
+                (stub_dir / "_safety").mkdir(parents=True)
+                pts_stub = stub_dir / "pre_tool_safety.py"
+                shutil.copy2(src_pts, pts_stub)
+                (stub_dir / "_safety/__init__.py").write_text("", encoding="utf-8")
+                (stub_dir / "_safety/engine.py").write_text(
+                    f"def main():\n    {exc_stmt}\n",
+                    encoding="utf-8",
+                )
+                proc_stub = subprocess.run(
+                    [sys.executable, str(pts_stub)],
+                    input="{}",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(0, proc_stub.returncode, proc_stub.stderr)
+                dec_stub = json.loads(proc_stub.stdout.strip())
+                self.assertEqual("deny", dec_stub["decision"])
+                self.assertIn("Safety hook failed closed", dec_stub["reason"])
+
+        # C) In-process fallback when _self.emit raises inside _safety.engine.main()
+        buf = io.StringIO()
+        with mock.patch.object(vc, "read_utf8_stdin", return_value='{"toolCall":{"name":"write_file"}}'), \
+             mock.patch.object(safety_engine, "_tool_name_and_args", side_effect=RuntimeError("boom")), \
+             mock.patch.object(safety_engine, "emit", side_effect=OSError("disk full")), \
+             mock.patch.object(sys, "stdout", buf):
+            safety_engine.main()
+        dec_fallback = json.loads(buf.getvalue().strip())
+        self.assertEqual("deny", dec_fallback["decision"])
+        self.assertIn("RuntimeError: boom", dec_fallback["reason"])
+
+        # D) Latest known Antigravity versions + #209526 / #2136 quirk & classifier alignment
+        self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.25", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.9.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("AGY_1394_HOOK_SYSTEM_MESSAGE_METADATA_PANIC", pq.resolve_quirk_id("#209526"))
+        self.assertEqual("AGY_CLI_1525_PRETOOLUSE_FAIL_OPEN", pq.resolve_quirk_id("#2136"))
+        cls_209526 = agr.classify_antigravity_quota_or_capacity_error(
+            "panic in utils.ScrubInternalFields (proto_utils.go:33-34): type mismatch: cannot convert string to message"
+        )
+        self.assertIsNotNone(cls_209526)
+        self.assertEqual("AGY_CLI_MCP_ELICITATION_OR_SCRUB_BUG", cls_209526["code"])
+        self.assertIn("#209526", cls_209526["issue"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 

@@ -455,8 +455,8 @@ def _parse_semver_prefix(raw: str) -> tuple[int, int, int] | None:
 
 LATEST_KNOWN_ANTIGRAVITY_VERSIONS: dict[str, str] = {
     "app_version": "2.38.0",
-    "ide_version": "2.10.0",
-    "cli_version": "1.5.24",
+    "ide_version": "2.9.0",
+    "cli_version": "1.5.25",
     "vscode_extension_version": "1.13.0",
 }
 
@@ -864,14 +864,15 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
         }
     if (
         ("elicitation" in low and ("always-proceed" in low or "empty json" in low or "2221" in low))
-        or ("scrubmessage" in low and "proto_utils.go" in low)
+        or (("scrubmessage" in low or "scrubinternalfields" in low) and "proto_utils.go" in low)
+        or ("cannot convert string to message" in low and "metadata" in low)
     ):
         return {
             "code": "AGY_CLI_MCP_ELICITATION_OR_SCRUB_BUG",
-            "issue": "#2221/#1394",
+            "issue": "#2221/#1394/#209526",
             "remedy": (
-                "Antigravity CLI v1.5.23-1.5.24 hit upstream MCP elicitation empty-JSON failure under `always-proceed` (#2221) "
-                "or `HookSystemMessage.metadata` panic (#1394). Set `toolPermission` to `default` in `~/.gemini/antigravity-cli/settings.json` "
+                "Antigravity App v2.35.2-v2.38.0 / CLI v1.5.23-1.5.25 hit upstream MCP elicitation empty-JSON failure under `always-proceed` (#2221) "
+                "or `HookSystemMessage.metadata` `utils.ScrubInternalFields` panic (#1394/#209526). Set `toolPermission` to `default` in `~/.gemini/antigravity-cli/settings.json` "
                 "for interactive MCP prompts and ensure Harness v1.6.0+ (metadata-free `injectSteps`) is installed."
             ),
         }

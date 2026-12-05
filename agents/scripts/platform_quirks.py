@@ -269,10 +269,16 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "summary": "Warns when custom .agents/skills/ folders start with digits (e.g. 00-spec), which agy CLI 1.5.21-1.5.22 misclassifies as versioned skill directories and silently drops all but one.",
     },
     "AGY_1394_HOOK_SYSTEM_MESSAGE_METADATA_PANIC": {
-        "issues": ("#1394",),
+        "issues": ("#1394", "#209526"),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "Omits HookSystemMessage.metadata in PreInvocation injectSteps so agy CLI v1.5.24 utils.scrubMessage (proto_utils.go:33-34) never panics and drops reminders.",
+        "summary": "Omits HookSystemMessage.metadata in PreInvocation injectSteps so Antigravity v2.35.2-v2.38.0 / agy CLI utils.ScrubInternalFields (proto_utils.go:33-34) never panics and drops reminders (#1394/#209526).",
+    },
+    "AGY_CLI_1525_PRETOOLUSE_FAIL_OPEN": {
+        "issues": ("#2136",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Antigravity CLI v1.5.25+ fails open on user/workspace PreToolUse execution errors; pre_tool_safety.py wraps import and runtime in BaseException fail-closed guards that always exit 0 with explicit {\"decision\": \"deny\"} JSON.",
     },
     "AGY_209410_ELIGIBILITY_CHECK_FAILED_LOOP": {
         "issues": ("#209410", "#209666"),

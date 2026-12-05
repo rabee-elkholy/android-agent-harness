@@ -165,7 +165,7 @@ def _has_fresh_unbound_subagent_spawn(repo: Path, conversation_id: str) -> bool:
 
 
 def _system_message_payload(message: str) -> str:
-    """Format canonical Antigravity PreInvocation injectSteps payload without metadata (#1394 scrubMessage panic guard)."""
+    """Format canonical Antigravity PreInvocation injectSteps payload without metadata (#1394/#209526 utils.ScrubInternalFields panic guard)."""
     return json.dumps({
         "injectSteps": [
             {

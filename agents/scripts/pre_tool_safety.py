@@ -7,10 +7,33 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _safety import engine as _engine
+
+
+def _emit_fatal_deny(exc: BaseException) -> None:
+    """Emit pure-ASCII fail-closed JSON on stdout (Antigravity CLI v1.5.25+ fails open on non-zero/invalid hook output)."""
+    import json
+
+    reason = f"Safety hook failed closed ({type(exc).__name__}: {exc})."
+    sys.stdout.write(json.dumps({"decision": "deny", "reason": reason}) + "\n")
+    sys.stdout.flush()
+
 
 if __name__ == "__main__":
-    _res = _engine.main()
-    raise SystemExit(_res if isinstance(_res, int) else 0)
+    try:
+        from _safety import engine as _engine
+
+        _res = _engine.main()
+        if isinstance(_res, int) and _res != 0:
+            raise RuntimeError(f"non-zero engine return code: {_res}")
+    except SystemExit as _se:
+        if _se.code not in (None, 0):
+            _emit_fatal_deny(_se)
+        raise SystemExit(0)
+    except BaseException as _exc:
+        _emit_fatal_deny(_exc)
+        raise SystemExit(0)
+    raise SystemExit(0)
 else:
+    from _safety import engine as _engine
+
     sys.modules[__name__] = _engine

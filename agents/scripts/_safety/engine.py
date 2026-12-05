@@ -894,9 +894,20 @@ def _main() -> None:
 
         _self.emit("allow", "Tool is outside the harness mutation boundary.", tool=name, reason_code="UNKNOWN_TOOL_READ_ASSUMED")
     except json.JSONDecodeError:
-        _self.emit("deny", "Safety hook received invalid JSON.")
-    except Exception as exc:
-        _self.emit("deny", f"Safety hook failed closed ({type(exc).__name__}: {exc}).")
+        try:
+            _self.emit("deny", "Safety hook received invalid JSON.")
+        except BaseException:
+            sys.stdout.write(json.dumps({"decision": "deny", "reason": "Safety hook received invalid JSON."}) + "\n")
+            sys.stdout.flush()
+    except BaseException as exc:
+        if isinstance(exc, SystemExit) and exc.code in (None, 0):
+            raise
+        reason = f"Safety hook failed closed ({type(exc).__name__}: {exc})."
+        try:
+            _self.emit("deny", reason)
+        except BaseException:
+            sys.stdout.write(json.dumps({"decision": "deny", "reason": reason}) + "\n")
+            sys.stdout.flush()
 
 
 
