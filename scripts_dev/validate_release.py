@@ -280,8 +280,29 @@ def validate_release(repo_root: Path, tag: str) -> list[str]:
                     errors.append(".antigravity-plugin/plugin.json name must be 'android-agent-harness'")
                 if pm_data.get("version") != version:
                     errors.append(f".antigravity-plugin/plugin.json version ({pm_data.get('version')}) does not match agents/VERSION ({version})")
+                if pm_data.get("skills") != ["./agents/skills"]:
+                    errors.append(".antigravity-plugin/plugin.json must declare skills: ['./agents/skills']")
         except (OSError, ValueError, TypeError) as exc:
             errors.append(f".antigravity-plugin/plugin.json is invalid: {exc}")
+
+    # Always-On Context & Skill Size/Metadata Gates (Antigravity 24 KB truncation protection)
+    ao_files = (
+        repo_root / "agents" / "tool-adapters" / "AGENTS.md.template",
+        repo_root / "agents" / "tool-adapters" / "GEMINI.md.template",
+        repo_root / "agents" / "rules" / "harness-rules.md",
+    )
+    ao_total = 0
+    for ao_f in ao_files:
+        if ao_f.is_file():
+            sz = ao_f.stat().st_size
+            ao_total += sz
+            if sz > 20_000:
+                errors.append(f"{ao_f.relative_to(repo_root).as_posix()} ({sz} B) exceeds 20,000-byte truncation safety ceiling")
+    if ao_total > 28_000:
+        errors.append(f"Combined always_on instruction templates ({ao_total} B) exceed 28,000-byte KV-cache ceiling")
+    for sk_md in sorted((repo_root / "agents" / "skills").glob("*/SKILL.md")):
+        if sk_md.stat().st_size > 24_000:
+            errors.append(f"{sk_md.relative_to(repo_root).as_posix()} exceeds 24,000-byte preloaded skill limit")
 
     changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
     if not re.search(rf"^## \[{re.escape(version)}\]", changelog, re.MULTILINE):

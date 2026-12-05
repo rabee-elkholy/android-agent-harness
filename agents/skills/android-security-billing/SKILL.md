@@ -1,23 +1,18 @@
 ---
 name: android-security-billing
-description: Use when implementing, modifying, or reviewing Android authentication, cryptography, sensitive data handling, or Google Play Billing flows.
-version: 1.0.0
+description: Enforces security, authentication, cryptography, PendingIntent/Manifest hardening, sensitive user data protection, and Google Play Billing verification rules. Don't use for non-sensitive UI styling or pure layout tweaks.
+version: 1.6.0
 kernel-major: 1
 disable-slash-command: true
 ---
 
 # Android Security, Authentication, and Billing
 
-Load this skill only when the deterministic classifier selects a security-sensitive surface.
+Activated when the classifier selects `AUTH`, `BILLING`, `CRYPTO`, `SECURITY`, `SENSITIVE_DATA`, or `MANIFEST_PERMISSION`.
 
-## Required approach
-
-- Preserve the approved product behavior and treat authentication, purchase, and cryptographic contracts as public boundaries.
-- Never log credentials, purchase tokens, authorization headers, personal data, or unredacted provider responses.
-- Keep secrets outside the repository and outside generated evidence.
-- Validate exported components, intent inputs, URI permissions, and pending-intent mutability.
-- Do not weaken TLS, certificate validation, Play Billing acknowledgement, purchase verification, or token expiry behavior to make a test pass.
-- Test success, cancellation, retry, duplicate delivery, stale session, and provider failure behavior where the project exposes a meaningful seam.
-- Never complete a real charge during automated validation.
-
-This skill cannot waive plan approval, deterministic gates, sensitive delivery approval, or any kernel safety rule.
+## Mandatory Controls
+- Treat authentication, Play Billing purchase verification/acknowledgement, and cryptographic formats as public contracts.
+- Never log credentials, tokens, authorization headers, PII, or unredacted billing payloads; keep secrets outside repository files and evidence logs.
+- Validate exported components, deep-link `Intent` inputs, `FileProvider` URI grants, and explicit `PendingIntent` mutability (`FLAG_IMMUTABLE` by default).
+- Never weaken TLS, certificate pinning, signature verification, or token expiry checks to pass tests.
+- Cover success, user cancellation, network retry, duplicate delivery, expired session, and provider error seams in unit tests without executing live charges.

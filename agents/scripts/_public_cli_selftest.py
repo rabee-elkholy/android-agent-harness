@@ -2623,7 +2623,7 @@ class CommandEfficiencySelftest(unittest.TestCase):
         for command in ("task recover-active", "task recover-stale", "task begin-next-phase", "verify-steps", "task-context"):
             self.assertTrue(commands[command].get("when_to_use"), command)
             self.assertTrue(commands[command].get("example"), command)
-        for name in ("agents/skills/android-harness/references/command-contract.md", "agents/workflows/deliver.md", "docs/architecture.md"):
+        for name in ("agents/skills/android-harness/references/command-contract.md", "agents/skills/deliver/SKILL.md", "docs/architecture.md"):
             text = (KIT / name).read_text(encoding="utf-8")
             self.assertNotIn("plan-summary", text)
             self.assertNotIn("python .agents/scripts/workflow.py", text)

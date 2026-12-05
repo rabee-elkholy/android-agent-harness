@@ -10,6 +10,8 @@ from . import engine as _engine
 def validate_external_write(integration, tool_name: str, args: dict, plan: dict, *, grant=None) -> tuple[bool, str]:
     from integrations.base import validate_external_write as _vew
     return _vew(integration, tool_name, args, plan, grant=grant)
+
+
 def _handle_external_mutation(integration, tool_name: str, args: dict, server: str = "", raw_args: Any = None) -> None:
     try:
         from integrations.external_write_policy import sensitive_values
@@ -88,6 +90,8 @@ def _handle_external_mutation(integration, tool_name: str, args: dict, server: s
         _engine.emit("allow", f"{integration.display_name} mutation is plan-bound and idempotency-bound.", tool=tool_name)
     except Exception as exc:
         _engine.emit("deny", f"{integration.display_name} mutation authorization failed closed: {exc}", tool=tool_name)
+
+
 _BROWSER_AUTOMATION_MCP_SERVERS = frozenset({
     "chrome_devtools",
     "chrome-devtools",
@@ -98,6 +102,121 @@ _BROWSER_AUTOMATION_MCP_SERVERS = frozenset({
 _BROWSER_OUTPUT_PATH_KEYS = frozenset({
     "filepath", "file_path", "path", "output", "outputpath", "output_path", "savepath", "save_path", "dest", "destination",
 })
+
+
+def _iter_browser_output_paths(obj: Any, depth: int = 0) -> list[str]:
+    """Recursively collect candidate output file/download path strings from nested browser args."""
+    if depth > 6:
+        return []
+    found: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower() in _BROWSER_OUTPUT_PATH_KEYS:
+                if isinstance(v, str) and v.strip():
+                    found.append(v)
+                elif isinstance(v, (list, tuple)):
+                    found.extend(item for item in v if isinstance(item, str) and item.strip())
+            if isinstance(v, (dict, list, tuple)):
+                found.extend(_iter_browser_output_paths(v, depth + 1))
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            if isinstance(item, (dict, list, tuple)):
+                found.extend(_iter_browser_output_paths(item, depth + 1))
+    return found
+
+
+def _handle_native_browser_tool(name: str, args: dict) -> None:
+    """Validate Antigravity native `browser_*` tools against secret exfiltration and protected local paths."""
+    from integrations.external_write_policy import _is_protected_download_target, sensitive_values
+
+    secrets = sensitive_values([args])
+    if secrets:
+        _engine.emit(
+            "deny",
+            f"Browser operation '{name}' would send a credential or signing file "
+            f"({', '.join(sorted(set(secrets)))}). Remove secrets before proceeding.",
+            tool=name,
+            reason_code="SENSITIVE_EXTERNAL_UPLOAD",
+        )
+        return
+    for raw_out in _iter_browser_output_paths(args):
+        norm_out = _engine._normalize_uri_or_path(raw_out)
+        if _is_protected_download_target(raw_out) or (norm_out and _is_protected_download_target(norm_out)):
+            _engine.emit(
+                "deny",
+                f"Browser operation '{name}' cannot target protected harness, wrapper, or credential path '{raw_out}'.",
+                tool=name,
+                reason_code="PROTECTED_PATH",
+            )
+            return
+    _engine.emit(
+        "allow",
+        f"Native browser tool '{name}' is allowed inside the browser safety boundary.",
+        tool=name,
+        reason_code="NATIVE_BROWSER_TOOL_ALLOWED",
+    )
+
+
+def _handle_generate_image_tool(name: str, args: dict) -> None:
+    """Validate Antigravity `generate_image` (`Prompt`, `ImageName`, optional `ImagePaths`).
+
+    Antigravity writes generated images into `artifactDirectoryPath/<ImageName>`. Reject path
+    separators/traversal in `ImageName` and credential/engine input references in `ImagePaths`.
+    """
+    from integrations.external_write_policy import sensitive_values
+
+    img_name = str(
+        args.get("ImageName") or args.get("imageName") or args.get("image_name") or args.get("filename") or ""
+    ).strip()
+    if img_name and (
+        "/" in img_name
+        or "\\" in img_name
+        or ".." in img_name
+        or ":" in img_name
+        or img_name.startswith(".")
+    ):
+        _engine.emit(
+            "deny",
+            f"generate_image ImageName '{img_name}' must be a plain artifact filename without path separators or traversal.",
+            tool=name,
+            reason_code="PATH_TRAVERSAL_BLOCKED",
+        )
+        return
+
+    secrets = sensitive_values([args])
+    if secrets:
+        _engine.emit(
+            "deny",
+            f"generate_image cannot reference credential or signing file ({', '.join(sorted(set(secrets)))}).",
+            tool=name,
+            reason_code="SENSITIVE_EXTERNAL_UPLOAD",
+        )
+        return
+
+    raw_paths = args.get("ImagePaths") or args.get("imagePaths") or args.get("image_paths") or []
+    if isinstance(raw_paths, str):
+        raw_paths = [raw_paths]
+    if isinstance(raw_paths, list):
+        for ref_p in raw_paths:
+            if isinstance(ref_p, str) and ref_p.strip():
+                if _engine._installed_engine_target(ref_p):
+                    _engine._deny_engine_read(name)
+                    return
+                if _engine._is_native_transcript_read_target(ref_p):
+                    _engine.emit(
+                        "deny",
+                        "NATIVE_TRANSCRIPT_READ_FORBIDDEN: generate_image cannot reference raw Antigravity transcript logs.",
+                        tool=name,
+                        reason_code="NATIVE_TRANSCRIPT_READ_FORBIDDEN",
+                    )
+                    return
+
+    _engine.emit(
+        "allow",
+        "Artifact image generation is allowed within the brain artifact directory.",
+        tool=name,
+        reason_code="IMAGE_ARTIFACT_GENERATION_ALLOWED",
+    )
 
 
 def _handle_mcp_tool(name: str, args: dict) -> None:
@@ -127,16 +246,16 @@ def _handle_mcp_tool(name: str, args: dict) -> None:
                 reason_code="SENSITIVE_EXTERNAL_UPLOAD",
             )
             return
-        for k, v in tool_args.items():
-            if str(k).lower() in _BROWSER_OUTPUT_PATH_KEYS and isinstance(v, str) and v.strip():
-                if _is_protected_download_target(v):
-                    _engine.emit(
-                        "deny",
-                        f"Browser MCP operation '{tool_name}' cannot target protected harness, wrapper, or credential path '{v}'.",
-                        tool=name,
-                        reason_code="PROTECTED_PATH",
-                    )
-                    return
+        for raw_out in _iter_browser_output_paths(tool_args):
+            norm_out = _engine._normalize_uri_or_path(raw_out)
+            if _is_protected_download_target(raw_out) or (norm_out and _is_protected_download_target(norm_out)):
+                _engine.emit(
+                    "deny",
+                    f"Browser MCP operation '{tool_name}' cannot target protected harness, wrapper, or credential path '{raw_out}'.",
+                    tool=name,
+                    reason_code="PROTECTED_PATH",
+                )
+                return
         _engine.emit(
             "allow",
             f"Browser automation MCP tool '{tool_name}' on '{server}' is allowed inside the browser safety boundary.",

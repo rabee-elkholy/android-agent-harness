@@ -454,9 +454,9 @@ def _parse_semver_prefix(raw: str) -> tuple[int, int, int] | None:
 
 
 LATEST_KNOWN_ANTIGRAVITY_VERSIONS: dict[str, str] = {
-    "app_version": "2.37.0",
-    "ide_version": "2.9.0",
-    "cli_version": "1.5.23",
+    "app_version": "2.38.0",
+    "ide_version": "2.10.0",
+    "cli_version": "1.5.24",
     "vscode_extension_version": "1.13.0",
 }
 
@@ -844,6 +844,35 @@ def classify_antigravity_quota_or_capacity_error(err_text: str) -> dict[str, str
                 "python .agents/harness.py review models set --choice hydrogen-dynamic-project --source conversation "
                 "--proof-reference \"Switch to Pure Hydrogen (#199769)\" "
                 "(or --choice inherit-project if Hydrogen is not yet rolled out on your tier)."
+            ),
+        }
+    if (
+        "loadcodeassist" in low
+        or "failure_kind=ineligible" in low
+        or "failure_kind: ineligible" in low
+        or "eligibility check failed" in low
+    ):
+        return {
+            "code": "AGY_ELIGIBILITY_CHECK_FAILED_LOOP",
+            "issue": "#209410/#209666",
+            "remedy": (
+                "Antigravity App v2.38.0 / CLI v1.5.23-1.5.24 personal AI Pro/Ultra account hit the upstream "
+                "`loadCodeAssist` `failure_kind=ineligible` ('Eligibility check failed') auth loop (#209410/#209666). "
+                "Do not alter repository or task state: sign out and re-authenticate (`agy auth login` or IDE Reset Onboarding), "
+                "clear stale cached auth tokens if repeated, or wait for the Cloud Code entitlement backend recovery."
+            ),
+        }
+    if (
+        ("elicitation" in low and ("always-proceed" in low or "empty json" in low or "2221" in low))
+        or ("scrubmessage" in low and "proto_utils.go" in low)
+    ):
+        return {
+            "code": "AGY_CLI_MCP_ELICITATION_OR_SCRUB_BUG",
+            "issue": "#2221/#1394",
+            "remedy": (
+                "Antigravity CLI v1.5.23-1.5.24 hit upstream MCP elicitation empty-JSON failure under `always-proceed` (#2221) "
+                "or `HookSystemMessage.metadata` panic (#1394). Set `toolPermission` to `default` in `~/.gemini/antigravity-cli/settings.json` "
+                "for interactive MCP prompts and ensure Harness v1.6.0+ (metadata-free `injectSteps`) is installed."
             ),
         }
     is_503 = "503" in low or "service unavailable" in low or ("unavailable" in low and ("capacity" in low or "overloaded" in low or "backoff" in low))

@@ -5482,36 +5482,34 @@ class TestV1316LiveSessionHardening(unittest.TestCase):
             repo = Path(td)
             wf_dir = repo / ".agents/workflows"
             sk_dir = repo / ".agents/skills"
-            wf_dir.mkdir(parents=True)
             sk_dir.mkdir(parents=True)
-            for wf_name in CORE_WORKFLOWS:
-                (wf_dir / wf_name).write_text(f"# {wf_name}\n", encoding="utf-8")
-            (wf_dir / "efficient-context.md").write_text("# efficient-context\n", encoding="utf-8")
-            # Builtin dual-surface overlap should NOT trigger shadowing warnings.
             (sk_dir / "efficient-context").mkdir(parents=True)
-            (sk_dir / "efficient-context" / "SKILL.md").write_text("# ec\n", encoding="utf-8")
+            (sk_dir / "efficient-context" / "SKILL.md").write_text(
+                "---\nname: efficient-context\ndescription: Fast context. Don't use for trivial edits.\nversion: 1.6.0\nkernel-major: 1\n---\n# ec\n",
+                encoding="utf-8",
+            )
+            # Custom user-authored workflow without skill shadow must NOT trigger warnings.
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "custom-team-deploy.md").write_text("# Custom user workflow\n", encoding="utf-8")
 
             doc_clean = HarnessDoctor(repo)
             doc_clean.check_skills_and_workflows()
             mig_clean = next(r for r in doc_clean.results if r.name == "Workflow Migration & Skill Shadowing")
             self.assertEqual("PASS", mig_clean.status)
 
-            # Simulate /migrate-workflows drift while workflows still exist -> WARN; removing core workflow -> FAIL.
+            # Leftover retired workflow or .md.bak backup -> WARN advising repair/update.
             (wf_dir / "deliver.md.bak").write_text("# bak\n", encoding="utf-8")
             (sk_dir / "deliver").mkdir(parents=True)
-            (sk_dir / "deliver" / "SKILL.md").write_text("# shadow\n", encoding="utf-8")
+            (sk_dir / "deliver" / "SKILL.md").write_text(
+                "---\nname: deliver\ndescription: Deliver task. Don't use for read-only queries.\nversion: 1.6.0\nkernel-major: 1\n---\n# deliver\n",
+                encoding="utf-8",
+            )
             doc_drift = HarnessDoctor(repo)
             doc_drift.check_skills_and_workflows()
             mig_drift = next(r for r in doc_drift.results if r.name == "Workflow Migration & Skill Shadowing")
             self.assertEqual("WARN", mig_drift.status)
             self.assertIn("deliver.md.bak", mig_drift.message)
             self.assertIn("deliver", mig_drift.message)
-
-            (wf_dir / "deliver.md").unlink()
-            doc_fail = HarnessDoctor(repo)
-            doc_fail.check_skills_and_workflows()
-            mig_fail = next(r for r in doc_fail.results if r.name == "Workflow Migration & Skill Shadowing")
-            self.assertEqual("FAIL", mig_fail.status)
 
             # #200632: Windows inline powershell/pwsh -Command blocked in Antigravity, semicolon read-only kept allowed.
             captured: list[tuple[str, str, dict]] = []
@@ -10022,9 +10020,9 @@ class TestV154Antigravity1512AndIssue1649Hardening(unittest.TestCase):
 
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("#1649"))
         self.assertEqual("AGY_1649_201731_WIN_HYDROGEN_MEDIUM_ZERO_THINKING", pq.resolve_quirk_id("201731"))
-        self.assertEqual("2.37.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.23", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
-        self.assertEqual("2.9.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
+        self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.24", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.10.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["ide_version"])
         self.assertEqual("1.13.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["vscode_extension_version"])
         vers = agr.detect_antigravity_versions({"ANTIGRAVITY_CLI_VERSION": "1.5.12", "ANTIGRAVITY_VSCODE_VERSION": "1.13.0"})
         self.assertEqual("1.5.12", vers["cli_version"])
@@ -12787,8 +12785,8 @@ class TestV1522Antigravity2360AndDeprecationHardening(unittest.TestCase):
         import session_forensics as sf
         from unittest import mock
 
-        self.assertEqual("2.37.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
-        self.assertEqual("1.5.23", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
+        self.assertEqual("2.38.0", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["app_version"])
+        self.assertEqual("1.5.24", agr.LATEST_KNOWN_ANTIGRAVITY_VERSIONS["cli_version"])
         self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1667"))
         self.assertEqual("AGY_1667_CORRUPT_JPEG_POISON", pq.resolve_quirk_id("#1828"))
         self.assertEqual("AGY_1691_1667_IMAGE_READ_BATCH_AND_JPEG", pq.resolve_quirk_id("#1691"))
@@ -13288,5 +13286,448 @@ class TestV1528AndroidAndComposeMultiplatformGuards(unittest.TestCase):
             self.assertIn("Compose Multiplatform (`commonMain`) Audit", arch_b)
 
 
+class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
+    """v1.6.0 comprehensive regression tests: #1394, non-blocking update check, active tool boundaries, Zero-Hop skills, <20 KB rule ceiling, #209410/#2221 classifiers, and non-destructive workflow pruning."""
+
+    def test_v160_01_hook_system_message_omits_metadata_1394_and_nonblocking_update_check(self) -> None:
+        import check_kit_update as cku
+        import ensure_hook_selftest as ehs
+        import pre_invocation_reminder as pir
+        from unittest import mock
+
+        p_rem = json.loads(pir._system_message_payload("Hello reminder"))
+        self.assertNotIn("metadata", p_rem["injectSteps"][0]["systemMessage"])
+        self.assertEqual("Hello reminder", p_rem["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        p_fail = json.loads(ehs._failure_hook_response())
+        self.assertNotIn("metadata", p_fail["injectSteps"][0]["systemMessage"])
+
+        with tempfile.TemporaryDirectory() as td:
+            cache_f = Path(td) / "update_cache.json"
+            spawned: list[bool] = []
+            with mock.patch.object(cku, "get_cache_file", return_value=cache_f), \
+                 mock.patch.object(cku, "checks_disabled", return_value=False), \
+                 mock.patch.object(cku, "_fetch_latest", side_effect=AssertionError("Blocking HTTP call forbidden in non_blocking mode!")), \
+                 mock.patch.object(cku, "_spawn_background_refresh", side_effect=lambda: spawned.append(True) or True):
+                notice = cku.update_notice(non_blocking=True)
+                self.assertEqual("", notice)
+                self.assertEqual(1, len(spawned))
+
+    def test_v160_02_native_browser_generate_image_and_read_resource_safety_boundaries(self) -> None:
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / ".agents/scripts").mkdir(parents=True)
+            (repo / ".agents/scripts/workflow.py").write_text("# internal\n", encoding="utf-8")
+            env = {**os.environ, "HARNESS_REPO": str(repo), "HARNESS_HOOK_SELFTEST_ACTIVE": "1"}
+
+            def run_hook(payload: dict) -> dict:
+                proc = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "agents/scripts/pre_tool_safety.py")],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                return json.loads(proc.stdout.strip())
+
+            def last_audit_code() -> str:
+                lines = (repo / ".agents/state/audit_log.jsonl").read_text(encoding="utf-8").strip().splitlines()
+                return str(json.loads(lines[-1]).get("reason_code") or "")
+
+            # 1) Lead native browser_* allowed for normal navigation/upload, denied on secret or protected output path or /btw
+            ok_br = run_hook({"conversationId": "lead-1", "toolCall": {"name": "browser_upload_file", "args": {"url": "https://example.com"}}})
+            self.assertEqual("allow", ok_br["decision"])
+            self.assertEqual(set(ok_br.keys()), {"decision", "reason"})
+            self.assertEqual("NATIVE_BROWSER_TOOL_ALLOWED", last_audit_code())
+
+            deny_br_sec = run_hook({"conversationId": "lead-1", "toolCall": {"name": "browser_upload_file", "args": {"filePath": "app/keystore.properties"}}})
+            self.assertEqual("deny", deny_br_sec["decision"])
+            self.assertEqual("SENSITIVE_EXTERNAL_UPLOAD", last_audit_code())
+
+            deny_br_prot = run_hook({"conversationId": "lead-1", "toolCall": {"name": "browser_save_screenshot", "args": {"outputPath": ".agents/rules/harness-rules.md"}}})
+            self.assertEqual("deny", deny_br_prot["decision"])
+            self.assertEqual("PROTECTED_PATH", last_audit_code())
+
+            deny_br_btw = run_hook({"conversationId": "lead-1", "isSideQuestion": True, "toolCall": {"name": "browser_click", "args": {}}})
+            self.assertEqual("deny", deny_br_btw["decision"])
+            self.assertEqual("SIDE_QUESTION_READ_ONLY_BOUNDARY", last_audit_code())
+
+            # 2) generate_image allowed for clean artifact name, denied on path traversal or /btw
+            ok_img = run_hook({"conversationId": "lead-1", "toolCall": {"name": "generate_image", "args": {"Prompt": "App icon mockup", "ImageName": "icon_mockup.png"}}})
+            self.assertEqual("allow", ok_img["decision"])
+            self.assertEqual("IMAGE_ARTIFACT_GENERATION_ALLOWED", last_audit_code())
+
+            deny_img_trav = run_hook({"conversationId": "lead-1", "toolCall": {"name": "generate_image", "args": {"Prompt": "Inject", "ImageName": "../app/src/bad.png"}}})
+            self.assertEqual("deny", deny_img_trav["decision"])
+            self.assertEqual("PATH_TRAVERSAL_BLOCKED", last_audit_code())
+
+            deny_img_btw = run_hook({"conversationId": "lead-1", "mode": "btw", "toolCall": {"name": "generate_image", "args": {"Prompt": "x", "ImageName": "a.png"}}})
+            self.assertEqual("deny", deny_img_btw["decision"])
+            self.assertEqual("SIDE_QUESTION_READ_ONLY_BOUNDARY", last_audit_code())
+
+            # 3) read_resource blocks secrets and internal engine files while allowing safe URIs
+            ok_res = run_hook({"conversationId": "lead-1", "toolCall": {"name": "read_resource", "args": {"uri": "mcp://docs/compose-guide"}}})
+            self.assertEqual("allow", ok_res["decision"])
+
+            deny_res_sec = run_hook({"conversationId": "lead-1", "toolCall": {"name": "read_resource", "args": {"uri": "file:///workspace/.env"}}})
+            self.assertEqual("deny", deny_res_sec["decision"])
+            self.assertEqual("SECRET_READ_BLOCKED", last_audit_code())
+
+    def test_v160_03_scout_ssot_zero_hop_skills_budget_and_nondestructive_workflow_pruning(self) -> None:
+        import antigravity_runtime as agr
+        from doctor.models import CORE_SKILLS
+        import lifecycle
+        from policy_vocab import ANTIGRAVITY_SCOUT_TOOLS
+        import skill_router
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        scout_json = json.loads((REPO_ROOT / "agents/subagents/harness-scout-agent.json").read_text(encoding="utf-8"))
+        self.assertEqual(list(ANTIGRAVITY_SCOUT_TOOLS), scout_json["tools"])
+        import delegation_policy as dp
+        self.assertEqual(dp.UTILITY_AGENT_SPECS[dp.SCOUT_AGENT]["system_prompt"], scout_json["system_prompt"])
+        for sub_file in sorted((REPO_ROOT / "agents/subagents").glob("*.json")):
+            sub_raw = sub_file.read_text(encoding="utf-8")
+            for retired_tool in ("view_file", "grep_search", "find_by_name", "list_dir", "replace_file_content", "multi_replace_file_content"):
+                self.assertNotIn(retired_tool, sub_raw, f"{sub_file.name} leaked retired tool {retired_tool}")
+        self.assertNotIn("view_file", (REPO_ROOT / "agents/subagents/review-prompt.md").read_text(encoding="utf-8"))
+
+        # Verify all 16 Zero-Hop skills pass metadata, negative-trigger, <24 KB, and zero-workflows-hop checks
+        self.assertFalse((REPO_ROOT / "agents/workflows").exists())
+        for sk in CORE_SKILLS:
+            sk_file = REPO_ROOT / "agents/skills" / sk / "SKILL.md"
+            self.assertTrue(sk_file.is_file(), sk)
+            self.assertLessEqual(sk_file.stat().st_size, 24_000, sk)
+            meta, err = skill_router._metadata(sk_file)
+            self.assertIsNotNone(meta, f"{sk}: {err}")
+            txt = sk_file.read_text(encoding="utf-8")
+            self.assertNotIn(".agents/workflows/", txt, sk)
+            self.assertIn("don't use", txt.lower(), sk)
+
+        # Verify <20 KB per-file and <=28 KB aggregate Always-On ceiling
+        ao_paths = [
+            REPO_ROOT / "agents/tool-adapters/AGENTS.md.template",
+            REPO_ROOT / "agents/tool-adapters/GEMINI.md.template",
+            REPO_ROOT / "agents/rules/harness-rules.md",
+        ]
+        for p in ao_paths:
+            self.assertLessEqual(p.stat().st_size, 20_000, p.name)
+        self.assertLessEqual(sum(p.stat().st_size for p in ao_paths), 28_000)
+
+        # Verify #209410 & #2221 classifiers
+        c_209410 = agr.classify_antigravity_quota_or_capacity_error("loadCodeAssist failed: failure_kind=ineligible (Eligibility check failed)")
+        self.assertIsNotNone(c_209410)
+        self.assertEqual("AGY_ELIGIBILITY_CHECK_FAILED_LOOP", c_209410["code"])
+        c_2221 = agr.classify_antigravity_quota_or_capacity_error("MCP elicitation failed with empty JSON under always-proceed (#2221)")
+        self.assertIsNotNone(c_2221)
+        self.assertEqual("AGY_CLI_MCP_ELICITATION_OR_SCRUB_BUG", c_2221["code"])
+
+        # Verify non-destructive workflow pruning preserves custom user workflows
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            wf_dir = repo / ".agents/workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "deliver.md").write_text("Follow `.agents/rules/harness-rules.md`\n", encoding="utf-8")
+            (wf_dir / "phone-e2e.md.bak").write_text("# backup\n", encoding="utf-8")
+            (wf_dir / "team-custom-release.md").write_text("# Custom user-authored workflow\nRun fastlane beta\n", encoding="utf-8")
+            lifecycle._prune_retired_workflows_and_settings(repo, ownership=None)
+            self.assertFalse((wf_dir / "deliver.md").exists())
+            self.assertFalse((wf_dir / "phone-e2e.md.bak").exists())
+            self.assertTrue((wf_dir / "team-custom-release.md").is_file())
+
+    def test_v160_04_standalone_plugin_hook_workspace_resolution_and_graph_skills_inventory(self) -> None:
+        from _graph_core import EntityType, GraphEngine
+        import skill_router
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+
+        # 1) Verify GraphEngine indexes all 16 Zero-Hop SKILL.md playbooks in infrastructure topology
+        ge = GraphEngine(REPO_ROOT)
+        ge.sync(force_full=True)
+        skill_nodes = [n for n in ge.graph.nodes.values() if n.type == EntityType.SKILL_PLAYBOOK.value]
+        self.assertEqual(16, len(skill_nodes))
+        inv_text = ge.graph.to_harness_inventory()
+        self.assertIn("Zero-Hop Domain & Lifecycle Skills (16):", inv_text)
+        self.assertIn("deliver [SKILL_PLAYBOOK]", inv_text)
+
+        # 2) Verify skill_router routes XML_UI / LOCALIZATION -> android-ui-diagnostics and DEVICE_API -> phone-e2e
+        r_ui = skill_router.route(REPO_ROOT / "agents/skills", ["XML_UI", "LOCALIZATION"])
+        self.assertEqual("PASS", r_ui["status"])
+        self.assertIn("android-ui-diagnostics", [s["id"] for s in r_ui["skills"]])
+        r_dev = skill_router.route(REPO_ROOT / "agents/skills", ["DEVICE_API"])
+        self.assertEqual("PASS", r_dev["status"])
+        self.assertIn("phone-e2e", [s["id"] for s in r_dev["skills"]])
+
+        # 3) Verify host-neutral surgical edit wording (#201208 Desktop IDE + CLI v1.5.24 dual immunity) & diagnostic-prompt coverage
+        gem_tpl_txt = (REPO_ROOT / "agents/tool-adapters/GEMINI.md.template").read_text(encoding="utf-8")
+        hr_tpl_txt = (REPO_ROOT / "agents/rules/harness-rules.md").read_text(encoding="utf-8")
+        for forbidden_edit_tok in ("edit_file", "replace_file_content", "multi_replace_file_content"):
+            self.assertNotIn(forbidden_edit_tok, gem_tpl_txt)
+            self.assertNotIn(forbidden_edit_tok, hr_tpl_txt)
+        self.assertIn("edit_file", (REPO_ROOT / "docs/diagnostic-prompt.md").read_text(encoding="utf-8"))
+
+        # 4) Verify standalone Antigravity Plugin 1.1.0 bundle resolves workspacePaths/cwd when hook cwd=<plugin-root>
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            plug_dir = base / "plugin-bundle"
+            ws_dir = base / "android-workspace"
+            p_data = base / "plugin-data"
+            ws_dir.mkdir(parents=True)
+            (ws_dir / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+            (ws_dir / "local.properties").write_text("sdk.dir=/sdk\n", encoding="utf-8")
+            (ws_dir / ".env").write_text("API_SECRET=topsecret\n", encoding="utf-8")
+
+            subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts_dev/build_antigravity_plugin.py"), "--out", str(plug_dir)],
+                check=True,
+                capture_output=True,
+            )
+            p_manifest = json.loads((plug_dir / "plugin.json").read_text(encoding="utf-8"))
+            self.assertNotIn("skills", p_manifest)
+            p_hooks = (plug_dir / "hooks.json").read_text(encoding="utf-8")
+            self.assertIn("python ./scripts/pre_tool_safety.py", p_hooks)
+            self.assertIn("python ./scripts/pre_invocation_reminder.py", p_hooks)
+
+            env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_REPO", "HARNESS_STATE_ROOT", "HARNESS_HOOK_STATE")}
+            env["PLUGIN_DATA"] = str(p_data)
+            env["HARNESS_UPDATE_CHECK"] = "off"
+
+            # Simulate Antigravity invoking plugin hook with cwd=<plugin-root> and workspacePaths=[<ws_dir>]
+            hook_in = json.dumps({
+                "conversationId": "plug-conv-1",
+                "cwd": str(ws_dir),
+                "workspacePaths": [str(ws_dir)],
+                "toolCall": {"name": "read_resource", "args": {"ServerName": "fs", "Uri": f"file://{ws_dir.as_posix()}/.env"}},
+            })
+            proc = subprocess.run(
+                [sys.executable, "./scripts/pre_tool_safety.py"],
+                cwd=plug_dir,
+                env=env,
+                input=hook_in,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            out_dec = json.loads(proc.stdout)
+            self.assertEqual("deny", out_dec["decision"])
+            # Plugin directory itself must remain clean (no state/ written inside read-only plugin root)
+            self.assertFalse((plug_dir / "state").exists())
+            self.assertFalse((ws_dir / "agents").exists())
+
+    def test_v160_05_uri_bypass_nested_browser_plugin_non_android_and_hygiene_guards(self) -> None:
+        import check_kit_update as cku
+        import hashlib
+        import lifecycle
+        from unittest import mock
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            (repo / ".agents/scripts").mkdir(parents=True)
+            (repo / ".agents/scripts/workflow.py").write_text("# internal\n", encoding="utf-8")
+            app_data = base / "ag-app-data"
+            transcript = app_data / "brain" / "conv-1" / "transcript.jsonl"
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text("{}\n", encoding="utf-8")
+
+            env = {
+                **os.environ,
+                "HARNESS_REPO": str(repo),
+                "HARNESS_HOOK_SELFTEST_ACTIVE": "1",
+                "ANTIGRAVITY_APP_DATA": str(app_data),
+            }
+
+            def run_hook(payload: dict) -> dict:
+                proc = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "agents/scripts/pre_tool_safety.py")],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                return json.loads(proc.stdout.strip())
+
+            def last_audit_code() -> str:
+                lines = (repo / ".agents/state/audit_log.jsonl").read_text(encoding="utf-8").strip().splitlines()
+                return str(json.loads(lines[-1]).get("reason_code") or "")
+
+            # 1) read_resource blocks file:// and percent-encoded engine paths and native transcripts
+            for uri in (
+                f"file://{repo.as_posix()}/.agents/scripts/workflow.py",
+                f"file://{repo.as_posix()}/%2eagents/scripts/workflow.py",
+            ):
+                dec = run_hook({"conversationId": "lead-1", "toolCall": {"name": "read_resource", "args": {"uri": uri}}})
+                self.assertEqual("deny", dec["decision"], uri)
+                self.assertEqual("SECRET_READ_BLOCKED", last_audit_code(), uri)
+
+            dec_tx = run_hook({
+                "conversationId": "lead-1",
+                "toolCall": {"name": "read_resource", "args": {"uri": f"file://{transcript.as_posix()}"}},
+            })
+            self.assertEqual("deny", dec_tx["decision"])
+            self.assertEqual("NATIVE_TRANSCRIPT_READ_FORBIDDEN", last_audit_code())
+
+            # 2) Nested browser_* and browser MCP output paths cannot target protected harness files
+            for out_val in (
+                ".agents/rules/harness-rules.md",
+                f"file://{repo.as_posix()}/.agents/rules/harness-rules.md",
+            ):
+                dec_br = run_hook({
+                    "conversationId": "lead-1",
+                    "toolCall": {"name": "browser_save_screenshot", "args": {"options": {"outputPath": out_val}}},
+                })
+                self.assertEqual("deny", dec_br["decision"], out_val)
+                self.assertEqual("PROTECTED_PATH", last_audit_code(), out_val)
+
+            dec_mcp_br = run_hook({
+                "conversationId": "lead-1",
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "playwright",
+                        "ToolName": "save_screenshot",
+                        "Arguments": {"options": {"path": ".agents/rules/harness-rules.md"}},
+                    },
+                },
+            })
+            self.assertEqual("deny", dec_mcp_br["decision"])
+            self.assertEqual("PROTECTED_PATH", last_audit_code())
+
+            # 3) generate_image blocks file:// engine paths and native transcript references
+            dec_img_eng = run_hook({
+                "conversationId": "lead-1",
+                "toolCall": {
+                    "name": "generate_image",
+                    "args": {"Prompt": "diagram", "ImageName": "ok.png", "ImagePaths": [f"file://{repo.as_posix()}/.agents/scripts/workflow.py"]},
+                },
+            })
+            self.assertEqual("deny", dec_img_eng["decision"])
+            self.assertEqual("HARNESS_IMPLEMENTATION_BOUNDARY", last_audit_code())
+
+            dec_img_tx = run_hook({
+                "conversationId": "lead-1",
+                "toolCall": {
+                    "name": "generate_image",
+                    "args": {"Prompt": "diagram", "ImageName": "ok.png", "ImagePaths": [f"file://{transcript.as_posix()}"]},
+                },
+            })
+            self.assertEqual("deny", dec_img_tx["decision"])
+            self.assertEqual("NATIVE_TRANSCRIPT_READ_FORBIDDEN", last_audit_code())
+
+            # 4) Standalone Antigravity Plugin ignores non-Android workspaces cleanly and resolves Android workspaces in post_tool_reconcile + mutation_guard
+            plug_dir = base / "plugin-bundle"
+            subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts_dev/build_antigravity_plugin.py"), "--out", str(plug_dir)],
+                check=True,
+                capture_output=True,
+            )
+            non_android = base / "plain-python-repo"
+            (non_android / ".git").mkdir(parents=True)
+            (non_android / "main.py").write_text("print(1)\n", encoding="utf-8")
+            p_data = base / "plugin-data"
+            plug_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_REPO", "HARNESS_STATE_ROOT", "HARNESS_HOOK_STATE", "HARNESS_PLUGIN_MODE")}
+            plug_env["PLUGIN_DATA"] = str(p_data)
+            plug_env["HARNESS_UPDATE_CHECK"] = "off"
+
+            p_safety = subprocess.run(
+                [sys.executable, "./scripts/pre_tool_safety.py"],
+                cwd=plug_dir,
+                env=plug_env,
+                input=json.dumps({
+                    "conversationId": "conv-py",
+                    "cwd": str(non_android),
+                    "workspacePaths": [str(non_android)],
+                    "toolCall": {"name": "write_file", "args": {"path": str(non_android / "main.py"), "content": "x = 2\n"}},
+                }),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual("allow", json.loads(p_safety.stdout)["decision"])
+            self.assertFalse((non_android / ".agents").exists())
+            self.assertFalse((non_android / "agents").exists())
+            self.assertFalse((p_data / "state" / "audit_log.jsonl").exists())
+
+            p_rem = subprocess.run(
+                [sys.executable, "./scripts/pre_invocation_reminder.py"],
+                cwd=plug_dir,
+                env=plug_env,
+                input=json.dumps({"conversationId": "conv-py", "cwd": str(non_android), "workspacePaths": [str(non_android)]}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual({}, json.loads(p_rem.stdout))
+
+            p_rec = subprocess.run(
+                [sys.executable, "./scripts/post_tool_reconcile.py"],
+                cwd=plug_dir,
+                env=plug_env,
+                input=json.dumps({"conversationId": "conv-py", "cwd": str(non_android), "workspacePaths": [str(non_android)]}),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual({}, json.loads(p_rec.stdout))
+
+            android_ws = base / "android-ws"
+            android_ws.mkdir(parents=True)
+            (android_ws / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+            p_rec_and = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import json, os, sys; sys.path.insert(0, './scripts'); "
+                    "import post_tool_reconcile as ptr, mutation_guard as mg; "
+                    f"ws = {str(android_ws)!r}; "
+                    "resolved = ptr._resolve_hook_repo({'cwd': ws, 'workspacePaths': [ws]}); "
+                    "print(json.dumps({'resolved': str(resolved), 'plugin_mode': os.environ.get('HARNESS_PLUGIN_MODE'), 'state_root': str(mg._state_root(resolved))}))",
+                ],
+                cwd=plug_dir,
+                env=plug_env,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            rec_info = json.loads(p_rec_and.stdout)
+            self.assertEqual(str(android_ws.resolve()), rec_info["resolved"])
+            self.assertEqual("1", rec_info["plugin_mode"])
+            self.assertEqual(str((p_data / "state").resolve()), rec_info["state_root"])
+
+            # 5) _prune_retired_workflows_and_settings preserves developer-modified retired workflow when ownership hash differs
+            prune_repo = base / "prune-repo"
+            wf_dir = prune_repo / ".agents/workflows"
+            wf_dir.mkdir(parents=True)
+            deliver_wf = wf_dir / "deliver.md"
+            debug_wf = wf_dir / "debug.md"
+            deliver_wf.write_text("Follow `.agents/rules/harness-rules.md`\n# developer customization\n", encoding="utf-8")
+            debug_orig = "Follow `.agents/rules/harness-rules.md`\n# pristine\n"
+            debug_wf.write_text(debug_orig, encoding="utf-8")
+            ownership = {
+                "entries": [
+                    {"path": ".agents/workflows/deliver.md", "ownership": "managed", "post_install_sha256": "0" * 64},
+                    {"path": ".agents/workflows/debug.md", "ownership": "managed", "post_install_sha256": hashlib.sha256(debug_orig.encode("utf-8")).hexdigest()},
+                ]
+            }
+            lifecycle._prune_retired_workflows_and_settings(prune_repo, ownership=ownership)
+            self.assertTrue(deliver_wf.is_file())
+            self.assertFalse(debug_wf.exists())
+
+            # 6) non_blocking update check does not write update_cache.json when refresh spawn returns False
+            cache_f = base / "update_cache.json"
+            with mock.patch.object(cku, "get_cache_file", return_value=cache_f), \
+                 mock.patch.object(cku, "checks_disabled", return_value=False), \
+                 mock.patch.object(cku, "_spawn_background_refresh", return_value=False):
+                res = cku.check_for_update(non_blocking=True)
+                self.assertFalse(res["checked_live"])
+                self.assertFalse(cache_f.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

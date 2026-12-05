@@ -266,6 +266,7 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
         ".agents/scripts/_environment.py",
         ".agents/subagents/harness-worker-agent.json",
         ".agents/agents/harness-worker-agent/agent.md",
+        ".agents/settings.json",
     ):
         ret_p = root / retired_rel
         if ret_p.is_file():
@@ -278,6 +279,21 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
                 pass
         else:
             pruned_retired.add(retired_rel)
+    wf_legacy_dir = root / ".agents" / "workflows"
+    if wf_legacy_dir.is_dir():
+        from doctor.models import RETIRED_HARNESS_WORKFLOWS
+        retired_wf_set = set(RETIRED_HARNESS_WORKFLOWS)
+        retired_wf_baks = {f"{n}.bak" for n in retired_wf_set}
+        for wf_f in sorted(wf_legacy_dir.iterdir()):
+            if wf_f.is_file() and not wf_f.is_symlink():
+                if wf_f.name in retired_wf_set or wf_f.name in retired_wf_baks:
+                    pruned_retired.add(wf_f.relative_to(root).as_posix())
+                    wf_f.unlink(missing_ok=True)
+        try:
+            if wf_legacy_dir.is_dir() and not any(wf_legacy_dir.iterdir()):
+                wf_legacy_dir.rmdir()
+        except OSError:
+            pass
     cmd_packs_dir = root / ".agents" / "command-packs"
     if cmd_packs_dir.is_dir():
         for cp_file in cmd_packs_dir.rglob("*"):
@@ -300,8 +316,8 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
     if (root / ".agents" / "agents").is_dir():
         try:
             from delegation_policy import render_utility_agent_markdown, resolve_utility_scout_model
-            from install_tool_adapters import antigravity_agent_markdown, with_managed_marker
-            from policy_vocab import ANTIGRAVITY_SCOUT_TOOLS, CORE_UTILITY_AGENTS, ON_DEMAND_SPECIALIST_AGENTS
+            from install_tool_adapters import antigravity_agent_markdown, specialist_agent_markdown, with_managed_marker
+            from policy_vocab import CORE_UTILITY_AGENTS, ON_DEMAND_SPECIALIST_AGENTS
             from review_models import _antigravity_frontmatter_model
             for agent_md in sorted((root / ".agents" / "agents").glob("*/agent.md")):
                 role = agent_md.parent.name
@@ -313,31 +329,7 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
                     src_json = root / ".agents" / "subagents" / f"{role}.json"
                     if src_json.is_file():
                         sp_data = json.loads(src_json.read_text(encoding="utf-8-sig"))
-                        sp_name = json.dumps(role, ensure_ascii=False)
-                        sp_desc = json.dumps(str(sp_data.get("description") or role).strip(), ensure_ascii=False)
-                        sp_tools = "\n".join(f"  - {t}" for t in ANTIGRAVITY_SCOUT_TOOLS)
-                        sp_prompt = str(sp_data.get("system_prompt") or "").strip()
-                        sp_fm_model = _antigravity_frontmatter_model(root, role)
-                        if not sp_fm_model or sp_fm_model == "inherit":
-                            try:
-                                from review_models import compute_task_complexity_tier, load_policy, resolve_antigravity_model
-                                from workflow import state_root
-                                active_f = state_root(root) / "active-task.json"
-                                active_tid = (str(read_json(active_f).get("task_id") or "").strip() or None) if active_f.is_file() else None
-                                sp_pol, sp_scope = load_policy(root, active_tid)
-                                if sp_scope != "default":
-                                    sp_req = sp_pol.get("overrides", {}).get(role, sp_pol.get("default", "inherit"))
-                                    if sp_req and sp_req != "inherit":
-                                        sp_tier = compute_task_complexity_tier(root, active_tid) if active_tid else "SIMPLE"
-                                        sp_fm_model, _ = resolve_antigravity_model(sp_req, role, "NORMAL", complexity_tier=sp_tier)
-                            except (ImportError, OSError, ValueError, RuntimeError, KeyError, TypeError):
-                                sp_fm_model = None
-                        _ = sp_fm_model
-                        sp_md = (
-                            f"---\nname: {sp_name}\ndescription: {sp_desc}\nmainAgent: false\nsubagent: true\n"
-                            f"tools:\n{sp_tools}\n---\n\n{sp_prompt}\n"
-                        )
-                        rendered = with_managed_marker(sp_md).encode("utf-8")
+                        rendered = with_managed_marker(specialist_agent_markdown(role, sp_data)).encode("utf-8")
                 else:
                     src_json = root / ".agents" / "subagents" / f"{role}.json"
                     if src_json.is_file():

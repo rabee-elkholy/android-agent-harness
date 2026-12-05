@@ -1,8 +1,8 @@
 """Lightweight, non-blocking check for newer Android Agent Harness releases on GitHub.
 
-Supports 24h caching, release notes fetching, "Remind me tomorrow" snoozing, and a
-once-a-day notice that the turn-start reminder shows to the agent. Set
-HARNESS_UPDATE_CHECK=off to disable every network check (selftests do).
+Supports 6h caching, detached async refresh for PreInvocation hooks, release notes fetching,
+"Remind me tomorrow" snoozing, and a once-a-day notice that the turn-start reminder shows
+to the agent. Set HARNESS_UPDATE_CHECK=off to disable every network check (selftests do).
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -22,6 +23,7 @@ GITHUB_REPO = "rabee-elkholy/android-agent-harness"
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 CACHE_TTL_SECONDS = 6 * 3600  # a release shows up within hours; one unauthenticated API call per 6 h per project
 RETRY_AFTER_FAILURE_SECONDS = 3600  # an offline or rate-limited check retries after an hour
+BACKGROUND_REFRESH_COOLDOWN_SECONDS = 300  # prevent duplicate detached spawns while refresh is in flight
 NOTICE_INTERVAL_SECONDS = 86400  # the agent is told about a given release at most once a day
 NETWORK_TIMEOUT_SECONDS = 2.5
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
@@ -35,9 +37,22 @@ def get_current_version() -> str:
 
 
 def get_cache_file() -> Path:
-    state_dir = Path(__file__).resolve().parent.parent / "state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir / "update_cache.json"
+    parent = Path(__file__).resolve().parent.parent
+    if parent.name in {".agents", "agents"} and not (parent / "plugin.json").is_file():
+        state_dir = parent / "state"
+        try:
+            state_dir.mkdir(parents=True, exist_ok=True)
+            if os.access(state_dir, os.W_OK):
+                return state_dir / "update_cache.json"
+        except OSError:
+            pass
+    pdata = os.environ.get("PLUGIN_DATA", "").strip()
+    fallback = (Path(pdata).expanduser().resolve() if pdata else (Path.home() / ".android-harness")) / "state"
+    try:
+        fallback.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return fallback / "update_cache.json"
 
 
 def checks_disabled() -> bool:
@@ -106,6 +121,30 @@ def _fetch_latest(current_ver: str) -> dict | None:
     return {"version": tag, "html_url": html_url, "notes": str(data.get("body") or "")}
 
 
+def _spawn_background_refresh() -> bool:
+    """Spawn a detached background refresh so PreInvocation hooks never block on network I/O."""
+    if os.environ.get("HARNESS_HOOK_SELFTEST_ACTIVE") == "1" or checks_disabled():
+        return False
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        kwargs["creationflags"] = flags
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--background-refresh"],
+            **kwargs,
+        )
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _result(current_ver: str, cache: dict, snoozed: bool) -> dict:
     latest_ver = str(cache.get("latest_version") or current_ver)
     if not VERSION_RE.fullmatch(latest_ver):
@@ -122,7 +161,7 @@ def _result(current_ver: str, cache: dict, snoozed: bool) -> dict:
     }
 
 
-def check_for_update(force: bool = False) -> dict:
+def check_for_update(force: bool = False, *, non_blocking: bool = False) -> dict:
     """Returns dict: {has_update, raw_has_update, current, latest, notes, html_url, snoozed}."""
     current_ver = get_current_version()
     cache = _read_cache()
@@ -134,6 +173,14 @@ def check_for_update(force: bool = False) -> dict:
         fresh = now < float(cache.get("next_check_at", 0) or 0)
     except (TypeError, ValueError):
         fresh = False
+    if non_blocking and not force:
+        if not fresh and _spawn_background_refresh():
+            cache["next_check_at"] = now + BACKGROUND_REFRESH_COOLDOWN_SECONDS
+            _write_cache(cache)
+        result = _result(current_ver, cache, snoozed)
+        result["checked_live"] = False
+        result["checked_at"] = float(cache.get("timestamp") or 0)
+        return result
     checked_live = False
     if force or not fresh:
         latest = _fetch_latest(current_ver)
@@ -206,14 +253,14 @@ def update_banner() -> str:
     return ""
 
 
-def update_notice() -> str:
+def update_notice(*, non_blocking: bool = False) -> str:
     """One-line notice for the agent at the start of a conversation, at most once a day per release.
 
     Never raises; empty when there is no newer release, it is snoozed, checks are disabled, or the
     developer was already told about this release in the last day.
     """
     try:
-        res = check_for_update(force=False)
+        res = check_for_update(force=False, non_blocking=non_blocking)
         if not res["has_update"]:
             return ""
         cache = _read_cache()
@@ -240,8 +287,13 @@ def main() -> int:
     parser.add_argument("--snooze", type=float, metavar="DAYS", help="Snooze update reminders for N days (e.g. 1.0).")
     parser.add_argument("--show-changes", action="store_true", help="Print latest release notes / changelog.")
     parser.add_argument("--force", action="store_true", help="Force network check ignoring cache TTL.")
+    parser.add_argument("--background-refresh", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="Output results in JSON format.")
     args = parser.parse_args()
+
+    if args.background_refresh:
+        check_for_update(force=True)
+        return 0
 
     if args.snooze is not None:
         snooze(args.snooze)

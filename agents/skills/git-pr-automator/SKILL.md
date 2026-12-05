@@ -1,26 +1,23 @@
 ---
 name: git-pr-automator
-description: Use when preparing a conventional commit message, pull request summary, or release change notes for developer review.
+description: Drafts copyable Conventional Commit messages, Android Studio diff hotspot summaries, and pull-request release notes while keeping Git mutations developer-owned. Don't use to run `git add`, `git commit`, `git push`, or branch/worktree mutations unless explicitly authorized by `GIT_POLICY`.
+version: 1.6.0
+kernel-major: 1
 disable-slash-command: true
 ---
 
-# Git notes (developer-owned)
+# Developer-Owned Git & Commit Card Drafting
 
-The AI agent works **locally** and leaves changes unstaged.
-The developer commits from their IDE. The agent must not `git add`, commit, push, or open a PR. Draft the message only.
+Leave primary-repo changes unstaged (`git status --short --branch` and `git diff HEAD --stat` read-only only); never create Git worktrees or run `git add` / `commit` / `push` unless `GIT_POLICY` and explicit in-chat instruction authorize it.
 
-## Conventional Commits (when the developer commits)
-- `feat(scope):`
-- `fix(scope):`
-- `refactor(scope):`
-- `test(scope):`
-- `perf(scope):`
+## Canonical Commit & PR Format
+Keep Ready-for-Delivery prose to `<= 5` lines above the fenced commit block (`1–2` line summary + `2–3` Android Studio Git Diff Hotspots `<= 14` words each):
 
-If asked to draft a commit/PR summary only, suggest:
-- Title
-- What changed (bullets)
-- Modules (`:app`, `:base`, …)
-- How it was verified (tests / device Pass)
+```text
+<feat|fix|refactor|test|perf>(<module/feature>): <concise imperative summary>
 
-## Worktrees
-Do not create or use Git worktrees. Subagents inherit the opened checkout.
+- What changed:
+  * <concrete behavior or contract change>
+- Modules affected: :app, :feature:...
+- Verification: Unit tests passed / Device verified
+```

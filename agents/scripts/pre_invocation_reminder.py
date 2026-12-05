@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _repo_files import REPO  # noqa: E402
+from _repo_files import REPO, is_android_or_harness_workspace, is_plugin_bundle_mode, resolve_runtime_repo  # noqa: E402
 from _vnext_common import ValidationError  # noqa: E402
 
 
@@ -165,13 +165,12 @@ def _has_fresh_unbound_subagent_spawn(repo: Path, conversation_id: str) -> bool:
 
 
 def _system_message_payload(message: str) -> str:
-    """Format canonical Antigravity PreInvocation injectSteps payload (replaces deprecated ephemeralMessage)."""
+    """Format canonical Antigravity PreInvocation injectSteps payload without metadata (#1394 scrubMessage panic guard)."""
     return json.dumps({
         "injectSteps": [
             {
                 "systemMessage": {
                     "systemMessage": message,
-                    "metadata": {"source": "android-agent-harness"},
                 }
             }
         ]
@@ -300,7 +299,7 @@ def _compact_message() -> str:
     if status == "VERIFYING":
         return (
             f"Harness [Task {task_id}: VERIFYING]: Order: 1. preflight -> 2. unit tests -> 3. routed reviewers -> 4. device install (after ALL reviewers pass) -> 5. immediate `ask_question` first token (zero pre-tool prose, 3-section mobile walkthrough, no `|` tables) -> 6. task complete. "
-            f"Run workflow.py resume for fixes; do not stall on follow-ups (phone E2E follows .agents/workflows/phone-e2e.md). "
+            f"Run workflow.py resume for fixes; do not stall on follow-ups (phone E2E follows .agents/skills/phone-e2e/SKILL.md). "
             f"When a background command or subagent is running, write at most one short status sentence and end your turn immediately with ZERO tool calls (plain text only, never an empty function call); never read `.system_generated/tasks/*.log` and never simulate or fabricate subagent/task outputs.{notes_rem}{companion_tag}"
         )
     if status == "BLOCKED":
@@ -384,10 +383,10 @@ def _record_seen_state(conversation_id: str, state_key: str) -> None:
 
 
 def _update_notice() -> str:
-    """Newer-release notice at the start of a conversation (cached, at most once a day, never raises)."""
+    """Newer-release notice at the start of a conversation (non-blocking cached read + async refresh, never raises)."""
     try:
         from check_kit_update import update_notice
-        return update_notice()
+        return update_notice(non_blocking=True)
     except Exception:
         return ""
 
@@ -396,6 +395,16 @@ def main() -> None:
     try:
         raw = __import__('_vnext_common').read_utf8_stdin()
         payload = json.loads(raw) if raw.strip() else {}
+        _sd_here = Path(__file__).resolve().parent
+        if is_plugin_bundle_mode(_sd_here) and not os.environ.get("HARNESS_REPO", "").strip():
+            os.environ["HARNESS_PLUGIN_MODE"] = "1"
+            global REPO
+            REPO = resolve_runtime_repo(_sd_here, payload if isinstance(payload, dict) else None)
+            import _repo_files as _rf_mod
+            _rf_mod.REPO = REPO
+            if not is_android_or_harness_workspace(REPO):
+                print("{}")
+                return
         invocation = payload.get("invocationNum") if isinstance(payload, dict) else None
         conversation_id = str(
             (payload.get("conversationId") or payload.get("conversation_id") or "")

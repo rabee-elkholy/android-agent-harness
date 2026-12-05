@@ -346,6 +346,19 @@ def antigravity_agent_markdown(data: dict, *, model: str | None = None) -> str:
     )
 
 
+def specialist_agent_markdown(role: str, data: dict, *, model: str | None = None) -> str:
+    """Render canonical Antigravity specialist subagent Markdown (omits explicit model for #200144 CLI compatibility)."""
+    _ = model
+    sp_name = json.dumps(role, ensure_ascii=False)
+    sp_desc = json.dumps(str(data.get("description") or role).strip(), ensure_ascii=False)
+    sp_tools = "\n".join(f"  - {t}" for t in ANTIGRAVITY_SCOUT_TOOLS)
+    sp_prompt = str(data.get("system_prompt") or "").strip()
+    return (
+        f"---\nname: {sp_name}\ndescription: {sp_desc}\nmainAgent: false\nsubagent: true\n"
+        f"tools:\n{sp_tools}\n---\n\n{sp_prompt}\n"
+    )
+
+
 def generate_antigravity_agents(repo: Path, *, dry_run: bool) -> list[str]:
     logs: list[str] = []
     src = subagents_dir(repo)
@@ -404,15 +417,7 @@ def generate_antigravity_agents(repo: Path, *, dry_run: bool) -> list[str]:
         sp_json = src / f"{sp_role}.json"
         if sp_json.is_file():
             sp_data = json.loads(sp_json.read_text(encoding="utf-8"))
-            sp_name = json.dumps(sp_role, ensure_ascii=False)
-            sp_desc = json.dumps(str(sp_data.get("description") or sp_role).strip(), ensure_ascii=False)
-            sp_tools = "\n".join(f"  - {t}" for t in ANTIGRAVITY_SCOUT_TOOLS)
-            sp_prompt = str(sp_data.get("system_prompt") or "").strip()
-            sp_md = (
-                f"---\nname: {sp_name}\ndescription: {sp_desc}\nmainAgent: false\nsubagent: true\n"
-                f"tools:\n{sp_tools}\n---\n\n{sp_prompt}\n"
-            )
-            logs.append(write_file(repo / ".agents" / "agents" / sp_role / "agent.md", sp_md, dry_run=dry_run, repo=repo, merge_existing=False))
+            logs.append(write_file(repo / ".agents" / "agents" / sp_role / "agent.md", specialist_agent_markdown(sp_role, sp_data), dry_run=dry_run, repo=repo, merge_existing=False))
     from delegation_policy import SCOUT_AGENT, render_utility_agent_markdown, resolve_utility_scout_model
     for u_role in CORE_UTILITY_AGENTS:
         u_dest = repo / ".agents" / "agents" / u_role / "agent.md"

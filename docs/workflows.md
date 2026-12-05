@@ -2,6 +2,8 @@
 
 All workflows use the central lifecycle in `.agents/scripts/workflow.py`.
 
+> **v1.6.0 Note**: Deprecated `.agents/workflows/*.md` playbook files have been consolidated into the 16 self-contained Zero-Hop skills under `.agents/skills/*/SKILL.md` (the entries in the table below describe the logical engineering flows now delivered through those skills and `.agents/harness.py` commands).
+
 | Workflow | Purpose | Key property |
 |---|---|---|
 | `deliver` | Implement an approved change | Runs only policy-selected gates and reviewers |

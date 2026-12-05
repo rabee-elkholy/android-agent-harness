@@ -1,5 +1,5 @@
 # Daily work notes
- 
+
 Follow `.agents/rules/harness-rules.md`. Consult [Public Command Contract](./command-contract.md) to operate the harness.
 
 ## Harness Execution Boundary
@@ -13,6 +13,7 @@ Installed harness engine source under `.agents/scripts/**` is an implementation 
 - Locales: the `values` / `values-*` folders that exist
 
 ## Where to read the rest
+- Core CLI & Lifecycle: `command-contract.md`, `commands-context-and-pm.md`, `commands-execution-and-web-relay.md`
 - Project Architecture: `.agents/project-context/architecture.md` (then `architecture-guidelines.md`)
 - UI / Layout / Theming: `.agents/project-context/ui.md` (then `ui-layout-and-theming.md`)
 - Database / Persistence: `.agents/project-context/persistence.md` (then `database-and-persistence.md`)

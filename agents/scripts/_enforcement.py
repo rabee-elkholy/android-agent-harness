@@ -67,11 +67,16 @@ def _antigravity_hooks_valid(root: Path) -> bool:
             return False
         required = {
             "run_command",
+            "read_file",
+            "write_file",
+            "edit_file",
             "write_to_file",
             "replace_file_content",
             "multi_replace_file_content",
             "call_mcp_tool",
             "invoke_subagent",
+            "define_subagent",
+            "send_message",
             "run_workflow",
         }
         covered = set()

@@ -5283,7 +5283,7 @@ def _managed_instruction_files(kit: Path) -> list[Path]:
         kit / "agents" / "tool-adapters" / "gemini-runtime" / "android-harness-global.md.template",
         kit / "agents" / "skills" / "android-harness" / "SKILL.md",
         kit / "agents" / "skills" / "android-harness" / "references" / "command-contract.md",
-        kit / "agents" / "workflows" / "deliver.md",
+        kit / "agents" / "skills" / "deliver" / "SKILL.md",
     ]
 
     adapters = kit / "agents" / "tool-adapters"

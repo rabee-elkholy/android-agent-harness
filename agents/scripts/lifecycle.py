@@ -864,7 +864,58 @@ def _sync_tree_in_place(src: Path, dst: Path, *, keep: frozenset[str] = frozense
 # Top-level `.agents/` entries an in-place engine update never rewrites: the live task state, the
 # rebuilt graph cache, and `.agents/agents/` (Antigravity custom agent definitions generated and
 # updated in-place by `_configure()`, so open sessions never lose directory identity).
-IN_PLACE_KEEP = frozenset({"state", "cache", "agents"})
+IN_PLACE_KEEP = frozenset({"state", "cache", "agents", "workflows"})
+
+
+def _prune_retired_workflows_and_settings(repo: Path, ownership: dict | None = None) -> None:
+    """Remove retired Harness-managed `.agents/workflows/*.md` and `.agents/settings.json` while keeping custom developer workflows."""
+    from doctor.models import RETIRED_HARNESS_WORKFLOWS
+    from install_tool_adapters import is_managed_file
+
+    owned_map: dict[str, dict] = {}
+    for entry in (ownership or {}).get("entries") or []:
+        if isinstance(entry, dict) and entry.get("path"):
+            owned_map[str(entry["path"])] = entry
+
+    dead_settings = repo / ".agents" / "settings.json"
+    if dead_settings.is_file():
+        s_ent = owned_map.get(".agents/settings.json")
+        if s_ent is None or _hash_or_none(dead_settings) == s_ent.get("post_install_sha256"):
+            dead_settings.unlink(missing_ok=True)
+
+    wf_dir = repo / ".agents" / "workflows"
+    if not wf_dir.is_dir() or wf_dir.is_symlink():
+        return
+    retired_names = set(RETIRED_HARNESS_WORKFLOWS)
+    retired_baks = {f"{name}.bak" for name in retired_names}
+    for child in list(wf_dir.iterdir()):
+        if not child.is_file() or child.is_symlink():
+            continue
+        rel = f".agents/workflows/{child.name}"
+        ent = owned_map.get(rel)
+        if child.name in retired_baks:
+            is_harness_owned = True
+        elif ent is not None:
+            is_harness_owned = (
+                ent.get("ownership") in {"created", "managed"}
+                and _hash_or_none(child) == ent.get("post_install_sha256")
+            )
+        elif child.name in retired_names:
+            head = child.read_text(encoding="utf-8", errors="ignore")[:1024]
+            is_harness_owned = (
+                is_managed_file(child)
+                or "Follow `.agents/rules/harness-rules.md`" in head[:512]
+                or "python .agents/harness.py" in head
+            )
+        else:
+            is_harness_owned = False
+        if is_harness_owned:
+            child.unlink(missing_ok=True)
+    try:
+        if wf_dir.is_dir() and not any(wf_dir.iterdir()):
+            wf_dir.rmdir()
+    except OSError:
+        pass
 
 
 def _is_non_hook_selftest(name: str) -> bool:
@@ -894,8 +945,15 @@ def _install_engine(repo: Path, kit: Path, answers: dict, *, init_context: bool 
             shutil.rmtree(state)
         state.mkdir(parents=True)
         (state / ".gitkeep").touch()
+        prev_own = None
+        if (repo / OWNERSHIP_RELATIVE).is_file():
+            try:
+                prev_own = _read_ownership(repo)
+            except Exception:
+                prev_own = None
         if in_place and (repo / ".agents").is_dir():
             _sync_tree_in_place(staging / ".agents", repo / ".agents", keep=IN_PLACE_KEEP)
+            _prune_retired_workflows_and_settings(repo, prev_own)
         else:
             _safe_replace_dir(staging / ".agents", repo / ".agents", fallback_copy=True)
         _configure(repo, kit, answers)

@@ -6,7 +6,7 @@ Android Agent Harness is purpose-built for **Google Antigravity**, with one dete
 
 | Host | Installed entry points | Effective enforcement |
 |---|---|---|
-| **Google Antigravity** (Dedicated Primary Runtime) | `GEMINI.md`, `AGENTS.md`, `.agents/hooks.json`, `.agents/agents/` | `HARD_ENFORCED`: Dedicated production host; native hooks intercept tool write mutations (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `edit_file`) and `invoke_subagent` pre/post calls; Review Protocol V2 with custom reviewer subagents |
+| **Google Antigravity** (Dedicated Primary Runtime) | `GEMINI.md`, `AGENTS.md`, `.agents/hooks.json`, `.agents/agents/` | `HARD_ENFORCED`: Dedicated production host; native hooks intercept tool write mutations (`write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `generate_image`, `browser_.*`, `read_resource`) and `invoke_subagent` pre/post calls; Review Protocol V2 with custom reviewer subagents |
 | **Standard `AGENTS.md` CLI Fallback** (`generic`) | `AGENTS.md` | `RULE_ENFORCED`: Standard CLI workflow over `.agents/harness.py` without vendor-specific hook bridges |
 
 `HARD_ENFORCED` describes only mutation classes actually intercepted by a

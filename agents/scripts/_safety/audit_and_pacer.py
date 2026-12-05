@@ -117,7 +117,12 @@ def check_and_apply_hydrogen_burst_pacer(
 
     clock = now_fn or _time.time
     sleeper = sleep_fn or _time.sleep
-    pacer_path = pacer_path_override or (repo / ".agents" / "cache" / "burst-pacer.json")
+    if pacer_path_override is not None:
+        pacer_path = pacer_path_override
+    elif (repo / ".agents").is_dir():
+        pacer_path = repo / ".agents" / "cache" / "burst-pacer.json"
+    else:
+        pacer_path = _engine.state_root(repo) / "cache" / "burst-pacer.json"
 
     now = float(clock())
     delay_sec = 0.0
@@ -226,9 +231,9 @@ def _enforce_search_web_parallel_cap(conv_key: str) -> bool:
     except ImportError:
         pass
     key = str(conv_key or "default").strip() or "default"
-    cache_dir = (_engine.REPO / ".agents" / "cache") if (_engine.REPO / ".agents").is_dir() else (_engine.REPO / "agents" / "state" / "cache")
+    lock_base = _engine.state_root(_engine.REPO)
+    cache_dir = (_engine.REPO / ".agents" / "cache") if (_engine.REPO / ".agents").is_dir() else (lock_base / "cache")
     guard_path = cache_dir / "search-web-guard.json"
-    lock_base = (_engine.REPO / ".agents" / "state") if (_engine.REPO / ".agents").is_dir() else (_engine.REPO / "agents" / "state")
     now = _engine.time.time()
     try:
         from _vnext_common import atomic_write_json

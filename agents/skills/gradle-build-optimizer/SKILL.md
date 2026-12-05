@@ -1,33 +1,15 @@
 ---
 name: gradle-build-optimizer
-description: Use when Gradle builds hang, lock on Windows, or targeted module and variant tasks can replace a full rebuild.
-version: 1.1.0
+description: Prevents Gradle daemon contention, Windows file locks, and full-project rebuild waste by routing targeted module/variant tasks through `run_gradle_task.py`. Don't use for pure Kotlin code style or non-build UI layout design.
+version: 1.6.0
 kernel-major: 1
 disable-slash-command: true
 ---
 
-# Gradle Build Optimizer
+# Gradle Build & Daemon Optimizer
 
-## Daemon reuse
-- Use the **repo-root** wrapper (`gradlew.bat` / `./gradlew`). Do not use `app/gradlew`.
-- Do not start a second wrapper if a Gradle daemon for this checkout is already running.
-- Resolve the affected modules, source sets, variants, and exact test/assemble tasks from project configuration and discovery. Run those tasks through `python .agents/scripts/run_gradle_task.py`; do not copy an example application task into a library, flavored, or KMP project. Do not run raw `gradlew` / `gradlew.bat` from the agent — the wrapper picks the OS script, streams executing tasks, and a 10s heartbeat. An empty task log means the process never started, not "still compiling silently".
-- Device install/launch: `python .agents/scripts/run_device.py install-start` (live adb output).
-- Raise the command wait high enough for a real compile (minutes, not 10 seconds). Success is the log line `BUILD SUCCESSFUL` on **that same command**. A timeout/early return is not success and is not a reason to start a second assemble. If the log shows `BUILD FAILED`, fix then start one new assemble. Do not install a leftover APK.
-- Use the approved configured variant. Do not substitute debug for a release/minification-specific failure. Inspect the project's actual minification and signing configuration; variant names alone do not establish either. Missing signing credentials are an environment limitation, not permission to alter signing or bypass verification.
-
-## Windows file locks
-- If assemble fails with `AccessDeniedException` or kapt tmp delete errors, tell the developer.
-- Use `./gradlew --stop` only with explicit developer agreement (it is not project-local).
-
-## Worktrees
-- This project does not use Git worktrees for AI subagents. Do not copy `local.properties` into a worktree or spawn `Workspace="share"`.
-
-## Dependencies
-- Use `.agents/workflows/android-inspection.md` for official Android API/tooling
-  documentation when version behavior is uncertain; verify against the project's
-  actual versions. The Gradle runner caps live output and retains the full log at
-  the path printed in `[RESULT]`. Inspect relevant log ranges when summaries are
-  truncated; do not rerun a build just to retrieve hidden output.
-- Check transitive conflicts before adding libraries.
-- Check dependency ownership in the discovered module graph; avoid redundant declarations while preserving dependencies required by each module's public API.
+## Mandatory Build Execution Rules
+- Always invoke the **repo-root** Gradle wrapper through `python .agents/scripts/run_gradle_task.py <resolvedTask>` (or `python .agents/harness.py compile` / `test` / `assemble`). Never run raw `./gradlew` or `gradlew.bat`, and never use nested `app/gradlew`.
+- Never launch a second concurrent Gradle wrapper while a build or test daemon is active on the same checkout.
+- Resolve exact module/flavor tasks from project facts (`_product.py` / `_variants.py`) rather than assuming a fixed module path.
+- Wait for terminal completion (`BUILD SUCCESSFUL` or structured error summary from `gradle_error_parser.py`); never poll `.system_generated/tasks/*.log`. Use `dep-inspect <group:artifact[:ver]> --query <symbol>` to read library sources without triggering heavy Gradle tasks.

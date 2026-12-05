@@ -592,7 +592,7 @@ def unplanned_mandatory_skills(plan: dict, policy: dict) -> list[str]:
     planned_skills = {(item.get("id"), item.get("sha256")) for item in plan.get("skills") or []}
     planned_ids = {item.get("id") for item in plan.get("skills") or []}
     selected_skills = {(item.get("id"), item.get("sha256")) for item in (policy.get("skills") or {}).get("skills") or []}
-    benign_skills = {"android-harness", "test-driven-development", "kotlin-coroutines-expert"}
+    benign_skills = {"android-harness", "test-driven-development", "kotlin-coroutines-expert", "android-ui-diagnostics", "phone-e2e"}
     outcome = str(plan.get("requested_outcome") or plan.get("outcome") or "").lower()
     if outcome:
         policy_surfaces = set(policy.get("surfaces") or [])

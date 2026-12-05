@@ -2205,7 +2205,7 @@ class AllTaskKindsWorkflowMatrixSelftest(unittest.TestCase):
         for help_args in (["repair", "--help"], ["preflight", "--help"]):
             hp = subprocess.run([sys.executable, str(kit_root / "agents/harness.py"), *help_args], capture_output=True, text=True, check=False)
             self.assertEqual(0, hp.returncode, f"harness.py {help_args} failed: {hp.stderr}")
-        phone_e2e_md = (kit_root / "agents/workflows/phone-e2e.md").read_text(encoding="utf-8")
+        phone_e2e_md = (kit_root / "agents/skills/phone-e2e/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("with a compact table (failures first) inside `question`", phone_e2e_md)
 
         # 7. Round-3 parity: Windows `py -3` quoted scout commands + read-only `delegate-plan`/`task status`/`diagnose-session`,

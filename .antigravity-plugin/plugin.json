@@ -25,5 +25,8 @@
     "Inspect impacted Android modules and draft an approval-first plan",
     "Verify Kotlin lint, string parity, Room migrations, and unit tests"
   ],
-  "logo": "docs/assets/logo-icon.png"
+  "logo": "docs/assets/logo-icon.png",
+  "skills": [
+    "./agents/skills"
+  ]
 }

@@ -610,10 +610,33 @@ def _flag_out_of_scope_read(name: str, args: dict) -> None:
             _engine._audit("allow", f"READ_OUTSIDE_SCOPE: {rel}", name, "", reason_code="READ_OUTSIDE_SCOPE", task_id=str(plan.get("task_id") or ""))
     except Exception:
         return
+def _normalize_uri_or_path(raw: str) -> str:
+    """Normalize filesystem paths and `file://` URIs (including percent-encoding and Windows drive URIs)."""
+    text = str(raw or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    if text.lower().startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        parsed = urlparse(text)
+        decoded_path = unquote(parsed.path or "").replace("\\", "/")
+        netloc = unquote(parsed.netloc or "")
+        if netloc and netloc.lower() != "localhost":
+            if _engine.re.fullmatch(r"[A-Za-z]:", netloc):
+                text = f"{netloc}{decoded_path}"
+            else:
+                text = f"//{netloc}{decoded_path}"
+        else:
+            if _engine.re.match(r"^/[A-Za-z]:/", decoded_path):
+                decoded_path = decoded_path[1:]
+            text = decoded_path
+    return text.replace("\\", "/")
 def _installed_engine_target(raw: str, *, recursive: bool = False) -> bool:
     """Managed implementation only; rules, plans, evidence and application source remain readable."""
     try:
-        path = Path(str(raw).strip().replace("\\", "/"))
+        norm = _normalize_uri_or_path(raw)
+        if not norm:
+            return False
+        path = Path(norm)
         path = path if path.is_absolute() else _engine.REPO / path
         # Check both lexical and canonical paths: a symlink cannot hide managed
         # implementation, or expose it through an application-looking alias.
@@ -634,7 +657,7 @@ def _installed_engine_target(raw: str, *, recursive: bool = False) -> bool:
     except (ValueError, OSError):
         return False
 def _is_raw_graph_cache_read_target(raw_target: str) -> bool:
-    norm = str(raw_target or "").strip().strip('"').strip("'").replace("\\", "/").lower()
+    norm = _normalize_uri_or_path(raw_target).lower()
     if not norm:
         return False
     return any(
@@ -651,14 +674,14 @@ def _is_raw_graph_cache_read_target(raw_target: str) -> bool:
         )
     )
 def _is_native_transcript_read_target(raw_target: str) -> bool:
-    norm = str(raw_target or "").strip().replace("\\", "/")
+    norm = _normalize_uri_or_path(raw_target)
     if not norm:
         return False
     low = norm.lower()
     base_name = low.rsplit("/", 1)[-1]
     if base_name in {"transcript.jsonl", "transcript_full.jsonl"} or "/.system_generated/logs/" in low:
         try:
-            raw_p = Path(raw_target).expanduser()
+            raw_p = Path(norm).expanduser()
             resolved = raw_p.resolve() if raw_p.is_absolute() else (_engine.REPO / raw_p).resolve()
             if _engine._is_ide_artifact(resolved):
                 return False
@@ -671,7 +694,7 @@ def _is_native_transcript_read_target(raw_target: str) -> bool:
             return True
     return False
 def _is_background_task_log_target(raw_target: str) -> bool:
-    norm = str(raw_target or "").strip().replace("\\", "/")
+    norm = _normalize_uri_or_path(raw_target)
     if not norm or not norm.lower().endswith(".log"):
         return False
     low = norm.lower()
@@ -679,7 +702,8 @@ def _is_background_task_log_target(raw_target: str) -> bool:
         return True
     if _engine.re.search(r"(?:^|/)tasks/task-[0-9a-z_-]+\.log$", low):
         try:
-            resolved = (Path(raw_target).expanduser().resolve() if Path(raw_target).expanduser().is_absolute() else (_engine.REPO / raw_target).resolve())
+            raw_p = Path(norm).expanduser()
+            resolved = raw_p.resolve() if raw_p.is_absolute() else (_engine.REPO / raw_p).resolve()
             from antigravity_runtime import candidate_runtime_roots
             if any(resolved == rt or rt in resolved.parents for rt in candidate_runtime_roots()):
                 return True

@@ -73,21 +73,50 @@ CORE_SCRIPTS = (
     "setup_wizard.py",
 )
 
-CORE_WORKFLOWS = (
-    "deliver.md",
-    "debug.md",
-    "new-feature.md",
+CORE_SKILLS = (
+    "android-harness",
+    "android-security-billing",
+    "android-ui-diagnostics",
+    "brainstorming",
+    "compose-inspector",
+    "deliver",
+    "efficient-context",
+    "git-pr-automator",
+    "gradle-build-optimizer",
+    "kotlin-coroutines-expert",
+    "new-feature",
+    "phone-e2e",
+    "pm-tracker",
+    "systematic-debugging",
+    "test-driven-development",
+    "web-relay",
+)
+
+RETIRED_HARNESS_WORKFLOWS = (
+    "android-inspection.md",
+    "android-ui.md",
+    "check-strings.md",
     "commit-msg.md",
     "crash-triage.md",
+    "debug.md",
+    "deliver.md",
+    "efficient-context.md",
+    "new-feature.md",
     "perf-audit.md",
-    "preflight.md",
-    "check-strings.md",
-    "test-quality-audit.md",
+    "phone-e2e.md",
     "pm-tracker.md",
+    "preflight.md",
+    "test-quality-audit.md",
     "web-relay.md",
 )
 
+# Deprecated `.agents/workflows/*.md` retired in v1.6.0 in favor of Zero-Hop `.agents/skills/*/SKILL.md`.
+CORE_WORKFLOWS: tuple[str, ...] = ()
+
 CORE_REFERENCES = (
+    "command-contract.md",
+    "commands-context-and-pm.md",
+    "commands-execution-and-web-relay.md",
     "architecture-guidelines.md",
     "ui-layout-and-theming.md",
     "database-and-persistence.md",

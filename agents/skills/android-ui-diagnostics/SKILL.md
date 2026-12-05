@@ -1,14 +1,25 @@
 ---
 name: android-ui-diagnostics
-description: Compose preview discovery/rendering and Device Hub inspection via the official Android CLI plugin (`android-ui` and `android-inspect`). Use for Compose UI visual loops or Studio symbol/docs checks.
-version: 1.0.0
+description: Runs optional Compose preview discovery/rendering (`android-ui`), live Android Studio symbol/docs inspection (`android-inspect`), and headless JVM Roborazzi bounds checks. Don't use as a substitute for required unit-test, review, or device gates.
+version: 1.6.0
 kernel-major: 1
 disable-slash-command: true
 ---
 
-# Android UI & Studio Diagnostics Skill
+# Android UI, Studio Inspection & Roborazzi Diagnostics
 
-Follow `.agents/workflows/android-ui.md` for bounded Compose preview listing/rendering (`python .agents/harness.py android-ui capabilities/list/render/hub`) and `.agents/workflows/android-inspection.md` for live Android Studio symbol/docs lookups (`android-inspect`). Advisory diagnostics never substitute for required build, unit-test, review, or device evidence.
+Self-contained zero-hop guide for optional Antigravity `android-cli-plugin` and headless JVM layout verification. Never auto-install SDK tools, start emulators, or bypass routed delivery gates.
 
-## Roborazzi Headless `.uitree.json` Bounds Verification
-- When `io.github.takahirom.roborazzi` is configured (`python .agents/harness.py roborazzi capabilities --json`), run `python .agents/harness.py roborazzi verify` (or `roborazzi inspect-tree`) to verify deterministic `[left, top, right, bottom]` UI bounds, horizontal/RTL viewport clipping, zero-size controls, and sibling overlap on the JVM before building an APK.
+## 1. Compose Preview Loop (`android-ui`)
+1. Probe once after task approval: `python .agents/harness.py android-ui capabilities --json`.
+2. Discover module previews: `python .agents/harness.py android-ui list --reference :<module> [--filter ScreenName]`.
+3. Render bounded representative states (loading/content/error, RTL `ar`, dark/light, font scale): `python .agents/harness.py android-ui render --fqn <PreviewFqn>` and inspect rendered PNGs.
+
+## 2. Semantic Symbol & Official Docs Lookup (`android-inspect`)
+Requires installed Android CLI (and running Android Studio for workspace index queries):
+- `python .agents/harness.py android-inspect capabilities` / `studio-status`
+- `python .agents/harness.py android-inspect declaration <Symbol> --file <path>` / `usages <fqn>` / `analyze <path>`
+- `python .agents/harness.py android-inspect docs-search "<query>"` -> `docs-fetch kb://android/<id>` (never send private source or logs in queries).
+
+## 3. Roborazzi Headless JVM `.uitree.json` Bounds Check
+When `io.github.takahirom.roborazzi` is present (`python .agents/harness.py roborazzi capabilities --json`), run `python .agents/harness.py roborazzi verify` (or `roborazzi inspect-tree`) to catch zero-size controls, RTL clipping, and sibling overlap on the JVM before APK assembly.

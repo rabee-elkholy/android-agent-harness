@@ -155,7 +155,7 @@ class ExecutionModeSelectorSelftest(unittest.TestCase):
             KIT_ROOT / "agents/tool-adapters/GEMINI.md.template",
             KIT_ROOT / "agents/tool-adapters/gemini-runtime/android-harness-global.md.template",
             KIT_ROOT / "agents/rules/harness-rules.md",
-            KIT_ROOT / "agents/workflows/web-relay.md",
+            KIT_ROOT / "agents/skills/web-relay/SKILL.md",
             KIT_ROOT / "agents/skills/android-harness/SKILL.md",
         ]
         for path in pure_english_targets:

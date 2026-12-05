@@ -53,12 +53,10 @@ namespaces = true
     ".gitignore",
     "hooks.json",
     "mcp_config.json",
-    "settings.json",
     "pm/*",
     "rules/*",
     "skills/**/*",
     "subagents/*",
     "tool-adapters/*",
-    "tool-adapters/**/*",
-    "workflows/*"
+    "tool-adapters/**/*"
 ]

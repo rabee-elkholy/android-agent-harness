@@ -22,7 +22,7 @@
   <a href="#what-daily-use-looks-like"><b>Daily Workflow</b></a> ·
   <a href="#antigravity-first-architecture--review-protocol-v2"><b>Antigravity &amp; Review V2</b></a> ·
   <a href="#shared-quota-hydrogen-orchestration--frontier-quota-protection"><b>Hydrogen Model Routing</b></a> ·
-  <a href="#domain-skills--workflows"><b>Skills &amp; Workflows</b></a> ·
+  <a href="#16-zero-hop-domain--lifecycle-skills"><b>16 Zero-Hop Skills</b></a> ·
   <a href="#capability-detected-android-ecosystem-bridges--ast-symbol-surgery"><b>Ecosystem Bridges</b></a> ·
   <a href="#faq"><b>FAQ</b></a>
 </p>
@@ -159,7 +159,7 @@ Every runtime subsystem is implemented in pure Python `3.10–3.14` standard lib
 | **Context Delta Compaction** (`task-context --since`) | `22,774 B` full `SUMMARY` | **`11,439 B` `UNCHANGED` delta** | **`-49.77%` bytes** (`15.18 ms` warm `mixed`, `15.60 ms` `kmp`, `46.35 ms` `+500` files) |
 | **Non-Code Note Stripping** (`FILE_FALLBACK` / Reviews) | `40,394 B` / `15,408 B` | **`4,694 B` / `341 B`** | **`-88.38%` / `-97.79%`** non-code PM HTML template bloat stripped automatically |
 | **Dual-Mode Lead `Carbon` Quota** (`28` Paired Tasks / `56` Runs) | `364,727` `Carbon` (`3.00x`) tokens (`Normal`) | **`61,218` `Carbon` tokens (`Web-Relay`)** | **`-83.2%` `3.00x` Lead `Carbon` burn** with `100%` parity (`28/28` `DELIVERED` on both modes) |
-| **End-to-End Certification** (`Install` + `T1..T10` + `DW-01..35`) | Unverified ad-hoc session edits | **`46 / 46` E2E scenarios `PASSED`** | **`100%` pass rate** + `38 / 38` automated selftest suites (`61` parallel processes) |
+| **End-to-End Certification** (`Install` + `T1..T10` + `DW-01..35`) | Unverified ad-hoc session edits | **`46 / 46` E2E scenarios `PASSED`** | **`100%` pass rate** + `38 / 38` automated selftest suites (`75` parallel processes) |
 
 Reproducible benchmark suites, task specifications, per-task token ledgers, and raw JSON measurements:
 - [Controlled 18-Task A/B Comparison (`Without Harness` vs `With Harness v1.3.5`)](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/benchmark/ab-comparison-v1.3.5.md)
@@ -242,10 +242,10 @@ python .agents/harness.py task bridge
 
 ## Antigravity-First Architecture & Review Protocol V2
 
-Android Agent Harness is built primary-first for **Google Antigravity** with `HARD_ENFORCED` native hooks (`.agents/hooks.json`), **all `8` custom subagents** pre-installed under `.agents/agents/<role>/agent.md`, real `SYSTEM` / `SYSTEM_SDK` / `transcript_full.jsonl` verification, and proactive runtime diagnostics:
+Android Agent Harness is built primary-first for **Google Antigravity** with `HARD_ENFORCED` native hooks (`.agents/hooks.json`), **all `7` custom subagents** pre-installed under `.agents/agents/<role>/agent.md`, real `SYSTEM` / `SYSTEM_SDK` / `transcript_full.jsonl` verification, and proactive runtime diagnostics:
 
 - **Cryptographically Bound `HARNESS_REVIEW_RESULT_V2`**: Specialist reviewers emit structured JSON tied to `delivery_snapshot_sha256`, `change_set_sha256`, and `package_sha256` (with optional `criterion_results` and developer `--override-reviews` audit trail).
-- **Complete `8`-Role Pre-Installed Subagent Roster (`.agents/agents/`)**:
+- **Complete `7`-Role Pre-Installed Subagent Roster (`.agents/agents/`)**:
   - **4 V2 Code Reviewers**:
     - `bug-test-reviewer-agent` — Behavioral correctness, boundary conditions, nullability, structured concurrency/cancellation, lifecycle state, and unit-test assertion rigor.
     - `arch-regression-reviewer-agent` — Cross-module blast radius, navigation/deep-link callers, Clean Architecture boundaries, KMP source-set purity, and localization parity.
@@ -263,6 +263,7 @@ Android Agent Harness is built primary-first for **Google Antigravity** with `HA
   - **Managed Agent `limit: 0` Zero-Quota, Hydrogen Rollout & Regional `503` Diagnostics (`#199769` / `#199770` & `#198333`)**: Classifies Free/Pro tier `HTTP 429` (`limit: 0`) errors on `gemini-4-argon` / `gemini-4-carbon` / `gemini-4-neon` (`MANAGED_AGENT_ZERO_QUOTA_429` -> 1-command switch to `hydrogen-dynamic-project`), `Gemini 4 Hydrogen` rollout/entitlement blocks (`HYDROGEN_ROLLOUT_ENTITLEMENT_BLOCK` -> `flash-argon-project` fallback), `Orchestrator` double-planning friction (`ORCHESTRATOR_DOUBLE_PLANNING_HAZARD`), and regional `gemini-3.8-flash` `HTTP 503` backoff stalls (`FLASH_503_CAPACITY_BACKOFF`) in `diagnose-session`.
   - **Hydrogen `403 TOS_VIOLATION` Anti-Burst Pacer, Turn-3 Cache Shield & Win11 `v2.7.0` Guard (`#200029`, `#199971`, `#200026`, `#200037`)**: `PreToolUse` (`HYDROGEN_ANTI_BURST_PACER`) passes same-turn parallel batches (`<= 200ms`) at `0ms` delay while smoothing `>= 4`-turn sequential `Hydrogen` bursts (`0.8s–1.4s` human cadence) to prevent false-positive `403 TOS_VIOLATION` suspensions; `PreInvocation` locks Turn-0 subagent prefixes + `<= 2`-turn `Scout` mega-batches (plus optional `safe-cache-project`) against `#200026` `Turn-3 +701 / cache=0` drops; and `doctor` warns against Windows 11 `Smart App Control Error 4551` on `Antigravity IDE v2.7.0` (`#200037`).
   - **Remote Mode Quota-Leak, Model-Less Startup Loading, Nov 15 Runtime & Context Guards (`#198819`, `#198689`, `#199301`, `#200467`, `#200632`, `#200619`)**: Blocks silent fast-tier -> Frontier billing in Remote Mode (`REMOTE_MODE_FLASH_QUOTA_LEAK_GUARD` across both `Hydrogen` and `Flash`); installs model-less `.agents/agents/*/agent.md` manifests for automatic Antigravity Desktop startup loading paired with SQLite `INHERIT_PARENT_BY_OMISSION` & upward Gemini-4 verification; warns against `Hydrogen Extra / xhigh` -> `3x Argon` weekly quota leaks (`#200467`); enforces single-line standalone `run_command` syntax without pipes, `2>&1`, `;`, `&&`, or inline `python -c` (`WINDOWS_TURBO_SHELL_HYGIENE` `#200632`); audits `.vscode/settings.json` `antigravity.autoAcceptOnChat` and transient Inline Diff LSP squiggles (`#200619`); blocks raw `transcript.jsonl` reads (`NATIVE_TRANSCRIPT_READ_FORBIDDEN`, paired with `diagnose-session --export-chat-bundle`); and detects `language_server.log` `WatchVersionControlState` bloat, `files.watcherExclude` gaps, and Windows `stdio` MCP pipe collisions.
+  - **Antigravity `v2.38.0` / CLI `v1.5.24` / IDE `v2.10.0` Alignment, KV-Cache Compression, Active Tool Guards & Standalone Plugin `1.1.0` (`#1394`, `#209410`, `#209666`, `#2221`)**: Strips `HookSystemMessage.metadata` from `PreInvocation` `injectSteps` so `agy` CLI `v1.5.24` `utils.scrubMessage` (`#1394`) never panics; runs release-update checks strictly non-blocking (`update_notice(non_blocking=True)`) with detached background refresh; compresses always-on instructions by `40%+` (`GEMINI.md` pure delta `7.6 KB`, `harness-rules.md` `8.5 KB`, hard `<= 20 KB` per-file / `<= 28 KB` aggregate truncation gates in `doctor` and `validate_release.py`) with 5 KV-cache rules; extends `PreToolUse` coverage to `read_resource`, `list_resources`, `read_url_content`, `generate_image`, and `browser_.*` (blocking `file://`/percent-encoded engine & transcript leaks, nested protected output paths, secret uploads, and `/btw` mutations); classifies `#209410`/`#209666` (`loadCodeAssist` `ineligible` loops) and `#2221` (MCP elicitation under `always-proceed`); and ships `scripts_dev/build_antigravity_plugin.py` for standalone **Agent Plugins `1.1.0`** bundles with automatic non-Android workspace pass-through and `$PLUGIN_DATA/state` isolation.
 
 ---
 
@@ -296,25 +297,24 @@ The **Shared-Quota Optimal `Gemini 4 Hydrogen` Engine (`hydrogen-dynamic` / `hyd
 | **T5** | `CRITICAL` | `Auth`, `Billing`, `Crypto`, `Keystore`, permissions, sensitive user data | Full specialist V2 roster + Lead-authored implementation + explicit sensitive sign-off |
 
 ### Native Android, Jetpack Compose `A2UI 1.0` & Kotlin Multiplatform (`KMM / KMP`) Guards
-- **KMP Source-Set, Type-Safe Accessors & Xcode Purity**: Indexes `commonMain`, `androidMain`, `iosMain`, `:composeApp`, `:shared`, and `.swift`; resolves Gradle `projects.*` type-safe accessors; blocks `android.*` / JVM leaks in `commonMain`; verifies `expect` / `actual` pairing; skips Apple-only KMP targets cleanly on Linux/Windows; and filters non-Gradle Xcode `SwiftUI` folders from Gradle task resolution.
-- **Jetpack Compose `A2UI 1.0`, Pure-Code File Size & Android 15/16 Static Gate (`fast_kt_lint.py`)**: Catches uncollected `A2UI` `outboundEvents` (silent white-box bug), `material3-a2ui` vs stable Compose BOM conflicts, `catalogId` mismatches, missing `PendingIntent` immutability flags, swallowed `CancellationException`s, `Fragment` `_binding` leaks, missing `@Preview`s, cleartext `http://` URLs, `UI -> DAO` bypasses, and newly created monolithic Kotlin files (`<= 450` pure code lines target / `> 650` `[GOD_FILE]` hard cap for new files only — KDoc, comments, and blank lines excluded; edits to legacy files emit non-blocking advisories only) in `< 35 ms` at `0` tokens.
+- **KMP Source-Set, Compose Multiplatform Purity & Xcode Purity**: Indexes `commonMain`, `androidMain`, `iosMain`, `:composeApp`, `:shared`, and `.swift`; resolves Gradle `projects.*` type-safe accessors; blocks `android.*`, Android Compose UI (`LocalContext`, `res.*Resource`), and classic JVM APIs (`java.time.*`, `UUID`, `Thread.sleep`) inside `commonMain`; verifies `expect` / `actual` pairing; skips Apple-only KMP targets cleanly on Linux/Windows; and filters non-Gradle Xcode `SwiftUI` folders from Gradle task resolution.
+- **Jetpack Compose `A2UI 1.0`, Pure-Code File Size & Android 14–16 Static Gate (`fast_kt_lint.py` / `exported_component_guard.py`)**: Catches uncollected `A2UI` `outboundEvents` (silent white-box bug), `material3-a2ui` vs stable Compose BOM conflicts, `catalogId` mismatches, Android 14+ `FOREGROUND_SERVICE` without `FOREGROUND_SERVICE_<TYPE>` permissions, missing `PendingIntent` immutability flags, swallowed `CancellationException`s, `Fragment` `_binding` leaks, missing `@Preview`s, cleartext `http://` URLs, `UI -> DAO` bypasses, newly created monolithic Kotlin files (`<= 450` pure code lines target / `> 650` `[GOD_FILE]` hard cap for new files only — KDoc, comments, and blank lines excluded; edits to legacy files emit non-blocking advisories only), plus non-blocking `[RELEASE-ADVISORY]` (unannotated Gson DTOs under R8) and `[STATE-ADVISORY]` (user-input `remember`) checks in `< 35 ms` at `0` tokens.
 - **Mixed Legacy & Modern Coexistence**: Resolves architecture rules per module (`Java + XML + MVP` beside `Kotlin + Compose + MVI`) without forcing unapproved migrations.
 
 ---
 
-## Domain Skills & Workflows
+## 16 Zero-Hop Domain & Lifecycle Skills
 
 Instead of stuffing static rules into every prompt, `skill_router.py` attaches specialized domain skills on demand based on the active task's classified surfaces:
 
 | Category | Auto-Routed Domain Skills (`.agents/skills/*/SKILL.md`) |
 |---|---|
-| **Core & Context Efficiency** | `android-harness` (lifecycle kernel) · `efficient-context` (AST graph, `--since` deltas & `symbol` surgery) · `brainstorming` (pre-plan architecture trade-offs) |
+| **Core, Delivery & Feature Flow** | `android-harness` (lifecycle kernel) · `deliver` (`task ship` & snapshot delivery) · `new-feature` (Clean Architecture / KMP scaffolding) · `efficient-context` (AST graph, `--since` deltas & `symbol` surgery) · `brainstorming` (pre-plan trade-offs) |
 | **UI, Compose & Coroutines** | `compose-inspector` (state hoisting, stability & `@Preview` parity) · `android-ui-diagnostics` (`android-ui`, RTL & viewport bounds) · `kotlin-coroutines-expert` (structured concurrency & `Flow` safety) |
 | **Security, Build & Quality** | `android-security-billing` (`Keystore`, Play Billing, OAuth & Manifest hardening) · `gradle-build-optimizer` (daemon lock, caching & KMP targets) · `test-driven-development` (`RED -> GREEN` & JUnit assertions) · `systematic-debugging` (`debug` probes & crash root-cause) |
-| **Device QA, Git & PM** | `phone-e2e` (live ADB / Maestro hardware walkthroughs) · `git-pr-automator` (Conventional Commits & PR summaries under Human Git Authority) · `pm-tracker` (multi-provider MCP ticket sync & QA handoff reports) |
+| **Device QA, Web-Relay, Git & PM** | `phone-e2e` (live ADB / Maestro hardware walkthroughs) · `web-relay` (`web-pack` / `web-apply` external AI quota offload) · `git-pr-automator` (Conventional Commits & PR summaries) · `pm-tracker` (multi-provider MCP ticket sync & QA reports) |
 
-### 15 Engineering Playbook Workflows (`.agents/workflows/*.md`)
-- **Workflow Playbooks**: `new-feature` (backed by `new_feature_scaffold.py` architecture-matched module/class scaffolding), `crash-triage` (`logcat_doctor.py`), `perf-audit` (`perf_guard.py`), `test-quality-audit`, `android-inspection`, `android-ui`, `check-strings`, `commit-msg`, `debug`, `deliver`, `efficient-context`, `phone-e2e`, `pm-tracker`, `preflight`, and `web-relay` (`web-pack` / `web-apply` manual external AI offload).
+- **Unified Zero-Hop Skill Architecture**: Deprecated `.agents/workflows/*.md` playbooks have been consolidated into `16` versioned, self-contained Zero-Hop skills (`<= 24 KB`, explicit `Don't use for...` negative triggers) with bounded `<12 KB` modular command references; `lifecycle.py update` and `repair.py` automatically prune unmodified retired Harness workflows and `.md.bak` backups while preserving both custom developer workflows and developer-edited legacy files.
 
 ---
 
@@ -371,7 +371,7 @@ Android Agent Harness is purpose-built and battle-tested daily for **Google Anti
 
 | Tier & Target | Installed Assets | Enforcement & Review Guarantees |
 |---|---|---|
-| **Tier 1: Google Antigravity** *(Official Primary Target — Battle-Tested)* | `GEMINI.md`, `AGENTS.md`, `.agents/hooks.json` (`PreToolUse`, `PostToolUse`, `PreInvocation`), `.agents/agents/*/agent.md` (`8` pre-installed subagents), rules, `13` skills, `15` workflows | **`HARD_ENFORCED`** native hooks + trusted transcript `HARNESS_REVIEW_RESULT_V2` + `SHA-256` final snapshot verifier |
+| **Tier 1: Google Antigravity** *(Official Primary Target — Battle-Tested)* | `GEMINI.md`, `AGENTS.md`, `.agents/hooks.json` (`PreToolUse`, `PostToolUse`, `PreInvocation`), `.agents/agents/*/agent.md` (`7` pre-installed subagents), modular rules (`<20 KB` ceiling), `16` Zero-Hop skills | **`HARD_ENFORCED`** native hooks + trusted transcript `HARNESS_REVIEW_RESULT_V2` + `SHA-256` final snapshot verifier |
 | **Tier 2: Standard `AGENTS.md` CLI Fallback** *(Best-Effort Compatibility)* | `AGENTS.md` + `.agents/harness.py` deterministic CLI gates (legacy host templates preserved for existing setups) | **`RULE_ENFORCED`** via `AGENTS.md` + downstream `SHA-256` CLI & final snapshot verifier |
 
 See [AI Tool Support Matrix](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/tool-support.md) and [Cross-Host Continuation](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/host-continuation.md).
@@ -423,13 +423,12 @@ agents/
 ├── harness.py             # Fast ~18 ms in-process CLI router & 37-command dispatcher
 ├── rules/                 # Canonical English behavioral kernel (compressed Turn-0 budget)
 ├── scripts/               # Modular Python 3.10–3.14 stdlib governance, AST graph, gates & doctor
-├── skills/                # 13 auto-routed domain skills (Compose, Coroutines, Security, KMP, QA)
+├── skills/                # 16 self-contained Zero-Hop domain & lifecycle skills
 ├── subagents/             # 7 isolated V2 reviewer, specialist & Scout templates
-├── tool-adapters/         # Antigravity (GEMINI.md + gemini-runtime) & standard AGENTS.md templates
-└── workflows/             # 15 engineering playbooks (new-feature, crash-triage, perf-audit, E2E)
+└── tool-adapters/         # Antigravity delta (GEMINI.md + gemini-runtime) & AGENTS.md templates
 ```
 
-- **Cross-Platform CI Matrix**: Validated across **Ubuntu 24.04**, **Windows Server 2025**, and **macOS 15** on **Python 3.10–3.14**, running `38` deterministic selftest suites (`75` parallel processes via `python harness_cli.py selftest`), wheel packaging lifecycle smoke checks, `267`-file `SHA-256` release checksum verification, and adversarial hook/security tests.
+- **Cross-Platform CI Matrix**: Validated across **Ubuntu 24.04**, **Windows Server 2025**, and **macOS 15** on **Python 3.10–3.14**, running `38` deterministic selftest suites (`75` parallel processes via `python harness_cli.py selftest`), wheel packaging lifecycle smoke checks, `257`-file `SHA-256` release checksum verification, and adversarial hook/security tests.
 - **Contributing**: Runtime code uses **Python standard library only** (`0` third-party runtime dependencies) and preserves all approval, nonce, and snapshot-binding invariants. See [CONTRIBUTING.md](https://github.com/rabee-elkholy/android-agent-harness/blob/main/CONTRIBUTING.md) and [SECURITY.md](https://github.com/rabee-elkholy/android-agent-harness/blob/main/SECURITY.md).
 
 ---
@@ -489,7 +488,7 @@ Yes. Register the sibling backend/server directory once with <code>python .agent
 ## Documentation Hub
 
 - [Quickstart Guide](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/quickstart.md) · [Install or Update Prompt](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/install-or-update-prompt.md) · [Setup Wizard Reference](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/setup-wizard.md)
-- [Architecture Reference](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/architecture.md) · [Workflow Guide](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/workflows.md) · [Efficient Task Context](https://github.com/rabee-elkholy/android-agent-harness/blob/main/agents/workflows/efficient-context.md)
+- [Architecture Reference](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/architecture.md) · [Workflow Guide](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/workflows.md) · [Efficient Task Context](https://github.com/rabee-elkholy/android-agent-harness/blob/main/agents/skills/efficient-context/SKILL.md)
 - [Reviewer Model Configuration](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/reviewer-models.md) · [Verification Value & Journeys](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/verification-value.md) · [PM MCP Integrations](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/workflows/pm-integrations.md)
 - [Compatibility Matrix](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/compatibility-matrix.md) · [AI Tool Support (`15` Hosts)](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/tool-support.md) · [Cross-Host Continuation](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/host-continuation.md)
 - [Threat Model](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/threat-model.md) · [Restore & Clean Uninstall](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/restore.md) · [v1.3.5 Benchmarks & A/B Suite](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/benchmark/ab-comparison-v1.3.5.md)

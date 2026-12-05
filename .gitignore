@@ -10,3 +10,7 @@ dist/
 agents/state/
 agents/cache/
 agents/scripts/__pycache__/
+.agents/
+.harness-setup/
+.harness-backup/
+.harness-backups/

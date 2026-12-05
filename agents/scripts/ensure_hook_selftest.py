@@ -267,7 +267,6 @@ def _failure_hook_response() -> str:
                             "Do not assemble. Run `python .agents/scripts/_hook_selftest.py` "
                             "and fix the failures before delivery."
                         ),
-                        "metadata": {"source": "android-agent-harness"},
                     }
                 }
             ]

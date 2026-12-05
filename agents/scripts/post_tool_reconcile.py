@@ -10,6 +10,7 @@ from pathlib import Path
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPTS_DIR))
+from _repo_files import is_android_or_harness_workspace, is_plugin_bundle_mode, resolve_runtime_repo
 from _vnext_common import ValidationError as _ExpectedArtifactError, read_json
 from antigravity_runtime import _is_invalid_conversation_id, candidate_brain_roots, is_trusted_antigravity_path, iter_recent_brain_conversations
 from evidence_store import StateLock
@@ -22,6 +23,9 @@ def _resolve_hook_repo(payload: dict) -> Path:
     env_repo = os.environ.get("HARNESS_REPO", "").strip()
     if env_repo:
         return Path(env_repo).resolve()
+    if is_plugin_bundle_mode(_SCRIPTS_DIR):
+        os.environ["HARNESS_PLUGIN_MODE"] = "1"
+        return resolve_runtime_repo(_SCRIPTS_DIR, payload)
     raw_ws_val = payload.get("workspacePaths") or payload.get("workspace_paths") or []
     workspaces = [raw_ws_val] if isinstance(raw_ws_val, str) else (list(raw_ws_val) if isinstance(raw_ws_val, (list, tuple, set)) else [])
     raw_cwd = payload.get("cwd")
@@ -95,6 +99,13 @@ def main() -> int:
             return 0
 
         repo = _resolve_hook_repo(payload)
+        if (
+            is_plugin_bundle_mode(_SCRIPTS_DIR)
+            and not os.environ.get("HARNESS_REPO", "").strip()
+            and not is_android_or_harness_workspace(repo)
+        ):
+            print(json.dumps({}))
+            return 0
         raw_tc = payload.get("toolCall")
         raw_tc_snake = payload.get("tool_call")
         call = raw_tc if isinstance(raw_tc, dict) else (raw_tc_snake if isinstance(raw_tc_snake, dict) else {})

@@ -1,0 +1,32 @@
+{
+  "_comment": "Optional reference for ~/.gemini/antigravity-cli/settings.json (Antigravity CLI v1.5.24+). Keep modelSteering false (#1697) and govern repo mutations via .agents/hooks.json PreToolUse.",
+  "agentMode": "default",
+  "toolPermission": "default",
+  "enableTerminalSandbox": false,
+  "allowNonWorkspaceAccess": false,
+  "experimental": {
+    "modelSteering": false
+  },
+  "permissions": {
+    "allow": [
+      "command(git status)",
+      "command(git status --short --branch)",
+      "command(git diff)",
+      "command(git diff --name-only)",
+      "command(git rev-parse HEAD)",
+      "command(adb devices)",
+      "command(python .agents/harness.py)"
+    ],
+    "ask": [
+      "write_file(.env)",
+      "write_file(.vscode/)"
+    ],
+    "deny": [
+      "command(git push --force)",
+      "command(git reset --hard)",
+      "command(git clean)",
+      "command(adb monkey)",
+      "write_file(.git/)"
+    ]
+  }
+}

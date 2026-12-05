@@ -336,7 +336,13 @@ def state_root(repo: Path) -> Path:
     if override:
         return Path(override).expanduser().resolve()
     installed = repo / ".agents" / "state"
-    return installed if (repo / ".agents").is_dir() else repo / "agents" / "state"
+    if (repo / ".agents").is_dir():
+        return installed
+    if os.environ.get("HARNESS_PLUGIN_MODE") == "1" and not (repo / "agents" / "VERSION").is_file():
+        pdata = os.environ.get("PLUGIN_DATA", "").strip()
+        base = Path(pdata).expanduser().resolve() if pdata else (Path.home() / ".android-harness" / "plugin-data")
+        return base / "state"
+    return repo / "agents" / "state"
 
 
 def task_dir(repo: Path, task_id: str) -> Path:

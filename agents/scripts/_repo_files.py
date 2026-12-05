@@ -9,10 +9,83 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-# HARNESS_REPO lets the android-harness CLI run a kit script against a client
-# checkout whose location differs from the script's own location.
-_env_repo = os.environ.get("HARNESS_REPO", "").strip()
-REPO = Path(_env_repo).resolve() if _env_repo else SCRIPTS_DIR.parent.parent
+
+
+def is_plugin_bundle_mode(scripts_dir: Path | None = None) -> bool:
+    """Return True when executing from a standalone Antigravity Plugin 1.1.0 root rather than `.agents/` or `agents/`."""
+    sd = (scripts_dir or SCRIPTS_DIR).resolve()
+    parent = sd.parent
+    if parent.name not in {".agents", "agents"}:
+        return True
+    return (parent / "plugin.json").is_file() or (parent / ".antigravity-plugin" / "plugin.json").is_file()
+
+
+def resolve_runtime_repo(scripts_dir: Path | None = None, payload: dict | None = None) -> Path:
+    """Resolve target repository root across `.agents/`, kit `agents/`, and standalone Plugin 1.1.0 hooks."""
+    env_repo = os.environ.get("HARNESS_REPO", "").strip()
+    if env_repo:
+        return Path(env_repo).expanduser().resolve()
+    sd = (scripts_dir or SCRIPTS_DIR).resolve()
+    plugin_root = sd.parent
+    if not is_plugin_bundle_mode(sd):
+        return plugin_root.parent.resolve()
+    candidates: list[str] = []
+    if isinstance(payload, dict):
+        raw_ws = payload.get("workspacePaths") or payload.get("workspace_paths") or []
+        if isinstance(raw_ws, str) and raw_ws.strip():
+            candidates.append(raw_ws.strip())
+        elif isinstance(raw_ws, (list, tuple, set)):
+            candidates.extend(str(x).strip() for x in raw_ws if str(x).strip())
+        raw_cwd = payload.get("cwd")
+        if isinstance(raw_cwd, str) and raw_cwd.strip():
+            candidates.append(raw_cwd.strip())
+    for env_key in ("ANTIGRAVITY_WORKSPACE_ROOT", "GEMINI_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
+        ev = os.environ.get(env_key, "").strip()
+        if ev:
+            candidates.append(ev)
+    resolved_dirs: list[Path] = []
+    for raw in candidates:
+        try:
+            p = Path(raw).expanduser().resolve()
+            if p == plugin_root or plugin_root in p.parents:
+                continue
+            if p.is_dir():
+                resolved_dirs.append(p)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    markers = (".agents", "gradlew", "gradlew.bat", "settings.gradle.kts", "settings.gradle", ".git")
+    for d in resolved_dirs:
+        for anc in (d, *d.parents):
+            if anc.name in {".agents", "agents"} or anc == plugin_root:
+                continue
+            if any((anc / m).exists() for m in markers):
+                return anc
+    if resolved_dirs:
+        return resolved_dirs[0]
+    cwd_now = Path.cwd().resolve()
+    if cwd_now != plugin_root and plugin_root not in cwd_now.parents:
+        return cwd_now
+    return plugin_root
+
+
+ANDROID_WORKSPACE_MARKERS: tuple[str, ...] = (
+    ".agents",
+    "gradlew",
+    "gradlew.bat",
+    "settings.gradle.kts",
+    "settings.gradle",
+    "build.gradle.kts",
+    "build.gradle",
+)
+
+
+def is_android_or_harness_workspace(repo: Path) -> bool:
+    """Return True when `repo` contains installed Harness or Android/Gradle markers."""
+    root = Path(repo)
+    return any((root / marker).exists() for marker in ANDROID_WORKSPACE_MARKERS)
+
+
+REPO = resolve_runtime_repo(SCRIPTS_DIR)
 
 _CODE_SUFFIXES = {".kt", ".java", ".kts", ".cpp", ".c", ".h", ".hpp", ".aidl", ".pro"}
 

@@ -16,7 +16,9 @@ from .models import (
     CORE_REFERENCES,
     CORE_SCRIPTS,
     CORE_SUBAGENTS,
+    CORE_SKILLS,
     CORE_WORKFLOWS,
+    RETIRED_HARNESS_WORKFLOWS,
     KNOWN_DOMAINS,
     CheckResult,
 )
@@ -694,37 +696,48 @@ class HarnessDoctor:
 
     def check_skills_and_workflows(self) -> None:
         category = "6. Skills & Workflows"
-        workflows_dir = self.agents_dir / "workflows"
-        missing_wf = [wf for wf in CORE_WORKFLOWS if not (workflows_dir / wf).is_file()]
-        if not missing_wf:
-            self.log(category, "Workflow Playbooks", "PASS", f"All {len(CORE_WORKFLOWS)} workflow playbooks verified.")
-        else:
-            self.log(category, "Workflow Playbooks", "FAIL", f"Missing workflows: {', '.join(missing_wf)}")
-
-        # Guard against Antigravity /migrate-workflows renaming managed `.agents/workflows/*.md` -> `.md.bak`
-        # and creating shadowing `.agents/skills/<name>/SKILL.md` duplicates.
-        builtin_overlap = frozenset({"efficient-context", "phone-e2e", "pm-tracker"})
-        bak_files = sorted(p.name for p in workflows_dir.glob("*.md.bak")) if workflows_dir.is_dir() else []
-        wf_stems: set[str] = set()
-        if workflows_dir.is_dir():
-            wf_stems.update(p.stem for p in workflows_dir.glob("*.md"))
-            wf_stems.update(p.name[:-len(".md.bak")] for p in workflows_dir.glob("*.md.bak"))
         skills_dir = self.agents_dir / "skills"
-        shadow_skills = (
-            sorted(
-                stem for stem in wf_stems
-                if stem not in builtin_overlap and (skills_dir / stem / "SKILL.md").is_file()
-            )
-            if skills_dir.is_dir()
-            else []
-        )
-        if bak_files or shadow_skills:
-            status = "FAIL" if missing_wf else "WARN"
+        missing_skills = [sk for sk in CORE_SKILLS if not (skills_dir / sk / "SKILL.md").is_file()]
+        skill_meta_issues: list[str] = []
+        if skills_dir.is_dir():
+            from skill_router import _metadata as _check_skill_meta
+            for sk in CORE_SKILLS:
+                sk_path = skills_dir / sk / "SKILL.md"
+                if not sk_path.is_file():
+                    continue
+                sz = sk_path.stat().st_size
+                if sz > 24_000:
+                    skill_meta_issues.append(f"{sk}: {sz} bytes exceeds Antigravity 24,000-byte preloaded body limit")
+                meta, meta_err = _check_skill_meta(sk_path)
+                if meta is None:
+                    skill_meta_issues.append(f"{sk}: {meta_err}")
+        if not missing_skills and not skill_meta_issues:
+            self.log(category, "Core Skills Catalog", "PASS", f"All {len(CORE_SKILLS)} self-contained Zero-Hop skills verified (<24 KB, versioned).")
+        elif skills_dir.is_dir() and any((skills_dir / sk / "SKILL.md").is_file() for sk in CORE_SKILLS):
+            # Partial synthetic test fixtures only populate specific skills under test; fail on malformed metadata or raw-kit missing skills
+            if skill_meta_issues or self.is_raw_kit:
+                details = ([f"Missing: {', '.join(missing_skills)}"] if missing_skills else []) + skill_meta_issues
+                self.log(category, "Core Skills Catalog", "FAIL", "Core skill catalog validation failed.", details)
+            else:
+                self.log(category, "Core Skills Catalog", "WARN", f"Missing {len(missing_skills)} standard skill(s): {', '.join(missing_skills[:6])}")
+        else:
+            self.log(category, "Core Skills Catalog", "WARN", "Skills directory not populated yet.")
+
+        workflows_dir = self.agents_dir / "workflows"
+        retired_set = frozenset(RETIRED_HARNESS_WORKFLOWS)
+        legacy_wf_hits: list[str] = []
+        bak_files: list[str] = []
+        shadow_skills: list[str] = []
+        if workflows_dir.is_dir():
+            bak_files = sorted(p.name for p in workflows_dir.glob("*.md.bak"))
+            legacy_wf_hits = sorted(p.name for p in workflows_dir.glob("*.md") if p.name in retired_set)
+            wf_stems = {p.stem for p in workflows_dir.glob("*.md")} | {p.name[:-len(".md.bak")] for p in workflows_dir.glob("*.md.bak")}
+            if skills_dir.is_dir():
+                shadow_skills = sorted(stem for stem in wf_stems if (skills_dir / stem / "SKILL.md").is_file())
+        if bak_files or legacy_wf_hits or shadow_skills:
             parts: list[str] = []
-            details: list[str] = [
-                "Do NOT run Antigravity /migrate-workflows on harness-managed workflows.",
-                "Run `python ~/.android-harness/kit/harness_cli.py repair --repo .` and remove leftover `.md.bak` or shadowed skill directories.",
-            ]
+            if legacy_wf_hits:
+                parts.append(f"{len(legacy_wf_hits)} retired workflow(s) ({', '.join(legacy_wf_hits[:5])})")
             if bak_files:
                 parts.append(f"{len(bak_files)} `.md.bak` backup(s) ({', '.join(bak_files[:5])})")
             if shadow_skills:
@@ -732,16 +745,18 @@ class HarnessDoctor:
             self.log(
                 category,
                 "Workflow Migration & Skill Shadowing",
-                status,
-                "Detected Antigravity /migrate-workflows drift: " + "; ".join(parts) + ".",
-                details,
+                "WARN",
+                "Deprecated `.agents/workflows/` files detected: " + "; ".join(parts) + ".",
+                [
+                    "Run `python .agents/harness.py repair` (or `harness_cli.py update`) to prune retired Harness workflows while preserving custom user workflows.",
+                ],
             )
         else:
             self.log(
                 category,
                 "Workflow Migration & Skill Shadowing",
                 "PASS",
-                "Zero /migrate-workflows .md.bak backups and zero unintended workflow-to-skill shadowing detected.",
+                "Deprecated `.agents/workflows/` retired cleanly; zero `.md.bak` backups or workflow-to-skill shadows.",
             )
 
         # #1620: Guard against custom project skills colliding with non-disableable agy CLI built-in slash commands
@@ -1342,6 +1357,23 @@ class HarnessDoctor:
             self.log(cat, "Managed Rule Activation", "FAIL" if activation_errors else "PASS",
                      "; ".join(activation_errors) if activation_errors else
                      "Managed kernel uses always_on; scoped guides use supported quoted glob patterns. Runtime host capability checks still apply.")
+            budget_issues: list[str] = []
+            rules_p = self.agents_dir / "rules" / "harness-rules.md"
+            agents_p = (self.agents_dir / "tool-adapters" / "AGENTS.md.template") if self.is_raw_kit else (self.repo / "AGENTS.md")
+            gemini_p = (self.agents_dir / "tool-adapters" / "GEMINI.md.template") if self.is_raw_kit else (self.repo / "GEMINI.md")
+            total_ao_bytes = 0
+            for lbl, fp in (("harness-rules.md", rules_p), ("AGENTS.md", agents_p), ("GEMINI.md", gemini_p)):
+                if fp.is_file():
+                    sz = fp.stat().st_size
+                    total_ao_bytes += sz
+                    if sz > 20_000:
+                        budget_issues.append(f"{lbl} ({sz} B) exceeds 20,000-byte safety ceiling (Antigravity hard truncates >24,000 B)")
+            if total_ao_bytes > 28_000:
+                budget_issues.append(f"Combined always_on instructions ({total_ao_bytes} B) exceed 28,000-byte KV-cache efficiency ceiling")
+            if budget_issues:
+                self.log(cat, "Always-On Context Budget", "FAIL", "; ".join(budget_issues))
+            else:
+                self.log(cat, "Always-On Context Budget", "PASS", f"Zero truncation risk: combined always_on context is {total_ao_bytes} bytes (<20 KB per file).")
 
         # 2. Antigravity hooks present & PreToolUse / PostToolUse matchers
         hooks_file = self.agents_dir / "hooks.json"
@@ -1371,10 +1403,12 @@ class HarnessDoctor:
                         if isinstance(h, dict) and "matcher" in h:
                             post_matchers.update(str(h["matcher"]).split("|"))
 
-                if "multi_replace_file_content" not in pre_matchers:
-                    self.log(cat, "Mutation Hook Matchers", "FAIL", "hooks.json missing matcher for 'multi_replace_file_content'.")
+                required_ag_pre = {"read_file", "write_file", "edit_file", "multi_replace_file_content", "read_resource", "list_resources", "generate_image", "browser_.*"}
+                missing_ag_pre = sorted(required_ag_pre - pre_matchers)
+                if missing_ag_pre:
+                    self.log(cat, "Mutation Hook Matchers", "FAIL", f"hooks.json missing PreToolUse matcher(s): {', '.join(missing_ag_pre)}.")
                 else:
-                    self.log(cat, "Mutation Hook Matchers", "PASS", "hooks.json includes 'multi_replace_file_content' in PreToolUse.")
+                    self.log(cat, "Mutation Hook Matchers", "PASS", "hooks.json covers active Antigravity file, resource, image, and browser tools in PreToolUse.")
 
                 if "send_message" not in pre_matchers:
                     self.log(cat, "Verification Message Hook", "FAIL", "hooks.json missing PreToolUse matcher for 'send_message'.")

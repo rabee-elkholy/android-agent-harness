@@ -43,6 +43,7 @@ class EntityType(str, Enum):
     NAV_GRAPH = "NAV_GRAPH"
     COMPONENT = "COMPONENT"
     HARNESS_TOOL = "HARNESS_TOOL"
+    SKILL_PLAYBOOK = "SKILL_PLAYBOOK"
     WORKFLOW_PLAYBOOK = "WORKFLOW_PLAYBOOK"
     SUBAGENT_ROSTER = "SUBAGENT_ROSTER"
     STRING_RESOURCE = "STRING_RESOURCE"
@@ -500,14 +501,15 @@ class DependencyGraph:
         return "\n".join(lines)
 
     def to_harness_inventory(self) -> str:
-        """Renders an organized directory of all Harness CLI tools, workflows, and subagents."""
+        """Renders an organized directory of all Harness CLI tools, Zero-Hop skills, workflows, and subagents."""
         tools = [n for n in self.nodes.values() if n.type == EntityType.HARNESS_TOOL.value]
+        skills = [n for n in self.nodes.values() if n.type == EntityType.SKILL_PLAYBOOK.value]
         workflows = [n for n in self.nodes.values() if n.type == EntityType.WORKFLOW_PLAYBOOK.value]
         subagents = [n for n in self.nodes.values() if n.type == EntityType.SUBAGENT_ROSTER.value]
 
         lines = [
             "=" * 78,
-            f"  Android AI Harness Infrastructure Topology ({len(tools)} tools, {len(workflows)} workflows, {len(subagents)} subagents)",
+            f"  Android AI Harness Infrastructure Topology ({len(tools)} tools, {len(skills)} skills, {len(workflows)} workflows, {len(subagents)} subagents)",
             "=" * 78,
         ]
 
@@ -522,6 +524,14 @@ class DependencyGraph:
                 if usage:
                     first_usage = usage.splitlines()[0] if usage else ""
                     lines.append(f"    -> Usage: {first_usage}")
+
+        if skills:
+            lines.append(f"\n[*] Zero-Hop Domain & Lifecycle Skills ({len(skills)}):")
+            for sk in sorted(skills, key=lambda x: x.name):
+                desc = sk.metadata.get("description", "")
+                lines.append(f"  - {sk.name} [SKILL_PLAYBOOK] ({sk.file_path})")
+                if desc and desc != sk.name:
+                    lines.append(f"    -> {desc}")
 
         if workflows:
             lines.append(f"\n[*] Workflows & Governance Playbooks ({len(workflows)}):")
@@ -1399,6 +1409,43 @@ def parse_harness_script(path: Path, repo: Path) -> GraphNode | None:
     )
 
 
+def parse_skill_file(path: Path, repo: Path) -> GraphNode | None:
+    """Extract metadata from a Zero-Hop SKILL.md playbook."""
+    try:
+        rel_path = path.relative_to(repo).as_posix()
+    except ValueError:
+        rel_path = path.as_posix()
+    skill_name = path.parent.name
+    description = skill_name
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines()[:25]:
+            ls = line.strip()
+            if ls.lower().startswith("name:"):
+                val = ls.split(":", 1)[1].strip().strip("\"'")
+                if val:
+                    skill_name = val
+            elif ls.lower().startswith("description:"):
+                val = ls.split(":", 1)[1].strip().strip("\"'")
+                if val and val not in (">- ", ">-", "|"):
+                    description = val
+    except OSError:
+        pass
+    return GraphNode(
+        id=f"skill:{skill_name}",
+        name=skill_name,
+        type=EntityType.SKILL_PLAYBOOK.value,
+        file_path=rel_path,
+        module=":harness",
+        declarations=[skill_name, f"{skill_name}/SKILL.md"],
+        metadata={
+            "description": description,
+            "harness": True,
+            "language": "Markdown",
+        },
+    )
+
+
 def parse_workflow_file(path: Path, repo: Path) -> GraphNode | None:
     """Extract metadata from a Harness workflow guide."""
     try:
@@ -1645,6 +1692,7 @@ class GraphEngine:
 
         for hroot in harness_roots:
             scripts_dir = hroot / "scripts"
+            skills_dir = hroot / "skills"
             workflows_dir = hroot / "workflows"
             subagents_dir = hroot / "subagents"
 
@@ -1653,6 +1701,10 @@ class GraphEngine:
                     if not sp.name.startswith("_") or sp.name in ("_adb_core.py",):
                         rel = sp.relative_to(self.repo).as_posix()
                         current_files[rel] = sp
+            if skills_dir.is_dir():
+                for skp in skills_dir.glob("*/SKILL.md"):
+                    rel = skp.relative_to(self.repo).as_posix()
+                    current_files[rel] = skp
             if workflows_dir.is_dir():
                 for wp in workflows_dir.glob("*.md"):
                     rel = wp.relative_to(self.repo).as_posix()
@@ -1766,6 +1818,10 @@ class GraphEngine:
                     hn = parse_harness_script(p, self.repo)
                     if hn:
                         self.graph.add_node(hn)
+                elif p.name == "SKILL.md" and ("/skills/" in rel or rel.startswith("agents/skills/") or rel.startswith(".agents/skills/")):
+                    sn = parse_skill_file(p, self.repo)
+                    if sn:
+                        self.graph.add_node(sn)
                 elif p.suffix.lower() == ".md" and ("/workflows/" in rel or rel.startswith("agents/workflows") or rel.startswith(".agents/workflows")):
                     wn = parse_workflow_file(p, self.repo)
                     if wn:

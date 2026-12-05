@@ -774,9 +774,8 @@ def _workflow_action(command: str, repo: Path | str = ".") -> str:
 
 
 def _state_root(repo: Path | str) -> Path:
-    repo_path = Path(repo)
-    installed = repo_path / ".agents" / "state"
-    return installed if installed.parent.is_dir() else repo_path / "agents" / "state"
+    from _vnext_common import state_root as _common_state_root
+    return _common_state_root(Path(repo))
 
 
 def active_plan(repo: Path | str, *, allow_missing: bool = False) -> dict:

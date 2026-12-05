@@ -20,7 +20,8 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "issues": ("#640",),
         "platforms": ("all",),
         "default_enabled": True,
-        "summary": "PostToolUse audit catches executed invoke_subagent calls that bypassed PreToolUse denials.",
+        "fixed_upstream_in": {"antigravity_app": "2.38.0", "agy_cli": "1.5.24"},
+        "summary": "PostToolUse audit catches executed invoke_subagent calls that bypassed PreToolUse denials (Agent Plugins 1.1.0 hook bypass fixed upstream in App v2.38.0 / CLI v1.5.24; PostToolUse audit retained as defense-in-depth).",
     },
     "AGY_1618_548_DEFAULT_PROJECT_PERM_LEAK": {
         "issues": ("#1618", "#548"),
@@ -115,7 +116,7 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "platforms": ("win32",),
         "default_enabled": True,
         "fixed_upstream_in": {"antigravity_app": "2.33.0", "agy_cli": "1.5.11", "antigravity_ide": "2.9.0"},
-        "summary": "Detects unsigned Antigravity IDE v2.7.0 / v2.8.0 installs and installers triggering Windows 11 Smart App Control Error 4551 (superseded by IDE v2.9.0+, App v2.37.0+, and agy CLI v1.5.11+).",
+        "summary": "Detects unsigned Windows Antigravity files triggering Smart App Control Error 4551 (installed Windows app binaries signed upstream in App v2.38.0+, IDE v2.9.0+, and agy CLI v1.5.11+).",
     },
     "AGY_200144_CLI_SUBAGENT_MODEL_ID": {
         "issues": ("#200144", "#171228"),
@@ -266,6 +267,24 @@ PLATFORM_QUIRKS: dict[str, dict[str, Any]] = {
         "platforms": ("all",),
         "default_enabled": True,
         "summary": "Warns when custom .agents/skills/ folders start with digits (e.g. 00-spec), which agy CLI 1.5.21-1.5.22 misclassifies as versioned skill directories and silently drops all but one.",
+    },
+    "AGY_1394_HOOK_SYSTEM_MESSAGE_METADATA_PANIC": {
+        "issues": ("#1394",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Omits HookSystemMessage.metadata in PreInvocation injectSteps so agy CLI v1.5.24 utils.scrubMessage (proto_utils.go:33-34) never panics and drops reminders.",
+    },
+    "AGY_209410_ELIGIBILITY_CHECK_FAILED_LOOP": {
+        "issues": ("#209410", "#209666"),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Classifies App v2.38.0 / CLI v1.5.23-1.5.24 loadCodeAssist failure_kind=ineligible ('Eligibility check failed') loops on paid AI Pro/Ultra personal accounts.",
+    },
+    "AGY_2221_MCP_ELICITATION_ALWAYS_PROCEED": {
+        "issues": ("#2221",),
+        "platforms": ("all",),
+        "default_enabled": True,
+        "summary": "Classifies CLI v1.5.23+ MCP interactive elicitation empty-JSON failures when toolPermission is set to always-proceed.",
     },
 }
 

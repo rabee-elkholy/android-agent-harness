@@ -20,16 +20,15 @@ __file__ = str(Path(__file__).resolve().parents[1] / "pre_tool_safety.py")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 _SCRIPTS_DIR = Path(__file__).resolve().parent
-_env_repo = os.environ.get("HARNESS_REPO", "").strip()
-REPO = Path(_env_repo).resolve() if _env_repo else _SCRIPTS_DIR.parent.parent
+from _repo_files import is_android_or_harness_workspace as _is_android_or_harness_workspace, is_plugin_bundle_mode as _is_plugin_bundle_mode, resolve_runtime_repo as _resolve_runtime_repo  # noqa: E402
+REPO = _resolve_runtime_repo(_SCRIPTS_DIR)
 from _vnext_common import ValidationError, active_review_package_path, read_json, sha256_file, state_root, validate_id  # noqa: E402
 
 
 def active_plan(repo: Path | str, *, allow_missing: bool = False) -> dict:
     """Resolve a live task; optional diagnostics tolerate absence, never a broken pointer."""
     repo_path = Path(repo)
-    installed = repo_path / ".agents" / "state"
-    state = installed if installed.parent.is_dir() else repo_path / "agents" / "state"
+    state = state_root(repo_path)
     active_file = state / "active-task.json"
     if active_file.is_file():
         try:
@@ -372,6 +371,18 @@ def _main() -> None:
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
+        if _is_plugin_bundle_mode(_SCRIPTS_DIR) and not os.environ.get("HARNESS_REPO", "").strip():
+            os.environ["HARNESS_PLUGIN_MODE"] = "1"
+            global REPO
+            REPO = _resolve_runtime_repo(_SCRIPTS_DIR, payload)
+            import _repo_files as _rf_mod
+            _rf_mod.REPO = REPO
+            if not _is_android_or_harness_workspace(REPO):
+                print(json.dumps({
+                    "decision": "allow",
+                    "reason": "Standalone Android Agent Harness plugin ignores non-Android workspaces.",
+                }, ensure_ascii=False))
+                return
         if (
             any(key in payload for key in ("terminationReason", "termination_reason", "continuation_active", "continuationActive"))
             or payload.get("event") == "Stop"
@@ -387,7 +398,7 @@ def _main() -> None:
         name, args = _tool_name_and_args(payload)
         is_side_question = _is_side_question_payload(payload)
         if is_side_question:
-            if name in WRITE_TOOLS or name in SUBAGENT_TOOLS or name.startswith("schedules:") or name in ("call_mcp_tool", "mcp_tool") or name.startswith("mcp_"):
+            if name in WRITE_TOOLS or name in SUBAGENT_TOOLS or name == "generate_image" or name.startswith(("schedules:", "mcp_", "browser_")) or name in ("call_mcp_tool", "mcp_tool"):
                 _self.emit(
                     "deny",
                     "SIDE_QUESTION_READ_ONLY_BOUNDARY: `/btw` side-question tabs are strictly read-only; ask in the main conversation to mutate files, invoke subagents, or call MCP tools.",
@@ -742,10 +753,35 @@ def _main() -> None:
         if name == "list_dir":
             _self._handle_list_dir(name, args, conversation=lead_conv, is_utility_subagent=(utility_ctx is not None))
             return
+        if name == "generate_image":
+            _self._handle_generate_image_tool(name, args)
+            return
+        if name.startswith("browser_"):
+            _self._handle_native_browser_tool(name, args)
+            return
         # Known read-only tools (checked before loading external integration registry)
-        if name in ("view_file", "read_file", "read", "read_url_content", "search_web", "read_resource", "list_resources", "ask_question", "generate_image"):
+        if name in ("view_file", "read_file", "read", "read_url_content", "search_web", "read_resource", "list_resources", "ask_question"):
             if name == "search_web" and _self._enforce_search_web_parallel_cap(conversation or lead_conv):
                 return
+            if name == "read_resource":
+                from integrations.external_write_policy import sensitive_values as _res_secrets
+                res_uri = str(args.get("Uri") or args.get("uri") or args.get("Path") or args.get("path") or _target(args) or "").strip()
+                if _res_secrets([args]) or (res_uri and _self._installed_engine_target(res_uri)):
+                    _self.emit(
+                        "deny",
+                        "read_resource cannot access credential, signing, or internal harness engine resources.",
+                        tool=name,
+                        reason_code="SECRET_READ_BLOCKED",
+                    )
+                    return
+                if res_uri and _self._is_native_transcript_read_target(res_uri):
+                    _self.emit(
+                        "deny",
+                        "NATIVE_TRANSCRIPT_READ_FORBIDDEN: Never read raw Antigravity transcript logs via read_resource.",
+                        tool=name,
+                        reason_code="NATIVE_TRANSCRIPT_READ_FORBIDDEN",
+                    )
+                    return
             if name in ("view_file", "read_file", "read"):
                 read_target = str(args.get("AbsolutePath") or args.get("absolutePath") or _target(args) or "").strip()
                 if read_target:
@@ -895,6 +931,8 @@ _LAZY_SUBMODULE_EXPORTS: dict[str, str] = {
     "validate_external_write": "mcp_guard",
     "_handle_external_mutation": "mcp_guard",
     "_handle_mcp_tool": "mcp_guard",
+    "_handle_native_browser_tool": "mcp_guard",
+    "_handle_generate_image_tool": "mcp_guard",
     "_is_ide_artifact": "path_and_read_guard",
     "_is_external_user_doc": "path_and_read_guard",
     "_safe_target": "path_and_read_guard",
@@ -908,6 +946,7 @@ _LAZY_SUBMODULE_EXPORTS: dict[str, str] = {
     "_handle_search": "path_and_read_guard",
     "_conversation_started_at": "path_and_read_guard",
     "_flag_out_of_scope_read": "path_and_read_guard",
+    "_normalize_uri_or_path": "path_and_read_guard",
     "_installed_engine_target": "path_and_read_guard",
     "_is_raw_graph_cache_read_target": "path_and_read_guard",
     "_is_native_transcript_read_target": "path_and_read_guard",

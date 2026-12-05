@@ -7,7 +7,7 @@ UI/navigation planning now proactively offers phone E2E. A manual-only task offe
 the installed build live (`python .agents/harness.py e2e start`, then observe/act/
 record per scenario, asking the developer only for human-only steps). It never
 revises the plan or reruns gates/reviewers, and its report is advisory, not test
-success or sensitive approval. Follow the installed `.agents/workflows/phone-e2e.md`.
+success or sensitive approval. Follow the installed `.agents/skills/phone-e2e/SKILL.md`.
 An explicit request to test on the phone must not be replaced by JVM tests or AI reviews.
 For persisted replayable journeys (optional, explicit request only),
 `--verification-contract` accepts an existing repository-relative JSON file or

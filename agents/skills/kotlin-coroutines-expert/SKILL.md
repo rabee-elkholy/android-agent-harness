@@ -1,51 +1,21 @@
 ---
 name: kotlin-coroutines-expert
-description: Use when implementing, refactoring, or reviewing Kotlin Coroutines, asynchronous Flows, threading dispatchers, and structured concurrency in Android.
-version: 1.0.0
+description: Governs structured concurrency, `CoroutineScope` lifetimes, `StateFlow`/`SharedFlow` state modeling, cancellation safety, dispatcher injection, and `kotlinx-coroutines-test` (`runTest`) verification. Don't use for static XML resources or non-concurrent code.
+version: 1.6.0
 kernel-major: 1
 disable-slash-command: true
 ---
 
-# Kotlin Coroutines Expert
+# Kotlin Coroutines & Reactive Flow Expert
 
-## Overview
-Authoritative guide for asynchronous programming, reactive data streams, and cancellation/exception safety in this Android app.
+## 1. Structured Concurrency & Dispatcher Injection
+- Launch coroutines exclusively in lifecycle-bound scopes (`viewModelScope`, `lifecycleScope` with `repeatOnLifecycle`, or injected application scopes) — **never `GlobalScope`**.
+- Inject `CoroutineDispatcher`s (`Dispatchers.IO`, `Dispatchers.Default`, `Dispatchers.Main.immediate`) via constructor/DI rather than hardcoding them inside repositories or use cases.
+- Use `coroutineScope` for fail-together parallel decomposition and `supervisorScope` when child failures must be isolated.
 
----
+## 2. Cancellation & Flow Safety
+- **Never swallow `CancellationException`**: rethrow immediately (`catch (e: CancellationException) { throw e }`) or catch specific domain/IO exceptions.
+- Expose read-only `StateFlow<UiState>` via `asStateFlow()` or `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)` and one-shot events via bounded `Channel(Channel.BUFFERED)` or state-backed consumables.
 
-## 1. Structured Concurrency
-- Always launch coroutines within a defined `CoroutineScope` (e.g., `viewModelScope` with `applicationExceptionHandler`).
-- Use `coroutineScope` or `supervisorScope` to group concurrent tasks.
-- **Never use `GlobalScope`** (causes memory leaks and uncontrollable lifetimes).
-
-```kotlin
-suspend fun loadDashboardData(): DashboardData = supervisorScope {
-    val userDeferred = async { userRepo.getUser() }
-    val stepsDeferred = async { stepsRepo.getTodaySteps() }
-    
-    DashboardData(
-        user = userDeferred.await(),
-        steps = stepsDeferred.await()
-    )
-}
-```
-
----
-
-## 2. Exception & Cancellation Safety
-- Top-level scopes should use `CoroutineExceptionHandler`.
-- Never swallow `CancellationException` — if caught, rethrow it to allow proper cancellation propagation.
-- For network calls, catch specific domain exceptions (`IOException`, `HttpException`) instead of a generic empty `catch (e: Exception)`.
-
----
-
-## 3. Reactive Streams (Flow & StateFlow)
-- Expose read-only `StateFlow<T>` or `SharedFlow<T>` from ViewModels; keep `MutableStateFlow` private.
-- For One-Shot UI events (navigation, toast, dialog), use `Channel<Event>` with `receiveAsFlow()` or `SharedFlow<Event>(replay = 0)`. **Never use sticky MutableLiveData**.
-- Use `flowOn(Dispatchers.IO)` for heavy data transformations before collecting on the Main thread.
-
----
-
-## 4. Testing Coroutines
-- Use `runTest` from `kotlinx-coroutines-test`.
-- Inject `TestDispatcher` (e.g. `StandardTestDispatcher` or `UnconfinedTestDispatcher`) into ViewModels/UseCases instead of hardcoding `Dispatchers.IO`.
+## 3. Deterministic Coroutine Testing
+- Use `runTest` (`kotlinx-coroutines-test`) with `StandardTestDispatcher` / `MainDispatcherRule` (`Dispatchers.setMain`); never use `runBlocking` or `Thread.sleep` in `*Test.kt`.
