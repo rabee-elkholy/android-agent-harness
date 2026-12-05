@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.1] - 2026-12-05
+
+### Antigravity CLI `v1.5.25` Fail-Closed `PreToolUse` Wrapper, `#209526` `ScrubInternalFields` Classifier & Version Alignment
+
+- **CLI `v1.5.25+` `fail-open` Protection (`pre_tool_safety.py`, `_safety/engine.py`, `platform_quirks.py`)**:
+  - Wrapped `pre_tool_safety.py` module import and `_engine.main()` execution in an outer `BaseException` fail-closed guard (`_emit_fatal_deny`) that always exits `0` with explicit pure-ASCII `{"decision": "deny", "reason": "..."}` JSON on `stdout`, protecting workspace/user `PreToolUse` hooks against Antigravity CLI `v1.5.25+` fail-open error handling (`AGY_CLI_1525_PRETOOLUSE_FAIL_OPEN` / `#2136`).
+  - Upgraded `_safety/engine.py:main()` exception handling to catch `BaseException` (preserving clean `SystemExit(0)`) with a direct `stdout` JSON fallback if `_self.emit(...)` fails.
+- **Antigravity `CLI v1.5.25` / `IDE v2.9.0` Alignment & `#209526` Classifier (`antigravity_runtime.py`, `platform_quirks.py`, `pre_invocation_reminder.py`, `README.md`, `_antigravity_stability_selftest.py`)**:
+  - Updated `LATEST_KNOWN_ANTIGRAVITY_VERSIONS` to `cli_version: "1.5.25"` and corrected `ide_version: "2.9.0"`.
+  - Extended `classify_antigravity_quota_or_capacity_error()` and `AGY_1394_HOOK_SYSTEM_MESSAGE_METADATA_PANIC` to recognize `#209526` / `utils.ScrubInternalFields` (`cannot convert string to message`) stack traces.
+  - Added regression suite `test_v161_01_cli_1525_fail_closed_and_209526_version_alignment` covering missing `_safety`, non-zero `SystemExit`, `KeyboardInterrupt`, failing `emit()`, and `#209526`/`#2136` classification.
+
 ## [1.6.0] - 2026-12-05
 
 ### Antigravity App `v2.38.0` / CLI `v1.5.24` / IDE `v2.10.0` Alignment, KV-Cache Optimization & Zero-Hop Skills Architecture
