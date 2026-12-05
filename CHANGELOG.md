@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.3] - 2026-12-05
+
+### Runtime Import Integrity, Task-Baseline Scoping & Standalone Plugin Hardening
+
+- **Runtime Import & Symbol Integrity Fixes (`_repo_files.py`, `_web_relay/merge_applier.py`, `_web_relay/pack_builder.py`, `task_bridge.py`, `wizard/questions.py`, `setup_wizard.py`)**:
+  - Restored `active_task_scope()` in `_repo_files.py` (which previously failed `ImportError` on removed `_vnext_common.active_task_id`, silently disabling task-baseline dirty-tree scoping in `fast_kt_lint.py` and `check_strings.py`) by resolving `HARNESS_TASK_ID` / `state_root(repo) / "active-task.json"` directly.
+  - Replaced dead/renamed module & symbol imports across `_web_relay/merge_applier.py` (`CRITICAL_SURFACES`/`HIGH_SURFACES` from `change_classifier`; `canonical_sha256(plan_payload(...))` in place of missing `compute_plan_hash`), `_web_relay/pack_builder.py` (`delivery_manifest.unmerged_paths` and `task_bridge.save_task_bridge`), `task_bridge.py` (`delivery_manifest`), `wizard/questions.py` (`_vnext_common.read_json`), and `setup_wizard.py apply` (`lifecycle.install`/`lifecycle.update` replacing removed `install_or_update.execute_install_or_update`/`find_kit`).
+- **Hook Payload Extraction & Reviewer/Plugin Path Isolation (`pre_invocation_reminder.py`, `_safety/engine.py`, `post_tool_reconcile.py`, `_safety/subagent_guard.py`)**:
+  - Imported missing `state_root` in `pre_invocation_reminder.py` (fixing `NameError` in `_is_reviewer_conversation` unverified-reviewer isolation) and routed standalone plugin reminder cache (`_reminder_cache_path`) and unbound subagent lookups through `state_root(repo)` so standalone Agent Plugins never write `.agents/cache/` into uninitialized repositories.
+  - Unified all `subagent_guard.py` state directory lookups on `_engine.state_root(...)` and added `toolCall.arguments` / `toolCall.input` fallback extraction in `_safety/engine.py` and `post_tool_reconcile.py` alongside explicit `typing.Any` import.
+- **Dynamic Import Audit Regression Gate (`_antigravity_stability_selftest.py`)**:
+  - Added `test_v163_01_system_audit_runtime_imports_reviewer_isolation_and_plugin_paths` verifying dynamic resolution of all non-selftest `from <module> import <symbol>` statements across `agents/scripts/`, `active_task_scope()`, `pre_invocation_reminder` reviewer & plugin cache isolation, `_tool_name_and_args`, `wizard.questions`, and `setup_wizard.py`.
+
 ## [1.6.2] - 2026-12-05
 
 ### Antigravity IDE `v2.10.0` Alignment, `#2249–#2270` Forensics & `#2253` Compaction-Safe Skill Hardening
