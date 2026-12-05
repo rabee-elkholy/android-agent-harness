@@ -180,7 +180,7 @@ def _discover_scope_files(
 
     # Auto-include git unmerged conflict paths if repository is in a merge/rebase conflict state
     try:
-        from _vnext_common import unmerged_paths
+        from delivery_manifest import unmerged_paths
         for u_rel in unmerged_paths(repo):
             _add(u_rel)
     except (ImportError, OSError, ValueError, _engine.ValidationError):
@@ -673,8 +673,17 @@ def _check_session_context_bloat(repo: Path, task_id: str) -> dict[str, Any] | N
 
     bridge_saved = False
     try:
-        from context_bridge import save_context_bridge
-        save_context_bridge(repo, task_id=task_id or None)
+        from task_bridge import save_task_bridge
+        save_task_bridge(
+            _engine.argparse.Namespace(
+                repo=str(repo),
+                task_id=task_id or "",
+                mode="mid-task" if task_id else "auto",
+                next_outcome="",
+                summary="Auto-saved before Web-Relay compaction advisory",
+                expected_files=None,
+            )
+        )
         bridge_saved = True
     except (ImportError, OSError, ValueError, TypeError, _engine.ValidationError):
         bridge_saved = False

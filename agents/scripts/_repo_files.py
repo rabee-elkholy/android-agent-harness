@@ -306,10 +306,14 @@ def active_task_scope(repo: Path | None = None, *, include_deleted: bool = False
         return None, None
     r = (repo or REPO).resolve()
     try:
-        from _vnext_common import active_task_id, task_dir
+        from _vnext_common import read_json, state_root, task_dir
         from delivery_manifest import build_task_manifest, load_task_baseline
 
-        tid = os.environ.get("HARNESS_TASK_ID") or active_task_id(r)
+        tid = str(os.environ.get("HARNESS_TASK_ID") or "").strip()
+        if not tid:
+            active_f = state_root(r) / "active-task.json"
+            if active_f.is_file():
+                tid = str(read_json(active_f).get("task_id") or "").strip()
         if not tid:
             return None, None
         base = load_task_baseline(r, tid)

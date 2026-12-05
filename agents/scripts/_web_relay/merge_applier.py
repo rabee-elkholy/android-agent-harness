@@ -1837,7 +1837,7 @@ def apply_web_merge(
         planned_surfs = set(active_doc.get("expected_surfaces") or [])
         extra_surfs = set(detected_surfaces) - planned_surfs
         if extra_surfs and not staged_phases_summary:
-            from policy_vocab import CRITICAL_SURFACES, HIGH_SURFACES
+            from change_classifier import CRITICAL_SURFACES, HIGH_SURFACES
             escalating_surfs = extra_surfs & (
                 set(CRITICAL_SURFACES) | set(HIGH_SURFACES) | {"ROOM_SCHEMA", "MANIFEST_PERMISSION", "PERSISTENCE", "NETWORK"}
             )
@@ -1884,7 +1884,8 @@ def apply_web_merge(
                     wf.record_approval(app_surf_ns)
                 active_doc = _engine.read_json(_engine.task_dir(repo, tid) / "plan.json")
             elif not escalating_surfs and int(active_doc.get("review_rounds") or 0) == 0:
-                from plan_authority import compute_plan_hash, save_plan
+                from _vnext_common import canonical_sha256
+                from plan_authority import plan_payload, save_plan
                 old_sha = str(active_doc.get("plan_sha256") or "")
                 active_doc["expected_surfaces"] = sorted(planned_surfs | set(detected_surfaces))
                 if old_sha:
@@ -1893,7 +1894,7 @@ def apply_web_merge(
                         absorbed.append(old_sha)
                     active_doc["in_place_absorbed_plan_shas"] = absorbed
                     active_doc["supersedes_plan_sha256"] = old_sha
-                new_sha = compute_plan_hash(active_doc)
+                new_sha = canonical_sha256(plan_payload(active_doc))
                 active_doc["plan_sha256"] = new_sha
                 if isinstance(active_doc.get("approval"), dict):
                     active_doc["approval"]["plan_sha256"] = new_sha

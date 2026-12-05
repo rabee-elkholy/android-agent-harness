@@ -13955,6 +13955,161 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
         self.assertIn("never enter real payment credentials automatically", e2e_txt)
         self.assertNotIn("without explicit confirmation", e2e_txt)
 
+    def test_v163_01_system_audit_runtime_imports_reviewer_isolation_and_plugin_paths(self) -> None:
+        import ast
+        import importlib
+        import _repo_files
+        import _vnext_common as vc
+        import delivery_manifest as dm
+        import pre_invocation_reminder as pir
+        import reviewer_host
+        from _safety import engine as safety_engine
+        from unittest import mock
+        from wizard import questions as wiz_questions
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        scripts_dir = (REPO_ROOT / "agents" / "scripts").resolve()
+        agents_dir = (REPO_ROOT / "agents").resolve()
+
+        # 1) Dynamic runtime import audit across all non-selftest agents/scripts/**/*.py files
+        orig_sys_path = list(sys.path)
+        try:
+            for p_entry in (str(scripts_dir), str(agents_dir)):
+                if p_entry not in sys.path:
+                    sys.path.insert(0, p_entry)
+            broken_imports: list[tuple[str, int, str, str]] = []
+            allowed_fallbacks = {("_variants.py", "_product", "MODULE")}
+            for py in sorted(scripts_dir.rglob("*.py")):
+                if py.name.endswith("_selftest.py"):
+                    continue
+                tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+                rel_py = py.relative_to(scripts_dir).as_posix()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                        mod_name = node.module
+                        try:
+                            mod = importlib.import_module(mod_name)
+                        except Exception as exc:
+                            broken_imports.append((rel_py, node.lineno, mod_name, f"<module:{type(exc).__name__}>"))
+                            continue
+                        for alias in node.names:
+                            if alias.name == "*":
+                                continue
+                            if (rel_py, mod_name, alias.name) in allowed_fallbacks:
+                                continue
+                            if not hasattr(mod, alias.name):
+                                try:
+                                    importlib.import_module(f"{mod_name}.{alias.name}")
+                                except Exception:
+                                    broken_imports.append((rel_py, node.lineno, mod_name, alias.name))
+            self.assertEqual([], broken_imports, f"Broken runtime imports detected: {broken_imports}")
+        finally:
+            sys.path[:] = orig_sys_path
+
+        # 2) active_task_scope() resolves task-baseline.json & separates task edits from pre-existing dirty files
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            repo = base / "android_repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            (repo / "Dirty.kt").write_bytes(b"class Dirty {}\n")
+            (repo / "TaskFile.kt").write_bytes(b"class TaskFile {}\n")
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+            # Pre-existing dirty file before task baseline capture
+            (repo / "Dirty.kt").write_bytes(b"class Dirty { val pre = 1 }\n")
+            task_state_dir = repo / ".agents" / "state" / "tasks" / "t-scope"
+            (task_state_dir / "baseline-files").mkdir(parents=True, exist_ok=True)
+            base_manifest = dm.build_manifest(repo)
+            base_manifest["task_id"] = "t-scope"
+            vc.atomic_write_json(task_state_dir / "task-baseline.json", base_manifest)
+            vc.atomic_write_json(
+                task_state_dir / "plan.json",
+                {"task_id": "t-scope", "status": "IMPLEMENTING", "expected_files": ["TaskFile.kt"]},
+            )
+            vc.atomic_write_json(
+                repo / ".agents" / "state" / "active-task.json",
+                {"task_id": "t-scope", "plan_path": ".agents/state/tasks/t-scope/plan.json"},
+            )
+            (task_state_dir / "baseline-files" / "Dirty.kt").write_bytes(b"class Dirty { val pre = 1 }\n")
+
+            # New task modification after baseline
+            (repo / "TaskFile.kt").write_bytes(b"class TaskFile { val added = 2 }\n")
+            with mock.patch.dict(os.environ, {"HARNESS_HOOK_SELFTEST_ACTIVE": "0"}, clear=False):
+                scoped_paths, baseline_dir = _repo_files.active_task_scope(repo)
+            self.assertIsNotNone(scoped_paths)
+            self.assertIsNotNone(baseline_dir)
+            scoped_names = {p.name for p in (scoped_paths or [])}
+            self.assertIn("TaskFile.kt", scoped_names)
+            self.assertNotIn("Dirty.kt", scoped_names)
+
+            # 3a) pre_invocation_reminder._is_reviewer_conversation uses imported state_root cleanly
+            vc.atomic_write_json(
+                repo / ".agents" / "state" / "live-session-models.json",
+                {"latest_lead_cid": "lead-1"},
+            )
+            with mock.patch.object(reviewer_host, "active_reviews", return_value=[{"run_id": "r1"}]), \
+                 mock.patch.object(reviewer_host, "reviewer_context", return_value={"unverified_reviewer": True}):
+                self.assertTrue(pir._is_reviewer_conversation(repo, "sub-rev-1"))
+                self.assertFalse(pir._is_reviewer_conversation(repo, "lead-1"))
+
+            # 3b) pre_invocation_reminder standalone plugin cache stays in PLUGIN_DATA/cache outside uninitialized repo
+            plugin_repo = base / "uninitialized_android"
+            plugin_repo.mkdir()
+            (plugin_repo / "settings.gradle.kts").write_bytes(b"rootProject.name = \"PluginDemo\"\n")
+            pdata = base / "plugin_data"
+            with mock.patch.object(pir, "REPO", plugin_repo), \
+                 mock.patch.dict(os.environ, {"HARNESS_PLUGIN_MODE": "1", "PLUGIN_DATA": str(pdata)}, clear=False):
+                pir._record_seen_state("conv-1", "t:IDLE")
+                self.assertTrue(pir._has_seen_state("conv-1", "t:IDLE"))
+            self.assertTrue((pdata / "cache" / "reminder-state.json").is_file())
+            self.assertFalse((plugin_repo / ".agents").exists())
+
+            # 4) _safety.engine._tool_name_and_args extracts toolCall.arguments and toolCall.input
+            n1, a1 = safety_engine._tool_name_and_args({"toolCall": {"name": "write_file", "arguments": {"path": "app/A.kt"}}})
+            self.assertEqual("write_file", n1)
+            self.assertEqual("app/A.kt", a1.get("path"))
+            n2, a2 = safety_engine._tool_name_and_args({"toolCall": {"name": "read_file", "input": {"path": "app/B.kt"}}})
+            self.assertEqual("read_file", n2)
+            self.assertEqual("app/B.kt", a2.get("path"))
+
+            # 5) wizard/questions.py reads architecture-policy.json via _vnext_common.read_json
+            pc_dir = repo / ".agents" / "project-context"
+            pc_dir.mkdir(parents=True, exist_ok=True)
+            vc.atomic_write_json(pc_dir / "architecture-policy.json", {"preferred_new_code_family": "compose_screen"})
+            q_out = wiz_questions.questions_payload(
+                repo,
+                "en",
+                {
+                    "architecture": {
+                        "families": [
+                            {
+                                "id": "compose_screen",
+                                "confidence": "HIGH",
+                                "dimensions": {"ui_toolkit": "compose", "screen_host": "composable"},
+                                "exemplars": ["Main.kt"],
+                            }
+                        ]
+                    }
+                },
+            )
+            self.assertIsInstance(q_out, list)
+            fam_q = next((q for q in q_out if q.get("id") == "pref_arch_family"), None)
+            self.assertIsNotNone(fam_q)
+            self.assertTrue(
+                any(o.get("id") == "compose_screen" and o.get("recommended") is True for o in fam_q["options"])
+            )
+
+        # 6) setup_wizard.py no longer references removed install_or_update helpers
+        sw_src = (REPO_ROOT / "agents" / "scripts" / "setup_wizard.py").read_text(encoding="utf-8")
+        self.assertNotIn("execute_install_or_update", sw_src)
+        self.assertNotIn("find_kit", sw_src)
+        self.assertIn("lifecycle.install", sw_src)
+        self.assertIn("lifecycle.update", sw_src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

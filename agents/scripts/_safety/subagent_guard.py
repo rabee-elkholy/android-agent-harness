@@ -400,7 +400,7 @@ def _handle_phase_reviewer_dispatch(act: dict[str, Any], plan: dict[str, Any], a
     phase_id = str(act.get("phase_id") or act.get("inputs", {}).get("phase_id") or "")
     if not phase_id:
         try:
-            state_dir = _engine.REPO / ".agents/state" if (_engine.REPO / ".agents").is_dir() else _engine.REPO / "agents/state"
+            state_dir = _engine.state_root(_engine.REPO)
             ps_file = state_dir / "tasks" / str(plan.get("task_id") or "") / "phase-state.json"
             if ps_file.is_file():
                 phase_id = str(_engine.read_json(ps_file).get("current_phase_id") or "")
@@ -1023,7 +1023,7 @@ def _handle_subagent(name: str, args: dict, *, parent_conversation_id: str = "")
         if status == "IMPLEMENTING":
             task_id = str(plan.get("task_id") or "")
             if not task_id:
-                state_dir = _engine.REPO / ".agents/state" if (_engine.REPO / ".agents").is_dir() else _engine.REPO / "agents/state"
+                state_dir = _engine.state_root(_engine.REPO)
                 active_f = state_dir / "active-task.json"
                 if active_f.is_file():
                     task_id = str(_engine.read_json(active_f).get("task_id") or "")
@@ -1263,7 +1263,7 @@ def _handle_subagent(name: str, args: dict, *, parent_conversation_id: str = "")
             _engine.emit("deny", f"Subagent action is unavailable while task status is {status or 'missing'}.", tool=name)
             return
         if name == "send_message":
-            state = _engine.REPO / ".agents/state" if (_engine.REPO / ".agents").is_dir() else _engine.REPO / "agents/state"
+            state = _engine.state_root(_engine.REPO)
             active = _engine.read_json(state / "active-task.json")
             from workflow import resolve_next_action
             act = resolve_next_action(_engine.REPO, str(active["task_id"]), plan)
@@ -1315,7 +1315,7 @@ def _handle_subagent(name: str, args: dict, *, parent_conversation_id: str = "")
         if ver_raw_subs:
             policy_reviewers_peek: set[str] = set()
             try:
-                _st_peek = _engine.REPO / ".agents/state" if (_engine.REPO / ".agents").is_dir() else _engine.REPO / "agents/state"
+                _st_peek = _engine.state_root(_engine.REPO)
                 _act_peek = _engine.read_json(_st_peek / "active-task.json")
                 _cur_peek = _engine.read_json(_st_peek / "tasks" / str(_act_peek["task_id"]) / "current-run.json")
                 _pol_peek = _engine.read_json(Path(_cur_peek["policy"]))
@@ -1341,7 +1341,7 @@ def _handle_subagent(name: str, args: dict, *, parent_conversation_id: str = "")
             return
 
         try:
-            state = _engine.REPO / ".agents/state" if (_engine.REPO / ".agents").is_dir() else _engine.REPO / "agents/state"
+            state = _engine.state_root(_engine.REPO)
             active = _engine.read_json(state / "active-task.json")
             current = _engine.read_json(state / "tasks" / str(active["task_id"]) / "current-run.json")
             protocol = int(current.get("review_protocol_version") or 1)
@@ -1745,7 +1745,7 @@ def _canonical_subagent_role(raw_name: str) -> str:
 def _has_unfinalized_active_review_wave(repo: Path) -> tuple[bool, str]:
     """Return (True, detail) if an active VERIFYING or PHASE_REVIEWING run has unfinalized reviewers."""
     try:
-        state_dir = repo / ".agents/state" if (repo / ".agents").is_dir() else repo / "agents/state"
+        state_dir = _engine.state_root(repo)
         active_f = state_dir / "active-task.json"
         if not active_f.is_file():
             return (False, "")

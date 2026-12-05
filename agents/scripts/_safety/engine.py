@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 __file__ = str(Path(__file__).resolve().parents[1] / "pre_tool_safety.py")
 
@@ -251,7 +252,7 @@ def _tool_name_and_args(payload: dict) -> tuple[str, dict]:
     raw_tc_snake = payload.get("tool_call")
     call = raw_tc if isinstance(raw_tc, dict) else (raw_tc_snake if isinstance(raw_tc_snake, dict) else {})
     name = str(call.get("name") or call.get("toolName") or payload.get("toolName") or payload.get("tool_name") or payload.get("tool") or "").lower()
-    args = call.get("args") or payload.get("toolArgs") or payload.get("tool_input") or {}
+    args = call.get("args") or call.get("arguments") or call.get("input") or payload.get("toolArgs") or payload.get("tool_input") or payload.get("arguments") or {}
     if isinstance(args, str):
         try:
             args = json.loads(args)

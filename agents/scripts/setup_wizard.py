@@ -191,11 +191,33 @@ def main(argv: list[str] | None = None) -> int:
         print(flags_from_answers(answers))
         return 0
     if args.command == "apply":
-        from install_or_update import execute_install_or_update, find_kit
-        kit = find_kit(None)
-        res = execute_install_or_update(repo, kit, answers_path=args.answers_json)
-        print(json.dumps(res, indent=2, ensure_ascii=False))
-        return 0 if res["success"] else 1
+        import lifecycle
+        from _vnext_common import HarnessError
+        kit = Path(__file__).resolve().parents[2]
+        if args.answers_json:
+            raw = load_write_payload(Path(args.answers_json))
+            from wizard.schema import validate_raw_answers
+            val_errors = validate_raw_answers(raw)
+            if val_errors:
+                raise SystemExit(
+                    "[ERROR] answers schema validation failed:\n  " + "\n  ".join(val_errors)
+                )
+            answers = raw if (raw.get("schema") == SCHEMA and raw.get("i0") is True and "product" in raw) else normalize(raw, discover(repo))
+            if not answers.get("i0"):
+                print(json.dumps({"success": False, "status": "STOPPED", "reason": t(args.lang, "stopped")}, indent=2, ensure_ascii=False))
+                return 1
+            write_answers(repo, answers)
+        try:
+            if (repo / lifecycle.OWNERSHIP_RELATIVE).is_file():
+                res = lifecycle.update(repo, kit)
+            else:
+                res = lifecycle.install(repo, kit)
+        except (HarnessError, OSError, RuntimeError) as exc:
+            print(json.dumps({"success": False, "status": "FAIL", "error": str(exc)}, indent=2, ensure_ascii=False))
+            return 1
+        out = {"success": res.get("status") == "PASS", **res}
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0 if out["success"] else 1
     if args.command == "write":
         if not args.answers_json:
             raise SystemExit("write needs --answers-json")

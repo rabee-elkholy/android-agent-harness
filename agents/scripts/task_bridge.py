@@ -446,7 +446,7 @@ def _collect_task_modified_files(repo: Path, task_id: str, plan: dict[str, Any])
 
     if not paths:
         try:
-            from delivery_snapshot import build_task_manifest, load_task_baseline
+            from delivery_manifest import build_task_manifest, load_task_baseline
             baseline = load_task_baseline(repo, task_id)
             if baseline:
                 man = build_task_manifest(repo, baseline, expected_files=plan.get("expected_files"))

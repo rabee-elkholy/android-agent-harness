@@ -307,7 +307,7 @@ def questions_payload(repo: Path, lang: str, facts: dict | None = None) -> list[
             pol_path = repo / ".agents" / "project-context" / "architecture-policy.json"
             if pol_path.is_file():
                 try:
-                    from common import read_json
+                    from _vnext_common import read_json
                     pol_data = read_json(pol_path)
                     saved_pref = pol_data.get("preferred_new_code_family") or pol_data.get("default_family")
                 except (OSError, ValueError, ImportError, _ExpectedArtifactError):

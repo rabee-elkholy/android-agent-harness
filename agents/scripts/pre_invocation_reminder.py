@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _repo_files import REPO, is_android_or_harness_workspace, is_plugin_bundle_mode, resolve_runtime_repo  # noqa: E402
-from _vnext_common import ValidationError  # noqa: E402
+from _vnext_common import ValidationError, state_root  # noqa: E402
 
 
 def _project_notes_reminder() -> str:
@@ -103,7 +103,7 @@ def _has_fresh_unbound_subagent_spawn(repo: Path, conversation_id: str) -> bool:
         return False
     import time
     now_ts = time.time()
-    st_dir = repo / ".agents" / "state" if (repo / ".agents").is_dir() else repo / "agents" / "state"
+    st_dir = state_root(repo)
     # 1) Unbound utility subagent (Scout / Worker / Specialist) spawned <60s ago by a different parent conversation
     util_f = st_dir / "utility-subagents.json"
     if util_f.is_file():
@@ -332,10 +332,16 @@ def _is_raw_kit_repo(repo: Path) -> bool:
     return (repo / "harness_cli.py").is_file() and (repo / "agents" / "VERSION").is_file() and not (repo / ".agents").is_dir()
 
 
+def _reminder_cache_path(repo: Path) -> Path:
+    if os.environ.get("HARNESS_PLUGIN_MODE") == "1" and not (repo / ".agents").is_dir():
+        return state_root(repo).parent / "cache" / "reminder-state.json"
+    return repo / ".agents" / "cache" / "reminder-state.json"
+
+
 def _has_any_seen_state(conversation_id: str) -> bool:
     if not conversation_id or _is_raw_kit_repo(REPO):
         return False
-    cache_path = REPO / ".agents" / "cache" / "reminder-state.json"
+    cache_path = _reminder_cache_path(REPO)
     try:
         if cache_path.is_file():
             data = json.loads(cache_path.read_text(encoding="utf-8-sig"))
@@ -348,7 +354,7 @@ def _has_any_seen_state(conversation_id: str) -> bool:
 def _has_seen_state(conversation_id: str, state_key: str) -> bool:
     if not conversation_id or _is_raw_kit_repo(REPO):
         return False
-    cache_path = REPO / ".agents" / "cache" / "reminder-state.json"
+    cache_path = _reminder_cache_path(REPO)
     try:
         if cache_path.is_file():
             data = json.loads(cache_path.read_text(encoding="utf-8-sig"))
@@ -362,7 +368,7 @@ def _has_seen_state(conversation_id: str, state_key: str) -> bool:
 def _record_seen_state(conversation_id: str, state_key: str) -> None:
     if not conversation_id or _is_raw_kit_repo(REPO):
         return
-    cache_path = REPO / ".agents" / "cache" / "reminder-state.json"
+    cache_path = _reminder_cache_path(REPO)
     try:
         from evidence_store import StateLock
         cache_path.parent.mkdir(parents=True, exist_ok=True)

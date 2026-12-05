@@ -166,7 +166,7 @@ def main() -> int:
             print(json.dumps({}))
             return 0
 
-        args = call.get("args") or payload.get("toolArgs") or payload.get("tool_input") or {}
+        args = call.get("args") or call.get("arguments") or call.get("input") or payload.get("toolArgs") or payload.get("tool_input") or payload.get("arguments") or {}
         if isinstance(args, str):
             try:
                 args = json.loads(args)
