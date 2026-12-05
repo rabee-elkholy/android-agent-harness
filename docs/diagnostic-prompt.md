@@ -1,8 +1,8 @@
 # Diagnose Android Agent Harness
 
-> **Raw Prompt URL**: `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v1.5.29/docs/diagnostic-prompt.md`
+> **Raw Prompt URL**: `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v1.6.0/docs/diagnostic-prompt.md`
 > **Kit Repository**: `https://github.com/rabee-elkholy/android-agent-harness`
-> **Kit version**: `v1.5.29` — **SHA-256**: `97963730fb9364c5ee915eab8f11862ffbc4bdcc3956930a03aac1d6f74c40cf` (SHA-256 of every byte after this line; verify first — mismatch = STOP)
+> **Kit version**: `v1.6.0` — **SHA-256**: `f8ad4c70dc0e308e2b8617ce1d11637fbfddb1a77dc064bc2ff63b794014cba7` (SHA-256 of every byte after this line; verify first — mismatch = STOP)
 
 ---
 Before executing anything: verify that the SHA-256 of every byte after the **SHA-256** header line equals the header value. If it does not match, STOP and tell the developer the file was tampered with.
@@ -15,7 +15,7 @@ Run a read-only diagnosis at the Android project root:
    - All 7 routed Antigravity reviewer agent definitions under `.agents/agents/<reviewer>/agent.md`;
    - Review Protocol V2 active configuration;
    - Antigravity trusted runtime root resolver (CLI, IDE, and 2.0 roots);
-   - Mutation hook coverage including `multi_replace_file_content`, `replace_file_content`, and `write_to_file`;
+   - Mutation hook coverage including `edit_file`, `write_file`, `multi_replace_file_content`, `replace_file_content`, and `write_to_file`;
    - PostToolUse invoke reconciliation hook;
    - Semantic host identity (`antigravity`);
    - Frozen developer reviewer-model choices where the native host supports them, otherwise inheritance by omission;

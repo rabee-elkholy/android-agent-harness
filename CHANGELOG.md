@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.6.0] - 2026-12-05
+
+### Antigravity App `v2.38.0` / CLI `v1.5.24` / IDE `v2.10.0` Alignment, KV-Cache Optimization & Zero-Hop Skills Architecture
+
+- **Critical Hook & Safety Boundary Hardening (`pre_invocation_reminder.py`, `ensure_hook_selftest.py`, `check_kit_update.py`, `agents/hooks.json`, `_safety/engine.py`, `_safety/mcp_guard.py`, `_safety/path_and_read_guard.py`, `_enforcement.py`)**:
+  - Removed `HookSystemMessage.metadata` from `PreInvocation` `injectSteps` payloads so Antigravity CLI `v1.5.24` `utils.scrubMessage` (`#1394`) never panics and drops task-state reminders.
+  - Made `PreInvocation` release-update checks strictly non-blocking (`update_notice(non_blocking=True)`) with detached background cache refresh (writing cache cooldown only when background refresh spawns).
+  - Extended `agents/hooks.json` `PreToolUse` coverage to `read_resource`, `list_resources`, `read_url_content`, `generate_image`, and `browser_.*`, backed by dedicated Lead handlers (`NATIVE_BROWSER_TOOL_ALLOWED`, `IMAGE_ARTIFACT_GENERATION_ALLOWED`, `SECRET_READ_BLOCKED`), `file://` URI & percent-encoding normalization (`_normalize_uri_or_path`), recursive nested output-path inspection (`_iter_browser_output_paths`) across `browser_*` and browser MCP tools, and transcript-reference blocking in `read_resource` and `generate_image`, blocking credential exfiltration, path traversal, and `/btw` side-question mutations with zero false `UNKNOWN_MUTATION_TOOL` denials.
+  - Unified `harness-scout-agent.json`, `policy_vocab.py`, `install_tool_adapters.py`, and `repair.py` around active Antigravity subagent tools (`read_file`, `run_command`).
+- **40%+ Always-On Context Compression & `<20 KB` Truncation Gate (`AGENTS.md.template`, `GEMINI.md.template`, `harness-rules.md`, `android-harness-global.md.template`, `doctor/engine.py`, `validate_release.py`)**:
+  - Eliminated cross-file prose duplication by turning `GEMINI.md.template` into a pure Antigravity delta (`7.6 KB`, down from `13.9 KB`), compressing `harness-rules.md` to `8.5 KB` (combined `always_on` budget `19.0 KB` / `~4.7k tokens`), encoding the 5 KV-cache preservation rules, and enforcing a hard `<= 20,000-byte` per-file safety gate well below Antigravity's `24,000-byte` truncation ceiling.
+- **16 Self-Contained Zero-Hop Skills & Safe Workflow Deprecation (`agents/skills/*/SKILL.md`, `lifecycle.py`, `repair.py`, `doctor/models.py`, `docs/workflows.md`)**:
+  - Consolidated and retired deprecated `.agents/workflows/*.md` files into `16` versioned, self-contained Zero-Hop skills (`deliver`, `new-feature`, `web-relay`, `phone-e2e`, `pm-tracker`, `efficient-context`, etc.) with negative triggers (`Don't use for...`) and split `command-contract.md` (`40.3 KB` -> `8.2 KB` core + modular references), and documented the v1.6.0 skill migration in `docs/workflows.md`.
+  - Updated `lifecycle.py` (`post_install_sha256` ownership check) and `repair.py` to prune unmodified Harness-owned legacy workflows and `.md.bak` files during `update`/`repair` while preserving both custom developer-authored workflows and developer-edited legacy workflows.
+- **Antigravity `v2.38.0` / `CLI v1.5.24` Runtime & Standalone Plugin Packaging (`antigravity_runtime.py`, `platform_quirks.py`, `.antigravity-plugin/plugin.json`, `scripts_dev/build_antigravity_plugin.py`, `_repo_files.py`, `post_tool_reconcile.py`, `mutation_guard.py`)**:
+  - Updated `LATEST_KNOWN_ANTIGRAVITY_VERSIONS` (`App 2.38.0`, `CLI 1.5.24`, `IDE 2.10.0`), upstream-fixed markers (`#640`, `#200037`), and diagnostics for `#209410`/`#209666` (`loadCodeAssist` `failure_kind=ineligible` loop) and `#2221` (MCP elicitation under `always-proceed`).
+  - Added `"skills": ["./agents/skills"]` to `.antigravity-plugin/plugin.json` and added `scripts_dev/build_antigravity_plugin.py` to materialize standalone Agent Plugins `1.1.0` bundles with automatic non-Android workspace pass-through across `pre_tool_safety.py`, `pre_invocation_reminder.py`, and `post_tool_reconcile.py`, plus unified `state_root` (`$PLUGIN_DATA/state`) resolution across `_safety/engine.py`, `mutation_guard.py`, and `_safety/audit_and_pacer.py`.
+
 ## [1.5.29] - 2026-12-03
 
 ### Align `compose-inspector` Skill Modularity Wording with `GOD_FILE` Lint Contract

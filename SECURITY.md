@@ -4,6 +4,7 @@
 
 | Version line | Supported |
 |---|---|
+| **v1.6.x** | Yes |
 | **v1.5.x** | Yes |
 | **v1.4.x** | Yes |
 | **v1.3.x** | Yes |
