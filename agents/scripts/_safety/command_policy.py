@@ -537,8 +537,16 @@ def _read_only_git_branch_command(command: str) -> bool:
         name, args = _entry(seg, _engine.REPO)
         if name != "git":
             return False
-        if args[:1] == ["-C"] and len(args) >= 3:
-            args = args[2:]
+        while args:
+            opt = args[0]
+            if opt == "-C" and len(args) >= 3:
+                args = args[2:]
+            elif opt.startswith("-C="):
+                args = args[1:]
+            elif opt in {"--no-pager", "-P", "-p", "--paginate"}:
+                args = args[1:]
+            else:
+                break
         if not is_read_only_git_branch(args):
             return False
         saw_branch = True
@@ -563,7 +571,7 @@ def _read_only_adb_command(command: str) -> bool:
     segments = _split_segments(normalized)
     if not segments:
         return False
-    adb_re = _engine.re.compile(r"(?:^|[;&|\n]\s*|\s)(?:[^\s/\\]+[/\\])*adb(?:\.exe)?\b", _engine.re.I)
+    adb_re = _engine.re.compile(r"(?:^|[;&|\n]\s*|\s)(?:\\|[\"'])?(?:[A-Za-z]:)?(?:[^\s\"'`;&|]*[/\\])?adb(?:\.exe)?[\"']?\b", _engine.re.I)
     saw_adb = False
     for seg in segments:
         if not adb_re.search(seg):
@@ -685,6 +693,73 @@ def _extract_file_delete_targets(command: str) -> tuple[bool, list[str]]:
     return True, all_targets
 
 
+_POSIX_INLINE_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+_SHELL_WRAPPER_EXES = frozenset({"env", "command", "exec", "nohup"})
+_ENV_ASSIGN_RE = _engine.re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+
+
+def _extract_nested_shell_payloads(command: str, max_depth: int = 3) -> list[str]:
+    """Extract inline scripts passed via `sh -c`, `bash -lc`, `cmd /c`, etc., recursively."""
+    if max_depth <= 0 or not str(command or "").strip():
+        return []
+    from mutation_guard import _split_segments, _tokens
+
+    payloads: list[str] = []
+    segs = _split_segments(command)
+    if not segs:
+        segs = [command]
+
+    for seg in segs:
+        toks = _tokens(seg)
+        if not toks:
+            continue
+        idx = 0
+        while idx < len(toks):
+            tok = toks[idx]
+            if _ENV_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            head = tok.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+            if head in _SHELL_WRAPPER_EXES:
+                idx += 1
+                while idx < len(toks):
+                    wtok = toks[idx]
+                    if _ENV_ASSIGN_RE.match(wtok):
+                        idx += 1
+                        continue
+                    if head == "env" and wtok in _ENV_VALUE_FLAGS and idx + 1 < len(toks):
+                        idx += 2
+                        continue
+                    if wtok.startswith("-"):
+                        idx += 1
+                        continue
+                    break
+                continue
+            break
+        if idx >= len(toks):
+            continue
+        head = toks[idx].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        rest = toks[idx + 1:]
+        extracted = ""
+        if head in _POSIX_INLINE_SHELLS:
+            for r_idx, r_tok in enumerate(rest):
+                if r_tok == "--":
+                    break
+                if (_engine.re.fullmatch(r"-[a-zA-Z]*c", r_tok) or r_tok == "--command") and r_idx + 1 < len(rest):
+                    extracted = str(rest[r_idx + 1] or "").strip()
+                    break
+        elif head == "cmd":
+            for r_idx, r_tok in enumerate(rest):
+                if r_tok.lower() in {"/c", "/k"} and r_idx + 1 < len(rest):
+                    extracted = " ".join(str(x) for x in rest[r_idx + 1:]).strip()
+                    break
+        if extracted:
+            payloads.append(extracted)
+            payloads.extend(_extract_nested_shell_payloads(extracted, max_depth=max_depth - 1))
+    return payloads
+
+
 def _handle_command(command: str, *, conversation: str = '', transcript_hint: str = '', cwd: Path | None = None) -> None:
     from mutation_guard import _is_read_only, _split_segments, _tokens
     from platform_quirks import is_quirk_enabled
@@ -694,6 +769,16 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
         "get-childitem", "gci", "dir", "ls",
     }
     git_read_subs = {"show", "grep", "diff", "log", "blame", "ls-files"}
+    _git_value_flags = {
+        "-c", "-C", "--git-dir", "--work-tree", "--namespace",
+        "--super-prefix", "--exec-path", "--config-env", "--attr-source",
+    }
+    _git_bool_flags = {
+        "--no-pager", "-p", "-P", "--paginate", "--bare",
+        "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs",
+        "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
+        "--no-advice", "--no-lazy-fetch",
+    }
     for segment in _split_segments(command) or []:
         tokens = _tokens(segment)
         if not tokens:
@@ -723,10 +808,11 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
         elif cmd0 == "git" and len(tokens) >= 3:
             g_idx = 1
             while g_idx < len(tokens):
-                gt = tokens[g_idx].lower()
-                if gt == "--no-pager":
+                gt = tokens[g_idx]
+                gt_low = gt.lower()
+                if gt_low in _git_bool_flags or any(gt_low.startswith(f + "=") for f in _git_value_flags if f.startswith("--")):
                     g_idx += 1
-                elif gt in {"-c", "-C"} and g_idx + 1 < len(tokens):
+                elif (gt in {"-c", "-C"} or gt_low in _git_value_flags) and g_idx + 1 < len(tokens):
                     g_idx += 2
                 else:
                     break
@@ -766,37 +852,41 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
             is_clean_companion_cmd = bool(evaluate_companion_command(_engine.REPO, command, cwd=cwd)[0])
     except (ImportError, OSError, ValueError):
         is_clean_companion_cmd = False
+    nested_payloads = _extract_nested_shell_payloads(command)
     for code, pattern in _engine.DANGEROUS:
-        if pattern.search(command):
+        matched_outer = bool(pattern.search(command))
+        matched_nested = any(pattern.search(np) for np in nested_payloads)
+        if matched_outer or matched_nested:
             if code == "agy_headless_loop_tos_guard" and not (
                 is_quirk_enabled("199748", repo=_engine.REPO) or is_quirk_enabled("201582", repo=_engine.REPO)
             ):
                 continue
-            if code in ("tracker_write", "git_mutation", "raw_adb", "agy_headless_loop_tos_guard") and _engine._audited_harness_command(command):
-                continue
-            if code == "tracker_write" and ext_cli is not None and ext_cli[0] in {"workspace", "twg", "service"}:
-                continue
-            if code == "tracker_write" and is_clean_companion_cmd:
-                continue
-            if code == "tracker_write" and _is_read_only(command, _engine.REPO):
-                continue
-            if code == "git_mutation" and _engine._read_only_git_branch_command(command):
-                continue
-            if code == "git_mutation" and is_clean_companion_cmd:
-                try:
-                    from companion_workspaces import classify_companion_git_command
-                    comp_git = classify_companion_git_command(_engine.REPO, command, cwd=cwd)
-                except (ImportError, OSError, ValueError):
-                    comp_git = None
-                if comp_git is not None:
-                    comp_decision, comp_reason = comp_git
-                    comp_code = "COMPANION_GIT_DESTRUCTIVE" if comp_decision == "deny" else "COMPANION_GIT_CONFIRM"
-                    _engine.emit(comp_decision, comp_reason, tool="run_command", command=command, reason_code=comp_code, task_id=active_tid)
-                    return
-            if code in ("raw_adb", "adb_destructive") and _engine._read_only_adb_command(command):
-                continue
-            if code == "signoff_authority" and _authorized_conversation_device_signoff(command):
-                continue
+            if not matched_nested:
+                if code in ("tracker_write", "git_mutation", "raw_adb", "agy_headless_loop_tos_guard") and _engine._audited_harness_command(command):
+                    continue
+                if code == "tracker_write" and ext_cli is not None and ext_cli[0] in {"workspace", "twg", "service"}:
+                    continue
+                if code == "tracker_write" and is_clean_companion_cmd:
+                    continue
+                if code == "tracker_write" and _is_read_only(command, _engine.REPO):
+                    continue
+                if code == "git_mutation" and _engine._read_only_git_branch_command(command):
+                    continue
+                if code == "git_mutation" and is_clean_companion_cmd:
+                    try:
+                        from companion_workspaces import classify_companion_git_command
+                        comp_git = classify_companion_git_command(_engine.REPO, command, cwd=cwd)
+                    except (ImportError, OSError, ValueError):
+                        comp_git = None
+                    if comp_git is not None:
+                        comp_decision, comp_reason = comp_git
+                        comp_code = "COMPANION_GIT_DESTRUCTIVE" if comp_decision == "deny" else "COMPANION_GIT_CONFIRM"
+                        _engine.emit(comp_decision, comp_reason, tool="run_command", command=command, reason_code=comp_code, task_id=active_tid)
+                        return
+                if code in ("raw_adb", "adb_destructive") and _engine._read_only_adb_command(command):
+                    continue
+                if code == "signoff_authority" and _authorized_conversation_device_signoff(command):
+                    continue
             hint = f" {_engine.DENY_HINTS[code]}" if code in _engine.DENY_HINTS else ""
             _engine.emit("deny", f"Denied by local safety boundary: {code}.{hint}", tool="run_command", command=command, reason_code=code.upper(), task_id=active_tid)
             return

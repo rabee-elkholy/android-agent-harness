@@ -1011,6 +1011,8 @@ def inspect_binary_archive(
                     [javap_bin, "-cp", str(classes_jar), "-public", *top_classes],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=10,
                     check=False,
                 )

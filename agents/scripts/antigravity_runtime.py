@@ -1203,7 +1203,18 @@ def inspect_nov15_antigravity_hazards(
     """Inspect Nov 15, 2026 Antigravity hazards (#200467 Hydrogen Extra Argon quota leak & #200619 autoAcceptOnChat / Inline Diff)."""
     import json as _json
     environ = env if env is not None else os.environ
-    state_dir = (repo / ".agents" / "state") if (repo / ".agents" / "state").is_dir() else (repo / "agents" / "state")
+    state_override = str(environ.get("HARNESS_STATE_ROOT") or "").strip()
+    if state_override:
+        state_dir = Path(state_override).expanduser().resolve()
+    elif (repo / ".agents").is_dir():
+        state_dir = repo / ".agents" / "state"
+    elif str(environ.get("HARNESS_PLUGIN_MODE") or "").strip() == "1" and not (repo / "agents" / "VERSION").is_file():
+        pdata = str(environ.get("PLUGIN_DATA") or "").strip()
+        base = Path(pdata).expanduser().resolve() if pdata else (Path.home() / ".android-harness" / "plugin-data")
+        state_dir = base / "state"
+    else:
+        from _vnext_common import state_root
+        state_dir = state_root(repo)
 
     cand_cids: list[str] = []
     env_cid = str(environ.get("HARNESS_CONVERSATION_ID") or "").strip()

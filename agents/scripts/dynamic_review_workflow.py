@@ -20,7 +20,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from _vnext_common import ValidationError, read_json, task_dir, validate_id  # noqa: E402
+from _vnext_common import ValidationError, read_json, state_root, task_dir, validate_id  # noqa: E402
 
 WORKFLOW_FINGERPRINT = "HARNESS_DYNAMIC_REVIEW_WORKFLOW_V1"
 
@@ -55,7 +55,7 @@ def _discover_runtime_spawner() -> Callable[[list[dict[str, str]]], list[dict[st
 def build_dynamic_review_plan(repo: Path, task_id: str | None = None) -> dict[str, Any]:
     """Build deterministic fan-out specification for the active V2 review run."""
     repo_root = repo.resolve()
-    state = (repo_root / ".agents" / "state") if (repo_root / ".agents").is_dir() else (repo_root / "agents" / "state")
+    state = state_root(repo_root)
     resolved_tid = str(task_id or "").strip()
     if not resolved_tid:
         active_f = state / "active-task.json"

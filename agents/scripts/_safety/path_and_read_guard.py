@@ -850,9 +850,9 @@ def _enforce_image_read_parallel_cap(raw_target: str, conv_key: str) -> bool:
     except ImportError:
         pass
     key = str(conv_key or "default").strip() or "default"
-    cache_dir = (_engine.REPO / ".agents" / "cache") if (_engine.REPO / ".agents").is_dir() else (_engine.REPO / "agents" / "state" / "cache")
+    lock_base = _engine.state_root(_engine.REPO)
+    cache_dir = (_engine.REPO / ".agents" / "cache") if (_engine.REPO / ".agents").is_dir() else (lock_base / "cache")
     guard_path = cache_dir / "image-read-guard.json"
-    lock_base = (_engine.REPO / ".agents" / "state") if (_engine.REPO / ".agents").is_dir() else (_engine.REPO / "agents" / "state")
     now = _engine.time.time()
     try:
         from _vnext_common import atomic_write_json

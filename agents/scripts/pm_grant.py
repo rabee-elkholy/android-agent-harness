@@ -8,6 +8,7 @@ authorization rather than prose keyword matching.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -24,6 +25,9 @@ def _resolve_providers(explicit_provider: str = "all") -> list[str]:
 
 
 def _state(repo: Path) -> Path:
+    if os.environ.get("HARNESS_STATE_ROOT") or os.environ.get("HARNESS_PLUGIN_MODE") == "1":
+        from _vnext_common import state_root
+        return state_root(repo)
     for candidate in (repo / ".agents" / "state", repo / "agents" / "state"):
         if candidate.parent.is_dir():
             return candidate

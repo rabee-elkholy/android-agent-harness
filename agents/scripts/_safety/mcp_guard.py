@@ -102,6 +102,12 @@ _BROWSER_AUTOMATION_MCP_SERVERS = frozenset({
 _BROWSER_OUTPUT_PATH_KEYS = frozenset({
     "filepath", "file_path", "path", "output", "outputpath", "output_path", "savepath", "save_path", "dest", "destination",
 })
+_BROWSER_URL_KEYS = frozenset({"url", "uri", "targeturl", "target_url", "href"})
+_METADATA_HOSTS = frozenset({"169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "metadata.goog"})
+_BROWSER_FILE_SECRET_SEGMENTS = (
+    "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.netrc",
+    "/etc/passwd", "/etc/shadow", "/.android-harness/", "/.gemini/", "/windows/system32/",
+)
 
 
 def _iter_browser_output_paths(obj: Any, depth: int = 0) -> list[str]:
@@ -125,8 +131,30 @@ def _iter_browser_output_paths(obj: Any, depth: int = 0) -> list[str]:
     return found
 
 
+def _iter_browser_urls(obj: Any, depth: int = 0) -> list[str]:
+    """Recursively collect candidate URL strings from nested browser tool args."""
+    if depth > 6:
+        return []
+    found: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower() in _BROWSER_URL_KEYS:
+                if isinstance(v, str) and v.strip():
+                    found.append(v)
+                elif isinstance(v, (list, tuple)):
+                    found.extend(item for item in v if isinstance(item, str) and item.strip())
+            if isinstance(v, (dict, list, tuple)):
+                found.extend(_iter_browser_urls(v, depth + 1))
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            if isinstance(item, (dict, list, tuple)):
+                found.extend(_iter_browser_urls(item, depth + 1))
+    return found
+
+
 def _handle_native_browser_tool(name: str, args: dict) -> None:
     """Validate Antigravity native `browser_*` tools against secret exfiltration and protected local paths."""
+    from urllib.parse import urlsplit
     from integrations.external_write_policy import _is_protected_download_target, sensitive_values
 
     secrets = sensitive_values([args])
@@ -139,6 +167,40 @@ def _handle_native_browser_tool(name: str, args: dict) -> None:
             reason_code="SENSITIVE_EXTERNAL_UPLOAD",
         )
         return
+    for raw_url in _iter_browser_urls(args):
+        try:
+            parsed = urlsplit(raw_url.strip())
+        except ValueError:
+            continue
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        if host in _METADATA_HOSTS:
+            _engine.emit(
+                "deny",
+                f"Browser operation '{name}' cannot access cloud instance metadata endpoints ('{raw_url}').",
+                tool=name,
+                reason_code="SECRET_READ_BLOCKED",
+            )
+            return
+        if scheme == "file":
+            norm = _engine._normalize_uri_or_path(raw_url)
+            norm_low = norm.lower()
+            if (
+                sensitive_values([raw_url, norm])
+                or _is_protected_download_target(raw_url)
+                or (norm and _is_protected_download_target(norm))
+                or _engine._installed_engine_target(raw_url)
+                or (norm and _engine._installed_engine_target(norm))
+                or _engine._is_native_transcript_read_target(raw_url)
+                or any(seg in norm_low for seg in _BROWSER_FILE_SECRET_SEGMENTS)
+            ):
+                _engine.emit(
+                    "deny",
+                    f"Browser operation '{name}' cannot open sensitive or protected local file URI '{raw_url}'.",
+                    tool=name,
+                    reason_code="SECRET_READ_BLOCKED",
+                )
+                return
     for raw_out in _iter_browser_output_paths(args):
         norm_out = _engine._normalize_uri_or_path(raw_out)
         if _is_protected_download_target(raw_out) or (norm_out and _is_protected_download_target(norm_out)):
@@ -163,7 +225,7 @@ def _handle_generate_image_tool(name: str, args: dict) -> None:
     Antigravity writes generated images into `artifactDirectoryPath/<ImageName>`. Reject path
     separators/traversal in `ImageName` and credential/engine input references in `ImagePaths`.
     """
-    from integrations.external_write_policy import sensitive_values
+    from integrations.external_write_policy import _is_protected_download_target, sensitive_values
 
     img_name = str(
         args.get("ImageName") or args.get("imageName") or args.get("image_name") or args.get("filename") or ""
@@ -182,6 +244,17 @@ def _handle_generate_image_tool(name: str, args: dict) -> None:
             reason_code="PATH_TRAVERSAL_BLOCKED",
         )
         return
+
+    for raw_out in _iter_browser_output_paths(args):
+        norm_out = _engine._normalize_uri_or_path(raw_out)
+        if _is_protected_download_target(raw_out) or (norm_out and _is_protected_download_target(norm_out)):
+            _engine.emit(
+                "deny",
+                f"generate_image cannot write to protected harness, wrapper, or credential path '{raw_out}'.",
+                tool=name,
+                reason_code="PROTECTED_PATH",
+            )
+            return
 
     secrets = sensitive_values([args])
     if secrets:

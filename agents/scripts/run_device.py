@@ -44,7 +44,7 @@ from _repo_files import REPO, adb_serial_is_emulator, first_adb_serial, matching
 from _variants import apk_relative, resolve_or_raise  # noqa: E402
 from artifact_set import build_artifact_set, verify_artifact_set  # noqa: E402
 from delivery_manifest import build_manifest  # noqa: E402
-from _vnext_common import HarnessError, ValidationError, canonical_sha256, read_json, sha256_bytes  # noqa: E402
+from _vnext_common import HarnessError, ValidationError, canonical_sha256, read_json, sha256_bytes, state_root  # noqa: E402
 from _verification_recipes import (  # noqa: E402
     VERIFICATION_RECIPES,
     generate_bounded_walkthrough,
@@ -100,7 +100,7 @@ def _active_install_context() -> tuple[str, str]:
     task_id = str(active.get("task_id") or "")
     if not task_id:
         return status, ""
-    state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+    state = state_root(REPO)
     current_path = state / "tasks" / task_id / "current-run.json"
     if not current_path.is_file():
         return status, ""
@@ -671,7 +671,7 @@ def _check_device_prerequisites(args: argparse.Namespace) -> int | None:
         return None
     if status == "VERIFYING" and args.action in ("install", "start", "install-start"):
         task_id = str(active.get("task_id") or "")
-        state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+        state = state_root(REPO)
         current_path = state / "tasks" / task_id / "current-run.json"
         if not current_path.is_file():
             live_print(
@@ -788,7 +788,7 @@ def _handle_signoff(args: argparse.Namespace) -> int:
         task_id = args.task_id or str((active_plan(REPO) or {}).get("task_id") or "")
     except Exception:
         return _record_signoff(args)
-    state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+    state = state_root(REPO)
     plan_path = state / "tasks" / task_id / "plan.json"
     try:
         plan = read_json(plan_path) if task_id and plan_path.is_file() else {}
@@ -839,7 +839,7 @@ def _record_signoff(args: argparse.Namespace) -> int:
         live_print("[FAIL] --proof-reference is required for device sign-off.", err=True)
         return 1
 
-    state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+    state = state_root(REPO)
     try:
         current_run = assert_active_run_fresh(REPO, task_id, allow_completed=True)
     except Exception as exc:
@@ -1010,7 +1010,7 @@ def _handle_skip_validation(args: argparse.Namespace) -> int:
         return 1
 
     from workflow import assert_active_run_fresh
-    state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+    state = state_root(REPO)
     try:
         current_run = assert_active_run_fresh(REPO, task_id, allow_completed=True)
     except Exception as exc:
@@ -1466,7 +1466,7 @@ def main() -> int:
             return exit_code
         live_print(f"[+] Launched {target_activity}")
         try:
-            state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
+            state = state_root(REPO)
             from mutation_guard import active_plan
             from _vnext_common import read_json
             active = active_plan(REPO) or {}

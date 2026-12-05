@@ -753,11 +753,20 @@ def _maybe_backfill_deferred_merge_baseline(root: Path, tid: str, baseline_file:
     return baseline
 
 
+def _candidate_state_dirs(root: Path) -> list[Path]:
+    dirs: list[Path] = []
+    for cand in (state_root(root), root / ".agents" / "state", root / "agents" / "state"):
+        if cand not in dirs:
+            dirs.append(cand)
+    return dirs
+
+
 def load_task_baseline(repo: Path, task_id: str | None = None) -> dict | None:
     root = repo.resolve()
+    state_dirs = _candidate_state_dirs(root)
     tid = task_id
     if not tid:
-        for state_dir in (root / ".agents" / "state", root / "agents" / "state"):
+        for state_dir in state_dirs:
             active_file = state_dir / "active-task.json"
             if active_file.is_file():
                 try:
@@ -770,7 +779,7 @@ def load_task_baseline(repo: Path, task_id: str | None = None) -> dict | None:
     if not tid:
         return None
     validate_id(tid, "task id")
-    for state_dir in (root / ".agents" / "state", root / "agents" / "state"):
+    for state_dir in state_dirs:
         baseline_file = state_dir / "tasks" / tid / "task-baseline.json"
         try:
             baseline = read_json(baseline_file)
@@ -848,7 +857,7 @@ def build_task_diff(
     baseline_files_dir: Path | None = None
     task_base_head: str | None = manifest.get("task_base_head")
     if resolved_task_id:
-        for candidate_state in (root / ".agents" / "state", root / "agents" / "state"):
+        for candidate_state in _candidate_state_dirs(root):
             c_dir = candidate_state / "tasks" / resolved_task_id / "baseline-files"
             if c_dir.is_dir():
                 baseline_files_dir = c_dir

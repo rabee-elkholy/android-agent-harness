@@ -135,11 +135,11 @@ DENY_HINTS = {
                          "(never direct `run_device.py signoff` or `--source developer_terminal`).",
 }
 DANGEROUS = (
-    ("git_mutation", re.compile(r"(?:^|[;&|\n]\s*|\s)(?:[^\s/\\]+[/\\])*g[i\u0131]t(?:\.exe)?(?:\s+-c\s+\S+)*\s+(?:add|am|apply|branch|checkout|clean|commit|config|fetch|gc|merge|mv|prune|pull|push|rebase|remote\s+(?:add|remove|set-url)|reset|restore|rm|stash|switch|tag|update-index|worktree)(?![\w-])", re.I)),
+    ("git_mutation", re.compile(r"(?:^|[;&|\n]\s*|\s)(?:\\|[\"'])?(?:[A-Za-z]:)?(?:[^\s\"'`;&|]*[/\\])?g[i\u0131]t(?:\.exe)?[\"']?(?:\s+(?:-[pP]|--(?:paginate|no-pager|bare|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks|no-advice|no-lazy-fetch)|-(?:c|C)\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|exec-path|config-env|attr-source)(?:=\S+|\s+\S+)))*\s+(?:add|am|apply|branch|checkout|clean|commit|config|fetch|gc|merge|mv|prune|pull|push|rebase|remote\s+(?:add|remove|set-url)|reset|restore|rm|stash|switch|tag|update-index|worktree)(?![\w-])", re.I)),
     ("shell_indirection", re.compile(r"\b(?:base64\s+(?:-d|--decode)|frombase64string|invoke-expression|iex|eval)\b", re.I)),
     ("adb_destructive", re.compile(r"\badb(?:\.exe)?\b.*\b(?:root|remount|backup|restore|disable-verity|enable-verity|uninstall|clear)\b", re.I | re.S)),
     ("package_destructive", re.compile(r"\badb(?:\.exe)?\b.*\b(?:pm|cmd\s+package)\s+(?:clear|uninstall|disable|suspend|install-existing)\b", re.I | re.S)),
-    ("raw_adb", re.compile(r"(?:^|[;&|\n]\s*|\s)(?:[^\s/\\]+[/\\])*adb(?:\.exe)?\b", re.I)),
+    ("raw_adb", re.compile(r"(?:^|[;&|\n]\s*|\s)(?:\\|[\"'])?(?:[A-Za-z]:)?(?:[^\s\"'`;&|]*[/\\])?adb(?:\.exe)?[\"']?\b", re.I)),
     ("harness_device_emergency", re.compile(r"(?:run_device(?:\.py)?\b|(?:android-harness|harness_cli(?:\.py)?|harness(?:\.py)?)\s+(?:--\S+\s+)*device\b)(?:(?=.*\s--force(?:=|\b))|(?=.*\s--grant-runtime-permissions(?:=|\b))|(?:\s+--\S+)*\s+uninstall\b)", re.I)),
     ("tracker_write", re.compile(r"(?:\b(?:zoho|jira|linear)\b.*\b(?:create|update|delete|close|transition|done|solved)\b|\b(?:create|update|delete|close|transition|done|solved)[_\s-]*(?:zoho|jira|linear)\b)", re.I | re.S)),
     ("draft_force", re.compile(r"(?:workflow(?:\.py)?\b.*\bdraft\b.*--force(?:=|\b)|(?:android-harness|harness_cli(?:\.py)?|harness(?:\.py)?)\s+(?:--\S+\s+)*task\b.*\bdraft\b.*--force(?:=|\b))", re.I)),
@@ -268,9 +268,22 @@ _ALL_ENDPOINT_KEYS = (
     "new_path", "newPath", "to", "to_path", "toPath", "target_path", "targetPath",
 )
 _PATCH_FILE_HEADER_RE = re.compile(
-    r"^(?:\+\+\+\s+(?:b/)?|---\s+(?:a/)?|\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*|\*\*\*\s+Move\s+to:\s*)(.+)$",
+    r"^(?P<kind>(?:\+\+\+|---|rename\s+(?:from|to)|copy\s+(?:from|to)|diff\s+--git)\s+|\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s*)(?P<rest>.+)$",
     re.MULTILINE,
 )
+
+
+def _clean_patch_header_path(raw: str, strip_prefix: str = "") -> str:
+    cand = str(raw or "").strip().split("\t", 1)[0].strip()
+    if len(cand) >= 2 and cand[0] == cand[-1] and cand[0] in ('"', "'"):
+        cand = cand[1:-1]
+        cand = cand.replace('\\"', '"').replace("\\'", "'").replace("\\\\", "\\")
+    cand = cand.strip().replace("\\", "/")
+    if strip_prefix and cand.startswith(strip_prefix):
+        cand = cand[len(strip_prefix):]
+    if not cand or cand == "/dev/null":
+        return ""
+    return cand
 
 
 def _target(args: dict) -> str:
@@ -301,9 +314,36 @@ def _extract_all_targets(args: dict) -> list[str]:
         pval = args.get(pkey)
         if isinstance(pval, str) and pval.strip():
             for m in _PATCH_FILE_HEADER_RE.finditer(pval):
-                cand = m.group(1).strip().split("\t", 1)[0].strip()
-                if cand and cand != "/dev/null":
-                    targets.append(cand.replace("\\", "/"))
+                kind = m.group("kind").strip().lower()
+                rest = m.group("rest")
+                if kind.startswith("diff"):
+                    norm_rest = re.sub(r'\\(?!["\'\\])', "/", rest.strip())
+                    try:
+                        parts = shlex.split(norm_rest, posix=True)
+                    except ValueError:
+                        parts = norm_rest.split()
+                    if len(parts) >= 2:
+                        for idx, part in enumerate(parts):
+                            pref = "a/" if idx == 0 else ("b/" if idx == 1 else "")
+                            cleaned = _clean_patch_header_path(part, pref)
+                            if cleaned:
+                                targets.append(cleaned)
+                    else:
+                        cleaned = _clean_patch_header_path(rest)
+                        if cleaned:
+                            targets.append(cleaned)
+                elif kind.startswith("---"):
+                    cleaned = _clean_patch_header_path(rest, "a/")
+                    if cleaned:
+                        targets.append(cleaned)
+                elif kind.startswith("+++"):
+                    cleaned = _clean_patch_header_path(rest, "b/")
+                    if cleaned:
+                        targets.append(cleaned)
+                else:
+                    cleaned = _clean_patch_header_path(rest)
+                    if cleaned:
+                        targets.append(cleaned)
     return list(dict.fromkeys(targets))
 
 
@@ -399,7 +439,7 @@ def _main() -> None:
         name, args = _tool_name_and_args(payload)
         is_side_question = _is_side_question_payload(payload)
         if is_side_question:
-            if name in WRITE_TOOLS or name in SUBAGENT_TOOLS or name == "generate_image" or name.startswith(("schedules:", "mcp_", "browser_")) or name in ("call_mcp_tool", "mcp_tool"):
+            if name in WRITE_TOOLS or name in SUBAGENT_TOOLS or name in ("generate_image", "swarm") or name.startswith(("schedules:", "mcp_", "browser_")) or name in ("call_mcp_tool", "mcp_tool"):
                 _self.emit(
                     "deny",
                     "SIDE_QUESTION_READ_ONLY_BOUNDARY: `/btw` side-question tabs are strictly read-only; ask in the main conversation to mutate files, invoke subagents, or call MCP tools.",
@@ -764,6 +804,47 @@ def _main() -> None:
         if name in ("view_file", "read_file", "read", "read_url_content", "search_web", "read_resource", "list_resources", "ask_question"):
             if name == "search_web" and _self._enforce_search_web_parallel_cap(conversation or lead_conv):
                 return
+            if name == "read_url_content":
+                from urllib.parse import urlsplit
+                from integrations.external_write_policy import sensitive_values as _url_secrets
+                if _url_secrets([args]):
+                    _self.emit(
+                        "deny",
+                        "read_url_content cannot send credential or secret material in URL or arguments.",
+                        tool=name,
+                        reason_code="SENSITIVE_EXTERNAL_UPLOAD",
+                    )
+                    return
+                url_val = str(args.get("Url") or args.get("url") or args.get("Uri") or args.get("uri") or "").strip()
+                if url_val:
+                    try:
+                        parsed_url = urlsplit(url_val)
+                    except ValueError:
+                        _self.emit(
+                            "deny",
+                            "read_url_content received a malformed URL; only valid http:// and https:// URLs are allowed.",
+                            tool=name,
+                            reason_code="PROTECTED_PATH",
+                        )
+                        return
+                    scheme = (parsed_url.scheme or "").lower()
+                    host = (parsed_url.hostname or "").lower()
+                    if scheme not in {"http", "https"}:
+                        _self.emit(
+                            "deny",
+                            "read_url_content only permits http:// and https:// URLs; local file:// and non-HTTP schemes are blocked.",
+                            tool=name,
+                            reason_code="PROTECTED_PATH",
+                        )
+                        return
+                    if host in {"169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "metadata.goog"}:
+                        _self.emit(
+                            "deny",
+                            "read_url_content cannot access cloud instance metadata endpoints.",
+                            tool=name,
+                            reason_code="SECRET_READ_BLOCKED",
+                        )
+                        return
             if name == "read_resource":
                 from integrations.external_write_policy import sensitive_values as _res_secrets
                 res_uri = str(args.get("Uri") or args.get("uri") or args.get("Path") or args.get("path") or _target(args) or "").strip()
