@@ -14565,66 +14565,92 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
             self.assertEqual("speed-conv-1", active_conv.get("conversation_id"))
             self.assertEqual(2, active_conv.get("hook_calls"))
 
-            # Verify binary-stat-validated persistent cache and mock override for _toolchain_versions().
-            fake_bin = base / "fake-bin"
-            fake_bin.mkdir(parents=True)
-            log_file = base / "spawns.log"
+            # Verify cross-platform binary-stat-validated persistent cache and mock override for _toolchain_versions().
             tmp_cache_dir = base / "cache"
             tmp_cache_dir.mkdir(parents=True)
-
-            java_script = fake_bin / "java"
-            git_script = fake_bin / "git"
-            java_script.write_bytes(
-                (
-                    "#!/bin/sh\n"
-                    f'echo java >> "{log_file}"\n'
-                    'echo \'openjdk version "17.0.9" 2023-10-17\' >&2\n'
-                ).encode("utf-8")
-            )
-            git_script.write_bytes(
-                (
-                    "#!/bin/sh\n"
-                    f'echo git >> "{log_file}"\n'
-                    'echo "git version 2.99.1"\n'
-                ).encode("utf-8")
-            )
-            os.chmod(java_script, 0o755)
-            os.chmod(git_script, 0o755)
-
-            with (
-                mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}),
-                mock.patch("delivery_manifest.tempfile.gettempdir", return_value=str(tmp_cache_dir)),
-            ):
-                delivery_manifest._toolchain_versions.cache_clear()
-                v1 = delivery_manifest._toolchain_versions()
-                self.assertEqual("git version 2.99.1", v1["git"])
-                self.assertIn("17.0.9", v1["java"])
-                self.assertEqual(2, len(log_file.read_text(encoding="utf-8").splitlines()))
-
-                delivery_manifest._toolchain_versions.cache_clear()
-                v2 = delivery_manifest._toolchain_versions()
-                self.assertEqual(v1, v2)
-                self.assertEqual(2, len(log_file.read_text(encoding="utf-8").splitlines()))
-
-                git_script.write_bytes(
-                    (
-                        "#!/bin/sh\n"
-                        f'echo git >> "{log_file}"\n'
-                        'echo "git version 2.99.2-updated"\n'
-                    ).encode("utf-8")
-                )
-                os.chmod(git_script, 0o755)
-                delivery_manifest._toolchain_versions.cache_clear()
-                v3 = delivery_manifest._toolchain_versions()
-                self.assertEqual("git version 2.99.2-updated", v3["git"])
-                self.assertEqual(4, len(log_file.read_text(encoding="utf-8").splitlines()))
-
-                fake_proc = subprocess.CompletedProcess(args=["fake"], returncode=0, stdout="git version mocked\n", stderr="java mocked\n")
-                with mock.patch.object(delivery_manifest.subprocess, "run", return_value=fake_proc):
+            try:
+                with mock.patch("delivery_manifest.tempfile.gettempdir", return_value=str(tmp_cache_dir)):
                     delivery_manifest._toolchain_versions.cache_clear()
-                    v4 = delivery_manifest._toolchain_versions()
-                    self.assertEqual("git version mocked", v4["git"])
-                    self.assertEqual("java mocked", v4["java"])
+                    v_real = delivery_manifest._toolchain_versions()
+                    cache_files = list(tmp_cache_dir.glob("android-harness-toolchain-v1-*.json"))
+                    self.assertEqual(1, len(cache_files), cache_files)
+                    cache_doc = json.loads(cache_files[0].read_text(encoding="utf-8"))
+                    self.assertTrue(cache_doc.get("key"))
+                    self.assertEqual(v_real, cache_doc.get("versions"))
+
+                    cache_doc["versions"]["git"] = "git version cached-sentinel"
+                    cache_files[0].write_bytes(json.dumps(cache_doc).encode("utf-8"))
+                    delivery_manifest._toolchain_versions.cache_clear()
+                    v_cached = delivery_manifest._toolchain_versions()
+                    self.assertEqual("git version cached-sentinel", v_cached["git"])
+
+                    with mock.patch.object(delivery_manifest, "_binary_stat_signature", return_value="changed-binary-stat"):
+                        delivery_manifest._toolchain_versions.cache_clear()
+                        v_invalidated = delivery_manifest._toolchain_versions()
+                        self.assertEqual(v_real["git"], v_invalidated["git"])
+
+                    fake_proc = subprocess.CompletedProcess(args=["fake"], returncode=0, stdout="git version mocked\n", stderr="java mocked\n")
+                    with mock.patch.object(delivery_manifest.subprocess, "run", return_value=fake_proc):
+                        delivery_manifest._toolchain_versions.cache_clear()
+                        v_mocked = delivery_manifest._toolchain_versions()
+                        self.assertEqual("git version mocked", v_mocked["git"])
+                        self.assertEqual("java mocked", v_mocked["java"])
+
+                if os.name != "nt":
+                    fake_bin = base / "fake-bin"
+                    fake_bin.mkdir(parents=True)
+                    log_file = base / "spawns.log"
+                    posix_cache_dir = base / "posix-cache"
+                    posix_cache_dir.mkdir(parents=True)
+
+                    java_script = fake_bin / "java"
+                    git_script = fake_bin / "git"
+                    java_script.write_bytes(
+                        (
+                            "#!/bin/sh\n"
+                            f'echo java >> "{log_file}"\n'
+                            'echo \'openjdk version "17.0.9" 2023-10-17\' >&2\n'
+                        ).encode("utf-8")
+                    )
+                    git_script.write_bytes(
+                        (
+                            "#!/bin/sh\n"
+                            f'echo git >> "{log_file}"\n'
+                            'echo "git version 2.99.1"\n'
+                        ).encode("utf-8")
+                    )
+                    os.chmod(java_script, 0o755)
+                    os.chmod(git_script, 0o755)
+
+                    with (
+                        mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}),
+                        mock.patch("delivery_manifest.tempfile.gettempdir", return_value=str(posix_cache_dir)),
+                    ):
+                        delivery_manifest._toolchain_versions.cache_clear()
+                        v1 = delivery_manifest._toolchain_versions()
+                        self.assertEqual("git version 2.99.1", v1["git"])
+                        self.assertIn("17.0.9", v1["java"])
+                        self.assertEqual(2, len(log_file.read_text(encoding="utf-8").splitlines()))
+
+                        delivery_manifest._toolchain_versions.cache_clear()
+                        v2 = delivery_manifest._toolchain_versions()
+                        self.assertEqual(v1, v2)
+                        self.assertEqual(2, len(log_file.read_text(encoding="utf-8").splitlines()))
+
+                        git_script.write_bytes(
+                            (
+                                "#!/bin/sh\n"
+                                f'echo git >> "{log_file}"\n'
+                                'echo "git version 2.99.2-updated"\n'
+                            ).encode("utf-8")
+                        )
+                        os.chmod(git_script, 0o755)
+                        delivery_manifest._toolchain_versions.cache_clear()
+                        v3 = delivery_manifest._toolchain_versions()
+                        self.assertEqual("git version 2.99.2-updated", v3["git"])
+                        self.assertEqual(4, len(log_file.read_text(encoding="utf-8").splitlines()))
+            finally:
+                delivery_manifest._toolchain_versions.cache_clear()
 
 
 if __name__ == "__main__":
