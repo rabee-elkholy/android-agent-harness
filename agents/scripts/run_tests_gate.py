@@ -1272,8 +1272,128 @@ def run_test_tasks(tasks: list[str], extra: list[str]) -> tuple[int, dict]:
     return code, outcome
 
 
+def _regression_to_gradle_pattern(test_name: str) -> str | None:
+    """Convert a JUnit `pkg.Class#method` identifier into a safe Gradle `--tests` filter pattern."""
+    raw = str(test_name or "").strip()
+    if not raw:
+        return None
+    cls_name, sep, method_name = raw.partition("#")
+    cls_name = cls_name.strip()
+    if not cls_name or cls_name.startswith("-") or not _SAFE_TEST_FILTER_RE.fullmatch(cls_name):
+        return None
+    if sep and method_name:
+        if re.fullmatch(r"[A-Za-z0-9_$]+", method_name):
+            cand = f"{cls_name}.{method_name}"
+            if _SAFE_TEST_FILTER_RE.fullmatch(cand):
+                return cand
+        return cls_name
+    return cls_name
+
+
+def _collapse_retry_patterns(
+    regressions: list[str],
+    *,
+    max_patterns: int = 12,
+    max_chars: int = 2000,
+) -> list[str] | None:
+    """Deduplicate and bound failing test patterns, collapsing to classes before falling back to None."""
+    if not regressions:
+        return None
+    mapped: list[str] = []
+    seen: set[str] = set()
+    class_level: set[str] = set()
+    for reg in regressions:
+        pat = _regression_to_gradle_pattern(reg)
+        if pat is None:
+            return None
+        if "." in pat and "#" not in str(reg):
+            class_level.add(pat)
+        elif "#" in str(reg):
+            cls_part = str(reg).partition("#")[0].strip()
+            if pat == cls_part:
+                class_level.add(cls_part)
+    for reg in regressions:
+        pat = _regression_to_gradle_pattern(reg)
+        if pat is None:
+            return None
+        cls_part = str(reg).partition("#")[0].strip()
+        if cls_part in class_level:
+            pat = cls_part
+        if pat not in seen:
+            seen.add(pat)
+            mapped.append(pat)
+    if len(mapped) <= max_patterns and sum(len(p) for p in mapped) <= max_chars:
+        return mapped
+    cls_only: list[str] = []
+    seen_cls: set[str] = set()
+    for reg in regressions:
+        cls_part = str(reg).partition("#")[0].strip()
+        if not cls_part or cls_part.startswith("-") or not _SAFE_TEST_FILTER_RE.fullmatch(cls_part):
+            return None
+        if cls_part not in seen_cls:
+            seen_cls.add(cls_part)
+            cls_only.append(cls_part)
+    if len(cls_only) <= max_patterns and sum(len(p) for p in cls_only) <= max_chars:
+        return cls_only
+    return None
+
+
+def _build_targeted_retry_plan(
+    repo: Path,
+    tasks: list[str],
+    regressions: list[str],
+) -> list[tuple[str, list[str]]]:
+    """Build per-task `--rerun-tasks` retry args scoped to failing `--tests` patterns (never `--no-build-cache`)."""
+    if not tasks:
+        return []
+    if len(tasks) == 1:
+        patterns = _collapse_retry_patterns(regressions)
+        extra = ["--rerun-tasks"]
+        if patterns:
+            for pat in patterns:
+                extra.extend(["--tests", pat])
+        return [(tasks[0], extra)]
+    reg_set = {str(r) for r in regressions if r}
+    plan: list[tuple[str, list[str]]] = []
+    for task_name in tasks:
+        task_regs = [
+            str(item.get("test_name") or "")
+            for item in collect_task_failures(repo, task_name)
+            if str(item.get("test_name") or "") in reg_set
+        ]
+        if not task_regs:
+            continue
+        patterns = _collapse_retry_patterns(task_regs)
+        extra = ["--rerun-tasks"]
+        if patterns:
+            for pat in patterns:
+                extra.extend(["--tests", pat])
+        plan.append((task_name, extra))
+    if not plan:
+        return [(task_name, ["--rerun-tasks"]) for task_name in tasks]
+    return plan
+
+
+def _format_fast_retry_command(regressions: list[str], *, max_classes: int = 3) -> str:
+    """Return a targeted `harness.py test --tests ...` command for quick iteration on failing classes."""
+    classes: list[str] = []
+    seen: set[str] = set()
+    for reg in regressions:
+        cls_name = str(reg or "").partition("#")[0].strip()
+        if not cls_name or cls_name.startswith("-") or not _SAFE_TEST_FILTER_RE.fullmatch(cls_name):
+            continue
+        if cls_name not in seen:
+            seen.add(cls_name)
+            classes.append(cls_name)
+            if len(classes) >= max_classes:
+                break
+    if not classes:
+        return ""
+    return "python .agents/harness.py test " + " ".join(f"--tests {c}" for c in classes)
+
+
 def diagnose_new_failures(repo, tasks, detail, data, identity, baseline, task_start, head):
-    """One fresh diagnostic retry. A recovered test is suspected flaky, never a clean PASS."""
+    """One fresh diagnostic retry scoped to failing tests. A recovered test is suspected flaky, never a clean PASS."""
     first = dict(data)
     first['failure_fingerprints'] = [
         {'test_name': item['test_name'], 'fingerprint': item['fingerprint']}
@@ -1286,14 +1406,41 @@ def diagnose_new_failures(repo, tasks, detail, data, identity, baseline, task_st
         return False, 'Test execution inputs changed or are unavailable; diagnostic retry was not run', {
             **data, 'status': 'FAIL', 'exit_code': 1, 'attempts': attempts, 'suspected_flaky': []}
 
-    reports_before = report_signatures(repo, tasks)
-    live_print('[*] Retrying the selected unit-test tasks once for diagnosis; the first failure remains blocking.')
-    retry_code, retry_outcome = run_test_tasks(tasks, ['--rerun-tasks', '--no-build-cache'])
+    regressions = list(data.get('new_regressions') or [])
+    retry_plan = _build_targeted_retry_plan(repo, tasks, regressions)
+    retry_tasks = [task_name for task_name, _ in retry_plan]
+    reports_before = report_signatures(repo, retry_tasks)
+    scoped_tests = [
+        extra[i + 1]
+        for _, extra in retry_plan
+        for i, tok in enumerate(extra[:-1])
+        if tok == "--tests"
+    ]
+    if scoped_tests:
+        preview = ", ".join(scoped_tests[:4]) + (f" (+{len(scoped_tests) - 4} more)" if len(scoped_tests) > 4 else "")
+        live_print(f"[*] Retrying {len(regressions)} failing test(s) once for diagnosis (--tests {preview}); the first failure remains blocking.")
+    else:
+        live_print('[*] Retrying the selected unit-test tasks once for diagnosis; the first failure remains blocking.')
+    if len(retry_plan) == 1:
+        retry_code, retry_outcome = run_test_tasks([retry_plan[0][0]], retry_plan[0][1])
+    else:
+        retry_code, retry_attributable, retry_outcome = 0, True, {}
+        for retry_task, retry_extra in retry_plan:
+            item_code, item_outcome = run_test_tasks([retry_task], retry_extra)
+            if item_code == EXIT_ENV:
+                retry_code, retry_outcome = item_code, item_outcome
+                break
+            if item_code:
+                retry_code = retry_code or item_code
+                retry_attributable = retry_attributable and bool(item_outcome.get('test_failure_only'))
+                retry_outcome.update(item_outcome)
+        if retry_code and retry_code != EXIT_ENV:
+            retry_outcome['test_failure_only'] = retry_attributable
     _ok, retry_detail, retry_data = evaluate_unit_test_execution(
-        repo, tasks, retry_code, reports_before, retry_outcome, baseline, task_start, capture_cases=True)
+        repo, retry_tasks, retry_code, reports_before, retry_outcome, baseline, task_start, capture_cases=True)
     retry_data['failure_fingerprints'] = [
         {'test_name': item['test_name'], 'fingerprint': item['fingerprint']}
-        for item in collect_task_failures(repo, tasks)
+        for item in collect_task_failures(repo, retry_tasks)
         if retry_data.get('test_outcomes', {}).get(item['test_name']) == 'FAIL']
     attempts.append(dict(retry_data, detail=retry_detail))
     if execution_identity(repo) != identity:
@@ -1338,7 +1485,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--diagnose-flaky", action="store_true",
-        help="Force a second --rerun-tasks --no-build-cache diagnostic retry even during IMPLEMENTING",
+        help="Force a second --rerun-tasks diagnostic retry scoped to failing tests even during IMPLEMENTING",
     )
     parser.add_argument("--repo", default=None, help="Optional repository root override")
     parser.add_argument("--task-id", "--task", dest="task_id_opt", default="", help="Optional task ID")
@@ -1748,6 +1895,10 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
         if t_key and t_key not in failure_causes and item.get("message"):
             failure_causes[t_key] = _compact_failure_cause(str(item.get("message") or ""))
     scope_hints = _scope_hint_lines(REPO, coverage_plan, data.get("new_regressions") or [])
+    if not ok and not test_filters and data.get("new_regressions"):
+        fast_cmd = _format_fast_retry_command(data.get("new_regressions") or [])
+        if fast_cmd:
+            scope_hints.append((f"[FAST-RETRY] Iterate on failing test class(es) quickly with: {fast_cmd}", False))
     for text, is_error in verdict_lines(
         ok, detail, code, data.get("new_regressions", []), data.get("task_start_ignored"),
         failure_causes=failure_causes, extra_hints=scope_hints,

@@ -585,6 +585,105 @@ def get_touched_string_keys(repo: Path) -> tuple[dict[Path, set[str]], bool]:
     return touched_by_base, any_changed
 
 
+_PREVIEW_ANNOTATION_RE = re.compile(
+    r"@(?:[A-Za-z0-9_.]+\.)?[A-Za-z0-9_]*Preview[A-Za-z0-9_]*\b"
+)
+_PREVIEW_DECL_RESET_RE = re.compile(
+    r"^(?:(?:public|internal|private|protected|abstract|open|sealed|data|enum|value|annotation|inline|expect|actual)\s+)*"
+    r"(?:class|interface|object|val|var)\b"
+)
+_PREVIEW_FUN_TOKEN_RE = re.compile(r"\bfun\b")
+
+
+def _preview_function_lines(content: str, *, is_preview_file: bool = False) -> set[int]:
+    """Return 1-based line numbers belonging to `@Preview*` functions (or whole `*Preview*.kt` files)."""
+    if "Preview" not in content:
+        return set()
+    from _source_text import mask_comments_and_strings
+
+    masked = mask_comments_and_strings(content)
+    masked_lines = masked.splitlines()
+    if is_preview_file and _PREVIEW_ANNOTATION_RE.search(masked):
+        return set(range(1, len(masked_lines) + 1))
+
+    preview_lines: set[int] = set()
+    brace_depth = 0
+    paren_depth = 0
+    pending_preview = False
+    in_preview_fn = False
+    fn_phase = ""
+    fn_base_brace = 0
+    saw_sig_parens = False
+
+    def _scan_fn_chars(seg: str) -> None:
+        nonlocal brace_depth, paren_depth, in_preview_fn, fn_phase, saw_sig_parens
+        for ch in seg:
+            if fn_phase == "SIGNATURE":
+                if ch == "(":
+                    paren_depth += 1
+                    saw_sig_parens = True
+                elif ch == ")":
+                    paren_depth = max(0, paren_depth - 1)
+                elif ch == "{":
+                    if paren_depth == 0 and saw_sig_parens:
+                        fn_phase = "BLOCK_BODY"
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                elif ch == "=" and paren_depth == 0 and saw_sig_parens and brace_depth == fn_base_brace:
+                    fn_phase = "EXPR_BODY"
+            else:
+                if ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    paren_depth = max(0, paren_depth - 1)
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                    if fn_phase == "BLOCK_BODY" and brace_depth <= fn_base_brace:
+                        in_preview_fn = False
+                        fn_phase = ""
+                        return
+
+    for ln, m_line in enumerate(masked_lines, 1):
+        s = m_line.strip()
+        if in_preview_fn:
+            preview_lines.add(ln)
+            _scan_fn_chars(m_line)
+            if in_preview_fn and fn_phase == "EXPR_BODY":
+                if brace_depth <= fn_base_brace and paren_depth == 0 and not s.endswith(("=", "(", ",", "+", ".", "?:", "->")):
+                    in_preview_fn = False
+                    fn_phase = ""
+            continue
+
+        if brace_depth <= 1 and _PREVIEW_ANNOTATION_RE.search(m_line):
+            pending_preview = True
+
+        if pending_preview and paren_depth == 0:
+            m_fun = _PREVIEW_FUN_TOKEN_RE.search(m_line)
+            if m_fun:
+                pending_preview = False
+                in_preview_fn = True
+                fn_phase = "SIGNATURE"
+                fn_base_brace = brace_depth
+                saw_sig_parens = False
+                preview_lines.add(ln)
+                _scan_fn_chars(m_line[m_fun.end():])
+                if in_preview_fn and fn_phase == "EXPR_BODY":
+                    if brace_depth <= fn_base_brace and paren_depth == 0 and not s.endswith(("=", "(", ",", "+", ".", "?:", "->")):
+                        in_preview_fn = False
+                        fn_phase = ""
+                continue
+            if s and not s.startswith("@") and _PREVIEW_DECL_RESET_RE.match(s):
+                pending_preview = False
+
+        brace_depth = max(0, brace_depth + m_line.count("{") - m_line.count("}"))
+        paren_depth = max(0, paren_depth + m_line.count("(") - m_line.count(")"))
+
+    return preview_lines
+
+
 def check_hardcoded_strings(
     files: list[Path],
     lines_map: dict[Path, set[int] | None] | None = None,
@@ -607,11 +706,18 @@ def check_hardcoded_strings(
             continue
 
         modified_lines = lines_map.get(path) if lines_map else None
+        preview_lines = (
+            _preview_function_lines(content, is_preview_file=path.stem.endswith(("Preview", "Previews")))
+            if path.suffix == ".kt"
+            else set()
+        )
         in_triple_string = False
         content_lines = content.splitlines()
 
         for i, line in enumerate(content_lines, 1):
             if modified_lines is not None and i not in modified_lines:
+                continue
+            if preview_lines and i in preview_lines:
                 continue
 
             stripped = line.strip()

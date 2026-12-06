@@ -441,6 +441,29 @@ def run_steps(
             timings.append({"step": code, "duration_seconds": round(time.monotonic() - started, 3), "exit_code": exit_code})
             if exit_code:
                 reason_msg = "The step failed. Diagnose its output; no later step was executed."
+                if code == "RUN_UNIT_TESTS":
+                    try:
+                        from _gate_results import read_gate_result
+                        from workflow import state_root
+                        ut_res = read_gate_result("unit_tests", results_dir_override=state_root(repo) / "results") or {}
+                        ut_regs = list(ut_res.get("new_regressions") or [])
+                        ut_detail = str(ut_res.get("detail") or "")
+                        if ut_regs:
+                            from run_tests_gate import _format_fast_retry_command
+                            fast_cmd = _format_fast_retry_command(ut_regs)
+                            if fast_cmd:
+                                summary["fast_retry_command"] = fast_cmd
+                                reason_msg += (
+                                    f" After `task resume`, iterate quickly on the failing test(s) with `{fast_cmd}` "
+                                    "before re-running verify-steps."
+                                )
+                        elif "compile error" in ut_detail.lower():
+                            reason_msg += (
+                                " Compile error detected: after `task resume`, verify the fix quickly with a targeted "
+                                "`python .agents/harness.py test --tests <TestClass>` run before re-running verify-steps."
+                            )
+                    except (ImportError, OSError, ValueError, ValidationError):
+                        pass
                 web_active = (tdir / "web-relay-receipt.json").is_file() or (tdir / "latest-web-pack.json").is_file()
                 if not web_active:
                     try:

@@ -7,6 +7,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -348,8 +350,14 @@ def _strip_kotlin_comments_keep_templates(text: str) -> str:
     return "".join(out)
 
 
+_PREVIEW_ANNOTATION_RE = re.compile(
+    r"@(?:[A-Za-z0-9_.]+\.)?[A-Za-z0-9_]*Preview[A-Za-z0-9_]*\b"
+)
+_PREVIEW_FUN_NAME_RE = re.compile(
+    r"(?:Previews?|Preview(?:Ar|En|Rtl|Ltr|Dark|Light|Loading|Empty|Error|Content)+(?:_\w+)?)$"
+)
 _UNUSED_SKIP_ANNOTATIONS_RE = re.compile(
-    r"@(?:Preview|DualLocalePreviews|MultiLocalePreviews|PreviewLightDark|BindingAdapter|Subscribe|JavascriptInterface|Keep|Provides|Binds|IntoSet|IntoMap|Test|Before|After|BeforeEach|AfterEach|ParameterizedTest)\b"
+    r"@(?:[A-Za-z0-9_.]+\.)?(?:[A-Za-z0-9_]*Preview[A-Za-z0-9_]*|BindingAdapter|Subscribe|JavascriptInterface|Keep|Provides|Binds|IntoSet|IntoMap|Test|Before|After|BeforeEach|AfterEach|ParameterizedTest)\b"
 )
 _SUPPRESS_UNUSED_RE = re.compile(
     r'@Suppress\s*\([^)]*(?:UNUSED_PARAMETER|UnusedPrivateMember|UnusedPrivateClass|"unused")',
@@ -652,7 +660,7 @@ def _find_unused_intra_file_code(
         decl_line = offset_to_line(m_pf.start(1))
         if not in_scope(decl_line):
             continue
-        if fn_name.endswith(("Preview", "Previews")) or fn_name in {
+        if _PREVIEW_FUN_NAME_RE.search(fn_name) or fn_name in {
             "readResolve", "writeReplace", "writeObject", "readObject",
             "unusedHelper", "_vmKeep", "_signInKeep",
         }:
@@ -661,7 +669,7 @@ def _find_unused_intra_file_code(
         if re.search(r"\boperator\b", stmt_pre):
             continue
         ann_ctx = header_annotations(decl_line)
-        if _UNUSED_SKIP_ANNOTATIONS_RE.search(ann_ctx) or _SUPPRESS_UNUSED_RE.search(ann_ctx):
+        if _UNUSED_SKIP_ANNOTATIONS_RE.search(ann_ctx) or _PREVIEW_ANNOTATION_RE.search(ann_ctx) or _SUPPRESS_UNUSED_RE.search(ann_ctx):
             continue
         rest_file = tmpl_text[:m_pf.start(1)] + " " + tmpl_text[m_pf.end(1):]
         if not re.search(rf"(?:\b{re.escape(fn_name)}\b|`{re.escape(fn_name)}`)", rest_file):
@@ -1190,7 +1198,7 @@ def lint_file(file_path: Path, modified_lines: set[int] | None = None) -> list[d
                         ),
                     })
             else:
-                if not PREVIEW_EN.search(preview_search_text) and "@Preview" not in preview_search_text:
+                if not PREVIEW_EN.search(preview_search_text) and not _PREVIEW_ANNOTATION_RE.search(preview_search_text):
                     issues.append({
                         "file": str(file_path),
                         "line": 1,
@@ -1790,7 +1798,7 @@ def find_missing_architectural_kdoc(
 
 
 _FRAMEWORK_ENTRY_ANNOTATIONS_RE = re.compile(
-    r"@(?:Preview|DualLocalePreviews|MultiLocalePreviews|PreviewLightDark|HiltAndroidApp|AndroidEntryPoint|"
+    r"@(?:[A-Za-z0-9_.]+\.)?(?:[A-Za-z0-9_]*Preview[A-Za-z0-9_]*|HiltAndroidApp|AndroidEntryPoint|"
     r"HiltViewModel|Module|InstallIn|EntryPoint|Provides|Binds|IntoSet|IntoMap|Inject|Entity|Dao|Database|"
     r"TypeConverter|Query|Insert|Update|Delete|Upsert|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP|"
     r"Serializable|Parcelize|Keep|BindingAdapter|JavascriptInterface|Subscribe|WorkerThread)\b"
@@ -1849,7 +1857,7 @@ def find_unreferenced_new_declarations(
             in_mod = mod_set is None or ln_1 in mod_set
             if in_mod and paren_depth == 0 and brace_depth in (0, 1):
                 ann_win = "\n".join(raw_lines[max(0, idx_0 - 8):idx_0 + 1])
-                if not (_FRAMEWORK_ENTRY_ANNOTATIONS_RE.search(ann_win) or _SUPPRESS_UNUSED_RE.search(ann_win)):
+                if not (_FRAMEWORK_ENTRY_ANNOTATIONS_RE.search(ann_win) or _PREVIEW_ANNOTATION_RE.search(ann_win) or _SUPPRESS_UNUSED_RE.search(ann_win)):
                     m_t = _PUB_TYPE_DECL_RE.match(c_line)
                     if m_t and brace_depth == 0:
                         kind_kw, sym = m_t.group(1), m_t.group(2)
@@ -1861,7 +1869,7 @@ def find_unreferenced_new_declarations(
                             fn = m_f.group(1)
                             if (
                                 len(fn) >= 3
-                                and not fn.endswith(("Preview", "Previews"))
+                                and not _PREVIEW_FUN_NAME_RE.search(fn)
                                 and fn not in {
                                     "main", "invoke", "equals", "hashCode", "toString", "copy",
                                     "describeContents", "writeToParcel", "createFromParcel", "newArray",
@@ -1880,6 +1888,50 @@ def find_unreferenced_new_declarations(
 
     from _source_text import mask_comments_and_strings
     cand_names = {c["name"] for c in candidates}
+    cand_file_tokens: dict[Path, set[str]] = {}
+    checked_target_res: set[Path] = set()
+    seen_elsewhere: set[str] = set()
+
+    # Phase 1: Check references inside `target_files` (including tests in target_files) before touching the repo.
+    for t_path in target_files:
+        t_res = t_path.resolve()
+        checked_target_res.add(t_res)
+        stxt = file_texts.get(t_path)
+        if stxt is None:
+            try:
+                stxt = t_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        if t_path.suffix == ".kt":
+            stxt = _strip_kotlin_comments_keep_templates(stxt)
+        elif t_path.suffix == ".swift":
+            stxt = mask_comments_and_strings(stxt)
+        matched_here = cand_names & set(_IDENT_TOKEN_RE.findall(stxt))
+        if t_res in {c["file"].resolve() for c in candidates}:
+            cand_file_tokens[t_res] = matched_here
+        elif matched_here:
+            seen_elsewhere.update(matched_here)
+
+    unresolved: list[dict] = []
+    for cand in candidates:
+        sym = cand["name"]
+        c_path = cand["file"]
+        c_res = c_path.resolve()
+        if sym in seen_elsewhere or any(sym in toks for f_res, toks in cand_file_tokens.items() if f_res != c_res):
+            continue
+        raw_c = file_texts.get(c_path, "")
+        tmpl_c_lines = _strip_kotlin_comments_keep_templates(raw_c).splitlines()
+        decl_idx_0 = cand["line"] - 1
+        if 0 <= decl_idx_0 < len(tmpl_c_lines):
+            tmpl_c_lines[decl_idx_0] = re.sub(rf"\b{re.escape(sym)}\b", " ", tmpl_c_lines[decl_idx_0], count=1)
+        rest_same_file = "\n".join(tmpl_c_lines)
+        if re.search(rf"(?:\b{re.escape(sym)}\b|`{re.escape(sym)}`)", rest_same_file):
+            continue
+        unresolved.append(cand)
+
+    if not unresolved:
+        return []
+
     skip = set(SKIP_PARTS)
     all_source_files: list[Path] = []
     for ext in ("*.kt", "*.java", "*.xml", "*.swift"):
@@ -1889,42 +1941,44 @@ def find_unreferenced_new_declarations(
     if len(all_source_files) < 2:
         return []
 
-    seen_elsewhere: set[str] = set()
-    cand_files = {c["file"].resolve() for c in candidates}
-    cand_file_tokens: dict[Path, set[str]] = {}
+    remaining_names = {c["name"] for c in unresolved}
+    cand_re = (
+        re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(remaining_names)) + r")\b")
+        if 0 < len(remaining_names) <= 200
+        else None
+    )
     for sp in all_source_files:
         sp_res = sp.resolve()
+        if sp_res in checked_target_res:
+            continue
         try:
             stxt = sp.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            continue
+        if cand_re is not None and not cand_re.search(stxt):
             continue
         if sp.suffix == ".kt":
             stxt = _strip_kotlin_comments_keep_templates(stxt)
         elif sp.suffix == ".swift":
             stxt = mask_comments_and_strings(stxt)
-        matched_here = cand_names & set(_IDENT_TOKEN_RE.findall(stxt))
-        if sp_res in cand_files:
-            cand_file_tokens[sp_res] = matched_here
-            continue
+        matched_here = remaining_names & set(_IDENT_TOKEN_RE.findall(stxt))
         if matched_here:
             seen_elsewhere.update(matched_here)
+            remaining_names -= matched_here
+            if not remaining_names:
+                break
+            cand_re = (
+                re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(remaining_names)) + r")\b")
+                if len(remaining_names) <= 200
+                else None
+            )
 
     findings: list[dict] = []
-    for cand in candidates:
+    for cand in unresolved:
         sym = cand["name"]
-        c_path: Path = cand["file"]
-        c_res = c_path.resolve()
-        if sym in seen_elsewhere or any(sym in toks for f_res, toks in cand_file_tokens.items() if f_res != c_res):
+        if sym in seen_elsewhere:
             continue
-        raw_c = file_texts.get(c_path, "")
-        tmpl_c_lines = _strip_kotlin_comments_keep_templates(raw_c).splitlines()
-        decl_idx_0 = cand["line"] - 1
-        if 0 <= decl_idx_0 < len(tmpl_c_lines):
-            # Replace only the declaration occurrence on `decl_idx_0`
-            tmpl_c_lines[decl_idx_0] = re.sub(rf"\b{re.escape(sym)}\b", " ", tmpl_c_lines[decl_idx_0], count=1)
-        rest_same_file = "\n".join(tmpl_c_lines)
-        if re.search(rf"(?:\b{re.escape(sym)}\b|`{re.escape(sym)}`)", rest_same_file):
-            continue
+        c_path = cand["file"]
         findings.append({
             "file": str(c_path),
             "line": cand["line"],
@@ -2218,6 +2272,53 @@ def _baseline_line_count(
     return None
 
 
+def _lint_cache_path(repo: Path) -> Path | None:
+    for state_dir in (repo / ".agents" / "state", repo / "agents" / "state"):
+        if state_dir.is_dir():
+            return state_dir / "cache" / "fast-kt-lint-cache.json"
+    return None
+
+
+def _lint_script_signature(*, strict_kdoc: bool) -> str:
+    h = hashlib.sha256()
+    here = Path(__file__).resolve().parent
+    for rel in ("fast_kt_lint.py", "_modules.py", "_product.py"):
+        fp = here / rel
+        if fp.is_file():
+            try:
+                st = fp.stat()
+                h.update(f"{rel}:{st.st_mtime_ns}:{st.st_size};".encode("utf-8"))
+            except OSError:
+                pass
+    h.update(f"locales={sorted(SUPPORTED_LOCALES)};strict_kdoc={int(bool(strict_kdoc))}".encode("utf-8"))
+    return h.hexdigest()[:32]
+
+
+def _dir_siblings_signature(file_path: Path, is_common_main: bool) -> str:
+    h = hashlib.sha256()
+    dirs = [file_path.parent]
+    if is_common_main:
+        android_parallel = Path(
+            re.sub(r"/src/commonMain(?=/|$)", "/src/androidMain", file_path.parent.as_posix(), flags=re.IGNORECASE)
+        )
+        if android_parallel != file_path.parent and android_parallel.is_dir():
+            dirs.append(android_parallel)
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        try:
+            entries = sorted(p for p in d.iterdir() if p.is_file() and p.suffix == ".kt")
+        except OSError:
+            continue
+        for p in entries:
+            try:
+                st = p.stat()
+                h.update(f"{p.as_posix()}:{st.st_mtime_ns}:{st.st_size};".encode("utf-8", errors="replace"))
+            except OSError:
+                continue
+    return h.hexdigest()[:24]
+
+
 def main(argv: list[str] | None = None, *, repo_override: Path | None = None) -> int:
     global REPO
     _saved_repo = REPO
@@ -2284,6 +2385,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     b_file = baseline_dir / rel
                     if b_file.is_file() and p.is_file():
                         modified_lines_map[p] = diff_modified_lines_against_baseline(b_file, p)
+                for p in java_files:
+                    try:
+                        rel = p.resolve().relative_to(eff_repo.resolve()).as_posix()
+                    except ValueError:
+                        continue
+                    b_file = baseline_dir / rel
+                    if b_file.is_file() and p.is_file():
+                        java_lines_map[p] = diff_modified_lines_against_baseline(b_file, p)
+                for p in swift_files:
+                    try:
+                        rel = p.resolve().relative_to(eff_repo.resolve()).as_posix()
+                    except ValueError:
+                        continue
+                    b_file = baseline_dir / rel
+                    if b_file.is_file() and p.is_file():
+                        swift_lines_map[p] = diff_modified_lines_against_baseline(b_file, p)
     elif args.all:
         try:
             from _modules import discover_source_roots
@@ -2397,9 +2514,64 @@ def _main_impl(argv: list[str] | None = None) -> int:
     strict_kdoc = bool(args.strict_kdoc or os.environ.get("HARNESS_STRICT_KDOC") == "1")
     strict_unused = bool(args.strict_unused or os.environ.get("HARNESS_STRICT_UNUSED") == "1")
     eff_scan_repo = eff_repo if args.files else REPO
+
+    cache_path = None if (args.all or os.environ.get("HARNESS_PREFLIGHT_NO_CACHE") == "1") else _lint_cache_path(eff_scan_repo)
+    if cache_path is not None:
+        for _fn in (lint_file, find_missing_architectural_kdoc, check_file_size, find_release_and_lifecycle_advisories):
+            if getattr(_fn, "__module__", "") != __name__ or type(_fn).__module__ == "unittest.mock":
+                cache_path = None
+                break
+    script_sig = _lint_script_signature(strict_kdoc=strict_kdoc) if cache_path is not None else ""
+    cache_entries: dict[str, dict] = {}
+    cache_dirty = False
+    if cache_path is not None and cache_path.is_file():
+        try:
+            loaded_cache = json.loads(cache_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded_cache, dict) and loaded_cache.get("schema_version") == 1 and loaded_cache.get("script_sig") == script_sig:
+                raw_entries = loaded_cache.get("entries")
+                if isinstance(raw_entries, dict):
+                    cache_entries = raw_entries
+        except (OSError, ValueError, TypeError):
+            cache_entries = {}
+
     for path in target_files:
         mod_set = modified_lines_map.get(path)
-        all_issues.extend(lint_file(path, modified_lines=mod_set))
+        base_lines = None if args.all else _baseline_line_count(eff_scan_repo, path, baseline_dir)
+        cache_key = ""
+        cached_hit = False
+        if cache_path is not None:
+            try:
+                rel_key = path.resolve().relative_to(eff_scan_repo.resolve()).as_posix()
+            except ValueError:
+                rel_key = path.as_posix()
+            try:
+                raw_bytes = path.read_bytes()
+            except OSError:
+                raw_bytes = None
+            if raw_bytes is not None:
+                content_sha = hashlib.sha256(raw_bytes).hexdigest()
+                mod_sig = "ALL" if mod_set is None else hashlib.sha256(",".join(str(x) for x in sorted(mod_set)).encode("ascii")).hexdigest()
+                is_cm = "/src/commonmain/" in f"/{path.as_posix().lower()}"
+                sib_sig = _dir_siblings_signature(path, is_cm)
+                cache_key = f"{rel_key}|{content_sha}|{mod_sig}|{base_lines}|{sib_sig}"
+                entry = cache_entries.get(cache_key)
+                if isinstance(entry, dict):
+                    try:
+                        all_issues.extend({**d, "file": str(path)} for d in entry.get("issues") or [])
+                        kdoc_advisories.extend({**d, "file": str(path)} for d in entry.get("kdoc_advisories") or [])
+                        size_advisories.extend({**d, "file": str(path)} for d in entry.get("size_advisories") or [])
+                        release_state_advisories.extend({**d, "file": str(path)} for d in entry.get("release_state_advisories") or [])
+                        cached_hit = True
+                    except (TypeError, AttributeError):
+                        cached_hit = False
+
+        if cached_hit:
+            continue
+
+        file_issues = lint_file(path, modified_lines=mod_set)
+        file_kdoc_adv: list[dict] = []
+        file_size_adv: list[dict] = []
+        file_rs_adv: list[dict] = []
         kt_lines: list[str] | None = None
         kt_raw: str | None = None
         if strict_kdoc or mod_set is None or len(mod_set) > 0 or args.all:
@@ -2409,22 +2581,49 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 if strict_kdoc or (mod_set is not None and len(mod_set) > 0):
                     found_kdoc = find_missing_architectural_kdoc(path, kt_raw, mod_set)
                     if strict_kdoc:
-                        all_issues.extend(found_kdoc)
+                        file_issues.extend(found_kdoc)
                     else:
-                        kdoc_advisories.extend(found_kdoc)
+                        file_kdoc_adv.extend(found_kdoc)
                 if mod_set is None or len(mod_set) > 0 or args.all:
-                    release_state_advisories.extend(find_release_and_lifecycle_advisories(path, kt_raw, mod_set))
+                    file_rs_adv.extend(find_release_and_lifecycle_advisories(path, kt_raw, mod_set))
             except OSError:
                 pass
-        base_lines = None if args.all else _baseline_line_count(eff_scan_repo, path, baseline_dir)
         sz_blocks, sz_advs = check_file_size(
             path,
             kt_lines,
             baseline_line_count=base_lines,
             is_all_mode=args.all,
         )
-        all_issues.extend(sz_blocks)
-        size_advisories.extend(sz_advs)
+        file_issues.extend(sz_blocks)
+        file_size_adv.extend(sz_advs)
+        all_issues.extend(file_issues)
+        kdoc_advisories.extend(file_kdoc_adv)
+        size_advisories.extend(file_size_adv)
+        release_state_advisories.extend(file_rs_adv)
+
+        if cache_path is not None and cache_key:
+            cache_entries[cache_key] = {
+                "issues": file_issues,
+                "kdoc_advisories": file_kdoc_adv,
+                "size_advisories": file_size_adv,
+                "release_state_advisories": file_rs_adv,
+            }
+            cache_dirty = True
+
+    if cache_path is not None and cache_dirty:
+        try:
+            from _vnext_common import atomic_write_json
+            if len(cache_entries) > 500:
+                trimmed_keys = list(cache_entries.keys())[-500:]
+                cache_entries = {k: cache_entries[k] for k in trimmed_keys}
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(cache_path, {
+                "schema_version": 1,
+                "script_sig": script_sig,
+                "entries": cache_entries,
+            })
+        except OSError:
+            pass
     if target_files and not args.all:
         found_unused_decls = find_unreferenced_new_declarations(eff_scan_repo, target_files, modified_lines_map)
         if strict_unused:

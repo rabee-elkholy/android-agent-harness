@@ -14653,6 +14653,371 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
                 delivery_manifest._toolchain_versions.cache_clear()
 
 
+class TestPreflightAndTargetedRetryHardening(unittest.TestCase):
+    """Regression suite for targeted flaky retries, @Preview parity, lint cache, and TEST_ONLY preflight caching."""
+
+    def test_targeted_retry_single_parameterized_multimodule_and_overflow(self):
+        import run_tests_gate as rtg
+
+        self.assertEqual("com.demo.FooTest.bar", rtg._regression_to_gradle_pattern("com.demo.FooTest#bar"))
+        self.assertEqual("com.demo.FooTest", rtg._regression_to_gradle_pattern("com.demo.FooTest#bar[0]"))
+        self.assertEqual("com.demo.FooTest", rtg._regression_to_gradle_pattern("com.demo.FooTest#handles spaces in name"))
+        self.assertIsNone(rtg._regression_to_gradle_pattern("-badFlag"))
+
+        # >12 methods across 2 classes collapse cleanly to 2 class-level filters
+        many_methods = [f"com.demo.Class{i % 2}Test#m{i}" for i in range(15)]
+        self.assertEqual(["com.demo.Class0Test", "com.demo.Class1Test"], rtg._collapse_retry_patterns(many_methods))
+
+        # >12 distinct failing classes fall back to None (unscoped retry)
+        many_classes = [f"com.demo.Class{i}Test#m" for i in range(14)]
+        self.assertIsNone(rtg._collapse_retry_patterns(many_classes))
+
+        self.assertEqual(
+            "python .agents/harness.py test --tests com.demo.AlphaTest --tests com.demo.BetaTest",
+            rtg._format_fast_retry_command(["com.demo.AlphaTest#a", "com.demo.AlphaTest#b", "com.demo.BetaTest#c"]),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "settings.gradle.kts").write_text('include(":core", ":feature")\n', encoding="utf-8")
+            (repo / "core").mkdir()
+            (repo / "feature").mkdir()
+            pass_xml = repo / "core/build/test-results/testDebugUnitTest/TEST-Pass.xml"
+            pass_xml.parent.mkdir(parents=True)
+            pass_xml.write_text('<testsuite tests="1" failures="0" errors="0"><testcase classname="com.demo.CoreTest" name="ok"/></testsuite>', encoding="utf-8")
+            fail_xml = repo / "feature/build/test-results/testDebugUnitTest/TEST-Fail.xml"
+            fail_xml.parent.mkdir(parents=True)
+            fail_xml.write_text(
+                '<testsuite tests="2" failures="1" errors="0">'
+                '<testcase classname="com.demo.FeatTest" name="boom"><failure message="bad">trace</failure></testcase>'
+                '<testcase classname="com.demo.FeatTest" name="param[0]"><failure message="bad2">trace</failure></testcase>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            plan = rtg._build_targeted_retry_plan(
+                repo,
+                [":core:testDebugUnitTest", ":feature:testDebugUnitTest"],
+                ["com.demo.FeatTest#boom", "com.demo.FeatTest#param[0]"],
+            )
+            self.assertEqual(
+                [(":feature:testDebugUnitTest", ["--rerun-tasks", "--tests", "com.demo.FeatTest"])],
+                plan,
+            )
+            for _task, extra in plan:
+                self.assertNotIn("--no-build-cache", extra)
+
+    def test_check_strings_exempts_preview_bodies_and_keeps_production_composables_strict(self):
+        import check_strings
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            src = repo / "shared/src/commonMain/kotlin/com/demo/MetricCard.kt"
+            src.parent.mkdir(parents=True)
+            src.write_text(
+                "package com.demo\n"
+                "@Composable\n"
+                "fun ProdBefore() {\n"
+                '    Text("Hardcoded Before")\n'
+                "}\n\n"
+                '@Preview(name = "Ar", locale = "ar")\n'
+                "@Composable\n"
+                "private fun MetricCardPreviewAr() {\n"
+                '    Text("87 جم }")\n'
+                "}\n\n"
+                "@org.jetbrains.compose.ui.tooling.preview.Preview\n"
+                "@Composable\n"
+                'private fun ExprPreview() = Text("Sample Expr")\n\n'
+                "@PreviewLightDark\n"
+                "@Composable\n"
+                "private fun MultiPreview() {\n"
+                '    Button(onClick = {}) { Text("Preview Button") }\n'
+                "}\n\n"
+                "@Composable\n"
+                "fun ProdAfter() {\n"
+                '    Text("Hardcoded After")\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            findings = check_strings.check_hardcoded_strings([src], repo_root=repo)
+            self.assertEqual(2, len(findings), findings)
+            self.assertIn("Hardcoded Before", findings[0])
+            self.assertIn("Hardcoded After", findings[1])
+
+            preview_file = repo / "shared/src/commonMain/kotlin/com/demo/MetricCardPreview.kt"
+            preview_file.write_text(
+                "package com.demo\n"
+                "@Preview\n"
+                "@Composable\n"
+                'fun CardPreviewOnly() { Text("Demo text") }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual([], check_strings.check_hardcoded_strings([preview_file], repo_root=repo))
+
+    def test_fast_kt_lint_preview_variants_unreferenced_and_per_file_cache(self):
+        import contextlib
+        import io
+        import fast_kt_lint
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "dev@local"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo, check=True)
+
+            comp_dir = repo / "shared/src/commonMain/kotlin/com/demo"
+            comp_dir.mkdir(parents=True)
+            card = comp_dir / "BannerCard.kt"
+            card.write_text(
+                "package com.demo\n"
+                "import androidx.compose.runtime.Composable\n"
+                "@Composable\n"
+                "fun BannerCard() {}\n"
+                "@org.jetbrains.compose.ui.tooling.preview.Preview\n"
+                "@Composable\n"
+                "private fun BannerCardPreviewAr() { BannerCard() }\n"
+                "@Preview\n"
+                "@Composable\n"
+                "fun BannerCardPreviewDark() { BannerCard() }\n",
+                encoding="utf-8",
+            )
+            caller = comp_dir / "HostScreen.kt"
+            caller.write_text(
+                "package com.demo\n"
+                "import androidx.compose.runtime.Composable\n"
+                "@Composable\n"
+                "fun HostScreen() { BannerCard() }\n"
+                "@Preview\n"
+                "@Composable\n"
+                "private fun HostScreenPreview() { HostScreen() }\n",
+                encoding="utf-8",
+            )
+            dead = comp_dir / "OrphanHelper.kt"
+            dead.write_text(
+                "package com.demo\n"
+                "fun orphanDeadFunction(x: Int): Int = x + 1\n",
+                encoding="utf-8",
+            )
+
+            # 1. PreviewAr / PreviewDark / Compose Multiplatform @Preview must not fail or trigger unused advisories
+            self.assertEqual([], fast_kt_lint.lint_file(card))
+            unused = fast_kt_lint.find_unreferenced_new_declarations(
+                repo, [card, caller, dead], {card: None, caller: None, dead: None}
+            )
+            unused_names = {item["symbol"] for item in unused}
+            self.assertEqual({"orphanDeadFunction"}, unused_names)
+
+            # 2. Bare repo (no .agents/state) must never have .agents created by per-file cache
+            buf0 = io.StringIO()
+            with contextlib.redirect_stdout(buf0):
+                rc0 = fast_kt_lint.main([str(card)], repo_override=repo)
+            self.assertEqual(0, rc0, buf0.getvalue())
+            self.assertFalse((repo / ".agents").exists())
+
+            # 3. With .agents/state present, cache hits on second run and invalidates on content or sibling edit
+            (repo / ".agents/state").mkdir(parents=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, fast_kt_lint.main([str(card)], repo_override=repo))
+            cache_file = repo / ".agents/state/cache/fast-kt-lint-cache.json"
+            self.assertTrue(cache_file.is_file())
+            cache_data_1 = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(1, len(cache_data_1["entries"]))
+            key_1 = next(iter(cache_data_1["entries"]))
+
+            # Unchanged second run keeps exact single cache key
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, fast_kt_lint.main([str(card)], repo_override=repo))
+            cache_data_2 = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual([key_1], list(cache_data_2["entries"].keys()))
+
+            # Editing sibling Preview file invalidates directory signature -> adds new key
+            sib_preview = comp_dir / "BannerCardPreview.kt"
+            sib_preview.write_text("package com.demo\n@Preview fun SibPreview() {}\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, fast_kt_lint.main([str(card)], repo_override=repo))
+            cache_data_3 = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(2, len(cache_data_3["entries"]))
+
+    def test_preflight_test_only_cache_diagnostics_and_frozen_policy_reuse(self):
+        import contextlib
+        import io
+        import preflight_check
+        from _vnext_common import atomic_write_json, canonical_sha256
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / ".agents/state/results").mkdir(parents=True)
+            (repo / ".agents/state/tasks/t-1").mkdir(parents=True)
+            (repo / "settings.gradle.kts").write_text('include(":app")\n', encoding="utf-8")
+            app_kt = repo / "app/src/main/java/com/demo/App.kt"
+            app_kt.parent.mkdir(parents=True)
+            app_kt.write_text("package com.demo\nclass App { fun ok(): Int = 1 }\n", encoding="utf-8")
+            res_en = repo / "app/src/main/res/values/strings.xml"
+            res_en.parent.mkdir(parents=True)
+            res_en.write_text('<resources><string name="app_name">Demo</string></resources>\n', encoding="utf-8")
+            res_ar = repo / "app/src/main/res/values-ar/strings.xml"
+            res_ar.parent.mkdir(parents=True)
+            res_ar.write_text('<resources><string name="app_name">تجربة</string></resources>\n', encoding="utf-8")
+            test_kt = repo / "app/src/test/java/com/demo/AppTest.kt"
+            test_kt.parent.mkdir(parents=True)
+            test_kt.write_text("package com.demo\nclass AppTest { fun pass() {} }\n", encoding="utf-8")
+
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "dev@local"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+            # Active approved plan
+            plan_body = {
+                "task_id": "t-1",
+                "status": "IMPLEMENTING",
+                "execution_nonce": "nonce-1",
+                "expected_files": ["app/src/main/java/com/demo/App.kt", "app/src/test/java/com/demo/AppTest.kt"],
+            }
+            plan_sha = canonical_sha256(plan_body)
+            plan_body["plan_sha256"] = plan_sha
+            plan_body["approval"] = {"single_use_nonce": "nonce-1", "plan_sha256": plan_sha}
+            atomic_write_json(repo / ".agents/state/tasks/t-1/plan.json", plan_body)
+            atomic_write_json(repo / ".agents/state/active-task.json", {"task_id": "t-1"})
+            atomic_write_json(repo / ".agents/state/tasks/t-1/preliminary-policy.json", {
+                "gates": ["preflight", "localization", "lint", "unit_tests"],
+            })
+
+            # Dirty production + test files cleanly
+            app_kt.write_text("package com.demo\nclass App { fun ok(): Int = 2 }\n", encoding="utf-8")
+            test_kt.write_text("package com.demo\nclass AppTest { fun pass() { val x = 2 } }\n", encoding="utf-8")
+
+            out1 = io.StringIO()
+            with contextlib.redirect_stdout(out1), contextlib.redirect_stderr(out1):
+                rc1 = preflight_check.main(["--repo", str(repo), "--task-id", "t-1", "--skip-hook-selftest"])
+            self.assertEqual(0, rc1, out1.getvalue())
+            pcache = repo / ".agents/state/cache/preflight-cache.json"
+            self.assertTrue(pcache.is_file())
+
+            # Edit ONLY test_kt cleanly -> must hit TEST_ONLY cache
+            test_kt.write_text("package com.demo\nclass AppTest { fun pass() { val x = 3 } }\n", encoding="utf-8")
+            out2 = io.StringIO()
+            with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(out2):
+                rc2 = preflight_check.main(["--repo", str(repo), "--task-id", "t-1", "--skip-hook-selftest"])
+            self.assertEqual(0, rc2, out2.getvalue())
+            self.assertIn("cached: production files unchanged; TEST_ONLY delta", out2.getvalue())
+
+            # --no-cache bypasses TEST_ONLY cache
+            out_nc = io.StringIO()
+            with contextlib.redirect_stdout(out_nc), contextlib.redirect_stderr(out_nc):
+                rc_nc = preflight_check.main(["--repo", str(repo), "--task-id", "t-1", "--skip-hook-selftest", "--no-cache"])
+            self.assertEqual(0, rc_nc, out_nc.getvalue())
+            self.assertNotIn("cached: production files unchanged", out_nc.getvalue())
+
+            # Introducing a lint violation inside test_kt STILL fails preflight even on TEST_ONLY cache hit!
+            test_kt.write_text(
+                "package com.demo\nclass AppTest { private fun unusedDeadTestHelper() {} }\n",
+                encoding="utf-8",
+            )
+            out3 = io.StringIO()
+            with contextlib.redirect_stdout(out3), contextlib.redirect_stderr(out3):
+                rc3 = preflight_check.main(["--repo", str(repo), "--task-id", "t-1", "--skip-hook-selftest"])
+            self.assertEqual(1, rc3, out3.getvalue())
+            self.assertIn("Kotlin lint", out3.getvalue())
+
+            # Fix test_kt, then break production string parity -> invalidates cache, never writes cache on fail, and fails --json with full diagnostics
+            test_kt.write_text("package com.demo\nclass AppTest { fun pass() { val x = 4 } }\n", encoding="utf-8")
+            lines_extra = "\n".join(f'<string name="k_{i}">Value {i}</string>' for i in range(30))
+            res_en.write_text(f'<resources><string name="app_name">Demo</string>\n{lines_extra}</resources>\n', encoding="utf-8")
+            pcache.unlink(missing_ok=True)
+
+            out4 = io.StringIO()
+            with contextlib.redirect_stdout(out4), contextlib.redirect_stderr(out4):
+                rc4 = preflight_check.main(["--repo", str(repo), "--task-id", "t-1", "--skip-hook-selftest", "--json"])
+            self.assertEqual(1, rc4, out4.getvalue())
+            self.assertFalse(pcache.exists())
+            payload4 = json.loads(out4.getvalue())
+            self.assertEqual("FAIL", payload4["status"])
+            self.assertIn("string parity", payload4["failed_checks"])
+            self.assertIn("1. String parity", payload4["diagnostics"])
+            self.assertGreater(len(payload4["log_tail"].splitlines()), 25)
+
+            # Frozen policy.json reuse skips redundant classify() when task_change_set_sha256 matches current-run.json
+            from delivery_manifest import build_manifest, build_task_manifest
+            res_en.write_text('<resources><string name="app_name">Demo</string></resources>\n', encoding="utf-8")
+            base_man = build_manifest(repo)
+            base_id = {
+                "schema_version": 1,
+                "task_id": "t-1",
+                "repository": base_man["repository"],
+                "base_delivery_snapshot_sha256": base_man["delivery_snapshot_sha256"],
+                "base_change_set_sha256": base_man["change_set_sha256"],
+                "changes": base_man["changes"],
+            }
+            base_payload = {**base_id, "baseline_sha256": canonical_sha256(base_id)}
+            atomic_write_json(repo / ".agents/state/tasks/t-1/task-baseline.json", base_payload)
+            tman = build_task_manifest(repo, base_payload)
+            policy_path = repo / ".agents/state/tasks/t-1/policy.json"
+            atomic_write_json(policy_path, {
+                "gates": ["preflight", "localization", "lint", "unit_tests"],
+                "severity": "LOW",
+                "surfaces": ["BUSINESS_LOGIC"],
+            })
+            harness_ver = (REPO_ROOT / "agents/VERSION").read_text(encoding="utf-8").strip()
+            (repo / ".agents/VERSION").write_text(harness_ver + "\n", encoding="utf-8")
+            plan_body["status"] = "VERIFYING"
+            plan_body["verification_run_id"] = "run-1"
+            plan_sha_v = canonical_sha256({k: v for k, v in plan_body.items() if k not in {"plan_sha256", "approval"}})
+            plan_body["plan_sha256"] = plan_sha_v
+            plan_body["approval"] = {"single_use_nonce": "nonce-1", "plan_sha256": plan_sha_v}
+            atomic_write_json(repo / ".agents/state/tasks/t-1/plan.json", plan_body)
+            atomic_write_json(repo / ".agents/state/tasks/t-1/current-run.json", {
+                "run_id": "run-1",
+                "harness_version": harness_ver,
+                "policy": str(policy_path),
+                "delivery_snapshot_sha256": tman["delivery_snapshot_sha256"],
+                "task_change_set_sha256": tman["task_change_set_sha256"],
+            })
+            with (
+                unittest.mock.patch.object(preflight_check, "classify", side_effect=AssertionError("frozen policy should skip classify")),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc5 = preflight_check.main(["--repo", str(repo), "--task-id", "t-1", "--skip-hook-selftest"])
+            self.assertEqual(0, rc5)
+
+    def test_verification_steps_attaches_fast_retry_command_on_unit_test_failure(self):
+        import contextlib
+        import io
+        import verification_steps
+        from _vnext_common import atomic_write_json
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            tdir = repo / ".agents/state/tasks/t-vs"
+            rdir = repo / ".agents/state/results"
+            tdir.mkdir(parents=True)
+            rdir.mkdir(parents=True)
+            atomic_write_json(tdir / "plan.json", {"task_id": "t-vs", "status": "VERIFYING"})
+            atomic_write_json(repo / ".agents/state/active-task.json", {"task_id": "t-vs"})
+            atomic_write_json(rdir / "unit_tests.json", {
+                "schema_version": 2,
+                "status": "FAIL",
+                "new_regressions": ["com.demo.NutritionHubUiRtlTest#testRtl"],
+            })
+
+            fake_action = {"code": "RUN_UNIT_TESTS", "kind": "HARNESS_COMMAND", "command": "python .agents/harness.py test"}
+            with (
+                unittest.mock.patch("host_continuation.assert_execution_session"),
+                unittest.mock.patch("mutation_guard.active_plan", return_value={"task_id": "t-vs", "status": "VERIFYING"}),
+                unittest.mock.patch("workflow.resolve_next_action", return_value=fake_action),
+                unittest.mock.patch.object(verification_steps, "_dispatch", return_value=1),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                code, summary = verification_steps.run_steps(repo, "t-vs", json_only=True)
+            self.assertEqual(1, code)
+            self.assertEqual("RUN_UNIT_TESTS", summary["failed_step"])
+            self.assertEqual(
+                "python .agents/harness.py test --tests com.demo.NutritionHubUiRtlTest",
+                summary.get("fast_retry_command"),
+            )
+            self.assertIn("iterate quickly", summary["reason"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
