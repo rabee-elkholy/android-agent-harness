@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "android-agent-harness",
   "displayName": "Android Agent Harness",
-  "version": "1.6.4",
+  "version": "1.6.5",
   "description": "Approval-first, evidence-bound engineering governance for AI coding agents on Native Android and Kotlin Multiplatform (KMM / KMP).",
   "author": {
     "name": "Rabee Elkholy",

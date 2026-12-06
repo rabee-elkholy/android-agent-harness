@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.6.5] - 2026-12-05
+
+### Hot-Path Hook, Manifest & Graph Acceleration, Plugin Advisory Mode & Zero-Friction Guards
+
+- **Hot-Path Hook, Manifest & Graph Acceleration (`reviewer_host.py`, `post_tool_reconcile.py`, `_safety/engine.py`, `_safety/path_and_read_guard.py`, `_safety/command_policy.py`, `pre_invocation_reminder.py`, `delivery_manifest.py`, `_graph_core.py`, `agents/harness.py`)**:
+  - Deferred heavy `phase_review`, `review_execution`, `review_orchestrator`, and `delegation_policy` imports inside `reviewer_host.py`, `post_tool_reconcile.py`, `_safety/engine.py`, `_safety/path_and_read_guard.py`, `_safety/command_policy.py`, and `pre_invocation_reminder.py` until active multi-phase review, utility-subagent, task-bridge, or reconciliation state actually exists (preventing eager loading of `change_classifier`, `review_policy`, `phase_review`, `review_orchestrator`, and `task_bridge` on idle/routine tool calls and turns).
+  - Replaced repeated per-call `task_bridge` imports in `_safety/engine.py` with schema-identical `_record_active_conversation_turn_fast` (`active-conversation.json`), and switched `post_tool_reconcile.py` to import `state_root`/`task_dir` from `_vnext_common`.
+  - Added binary-stat-validated cross-process persistent disk caching to `delivery_manifest._toolchain_versions()` (keyed by Python version plus `java` and `git` executable realpath/mtime/size, bypassed whenever `subprocess.run` is mocked) and streamlined `is_delivery_relevant` fast-paths — cutting cold `build_manifest` median runtime from `306.0ms` to `174.0ms` (`-43.1%`), `pre_invocation_reminder` idle turns from `207.4ms` to `155.1ms` (`-25.2%`), and `post_tool_reconcile` fast-path turns from `222.6ms` to `167.0ms` (`-25.0%`).
+  - Eliminated per-file `Path` construction in `_graph_core.GraphEngine.sync` `os.walk` extension checks and avoided eager lock/`inspect` imports on fast read-only CLI dispatch in `agents/harness.py`.
+- **Standalone Plugin Advisory Mode, Browser Brain Previews & Git/GH/Quote-Masking Ergonomics (`_safety/engine.py`, `_safety/path_and_read_guard.py`, `_safety/mcp_guard.py`, `_safety/command_policy.py`, `mutation_guard.py`, `integrations/external_write_policy.py`, `pre_invocation_reminder.py`)**:
+  - Enabled non-blocking standalone Agent Plugin advisory workflow on uninitialized Android repositories (no `.agents/` directory) while preserving universal `.git/`, `.env`, `oauth_creds.json`, and raw secret/mutation boundaries, and updated `pre_invocation_reminder.py` onboarding prompts for advisory mode.
+  - Allowed native browser preview of Antigravity Brain artifact HTML/image previews (`~/.gemini/{jetski,antigravity,...}/brain/...`) via `_is_safe_brain_preview_file` while keeping `.gemini/oauth_creds.json` and `.system_generated/logs/transcript.jsonl` blocked.
+  - Added read-only Git subcommand classification (`git tag`, `git stash list|show`, `git config --get|--list`, `git shortlog`), `gh api` GET / `gh run list|view|watch` read allowances, `.env.example`/`.env.sample`/`.env.template`/`.env.dist` public template exemptions, `pwsh`/`powershell` `-c`/`-command` nested unwrapping, and `_mask_quoted_non_head_args` search-literal protection while keeping `;`-chained `tracker_write` enforcement strict.
+- **Regression & Speed Invariant Gate (`_antigravity_stability_selftest.py`)**:
+  - Added `test_v165_01_friction_ergonomics_and_plugin_advisory_flexibility` and `test_v165_02_hotpath_hook_and_manifest_speed_invariants`.
+
 ## [1.6.4] - 2026-12-05
 
 ### Level-3 Security Boundary, Nested Shell / Patch Hardening & Standalone Plugin `state_root` Isolation
