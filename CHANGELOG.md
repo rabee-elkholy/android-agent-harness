@@ -14,7 +14,7 @@
   - Allowed native browser preview of Antigravity Brain artifact HTML/image previews (`~/.gemini/{jetski,antigravity,...}/brain/...`) via `_is_safe_brain_preview_file` while keeping `.gemini/oauth_creds.json` and `.system_generated/logs/transcript.jsonl` blocked.
   - Added read-only Git subcommand classification (`git tag`, `git stash list|show`, `git config --get|--list`, `git shortlog`), `gh api` GET / `gh run list|view|watch` read allowances, `.env.example`/`.env.sample`/`.env.template`/`.env.dist` public template exemptions, `pwsh`/`powershell` `-c`/`-command` nested unwrapping, and `_mask_quoted_non_head_args` search-literal protection while keeping `;`-chained `tracker_write` enforcement strict.
 - **Regression & Speed Invariant Gate (`_antigravity_stability_selftest.py`)**:
-  - Added `test_v165_01_friction_ergonomics_and_plugin_advisory_flexibility` and `test_v165_02_hotpath_hook_and_manifest_speed_invariants`.
+  - Added `test_v165_01_friction_ergonomics_and_plugin_advisory_flexibility` and cross-platform (Windows & POSIX) `test_v165_02_hotpath_hook_and_manifest_speed_invariants`.
 
 ## [1.6.4] - 2026-12-05
 
