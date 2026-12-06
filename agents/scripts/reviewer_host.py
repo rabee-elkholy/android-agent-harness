@@ -14,7 +14,6 @@ from evidence_store import StateLock
 
 
 def active_reviews(repo: Path):
-    from phase_review import phase_run_file, phase_ledger_file
     root = state_root(repo)
     tasks_dir = root / "tasks"
     if not tasks_dir.is_dir():
@@ -78,6 +77,7 @@ def active_reviews(repo: Path):
             run = read_json(entry / "current-run.json")
             yield run, entry / "review-execution" / str(run["run_id"]) / "ledger.json"
         elif status == "IMPLEMENTING" and has_phase:
+            from phase_review import phase_run_file, phase_ledger_file
             phase = str(read_json(entry / "phase-state.json").get("current_phase_id") or "")
             path = phase_run_file(entry, phase)
             if path.is_file():
@@ -216,7 +216,6 @@ def reviewer_context(repo: Path, execution_id: str, *, bind: bool = False) -> di
             return None
     pending_review = False
     candidates = []
-    from review_execution import pointer_matches
     for run, ledger_path in active_reviews(repo):
         if run.get("review_host") != "antigravity" or not ledger_path.is_file():
             continue
@@ -234,6 +233,7 @@ def reviewer_context(repo: Path, execution_id: str, *, bind: bool = False) -> di
                 candidates.append((run, ledger_path, role, entry, brief_path, expected))
     if candidates and transcript is not None:
         from contextlib import closing
+        from review_execution import pointer_matches
         with closing(identity_messages(transcript)) as messages:
             for content in messages:
                 message = re.search(r'sender=([A-Za-z0-9_/-]+) priority=MESSAGE_PRIORITY_HIGH content=([\s\S]+?)\n</SYSTEM_MESSAGE>', content)

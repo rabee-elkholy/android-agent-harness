@@ -46,6 +46,9 @@ def _developer_instructions_reminder(plan: dict | None = None) -> str:
 
 
 def _bridge_reminder() -> str:
+    st = state_root(REPO)
+    if not (st / "task-bridge.json").is_file() and not (st / "task-bridges.json").is_file():
+        return ""
     try:
         from task_bridge import pending_bridge_reminder
         return pending_bridge_reminder(REPO)
@@ -55,6 +58,8 @@ def _bridge_reminder() -> str:
 
 def _post_subagent_directive(conversation_id: str) -> tuple[str, str]:
     if not conversation_id:
+        return ("", "")
+    if not (state_root(REPO) / "utility-subagents.json").is_file():
         return ("", "")
     try:
         from delegation_policy import pending_post_subagent_directive
@@ -191,12 +196,13 @@ def _is_reviewer_conversation(repo: Path, conversation_id: str, payload: dict | 
             return True
     if not conversation_id:
         return False
-    try:
-        from delegation_policy import utility_subagent_context
-        if utility_subagent_context(repo, conversation_id, bind=False) is not None:
-            return True
-    except (ImportError, OSError, ValueError, KeyError, ValidationError):
-        pass
+    if os.environ.get("HARNESS_UTILITY_AGENT", "").strip() or (state_root(repo) / "utility-subagents.json").is_file():
+        try:
+            from delegation_policy import utility_subagent_context
+            if utility_subagent_context(repo, conversation_id, bind=False) is not None:
+                return True
+        except (ImportError, OSError, ValueError, KeyError, ValidationError):
+            pass
     if _has_subagent_transcript_signature(conversation_id):
         return True
     if _has_fresh_unbound_subagent_spawn(repo, conversation_id):
@@ -286,6 +292,11 @@ def _compact_message() -> str:
     except (ImportError, OSError, ValueError):
         companion_tag = ""
     if not plan:
+        if os.environ.get("HARNESS_PLUGIN_MODE") == "1" and not (REPO / ".agents").is_dir() and not _is_raw_kit_repo(REPO):
+            return (
+                "Android Harness Plugin (advisory mode): `.agents/` is not installed in this repo yet. "
+                "Universal safety guards are active; run `android-harness init` to enable approval-first plan and verification gates."
+            )
         bridge_rem = _bridge_reminder()
         return f"Android Harness: Idle (no active task).{mode_tag} Use `python .agents/harness.py graph` (or `harness-scout-agent` for multi-file sweeps) for discovery.{notes_rem}{companion_tag}{bridge_rem}"
     status = str(plan.get("status") or "UNKNOWN")
@@ -324,6 +335,8 @@ def _current_task_state() -> tuple[str, str]:
 
 def _unchanged_state_message(task_id: str, status: str) -> str:
     if not task_id or status == "IDLE":
+        if os.environ.get("HARNESS_PLUGIN_MODE") == "1" and not (REPO / ".agents").is_dir() and not _is_raw_kit_repo(REPO):
+            return "Android Harness Plugin (advisory mode): `.agents/` not installed; universal safety active."
         return "Android Harness: Idle (no active task)."
     return f"Harness [{task_id}:{status}]: State unchanged; yield plain text (ZERO tool calls) if bg runs, else NEXT_ACTION."
 

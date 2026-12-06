@@ -8,8 +8,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -245,25 +247,28 @@ def assert_no_unresolved_conflicts(
 
 
 def is_delivery_relevant(relative: str) -> bool:
-    rel = _normal_rel(relative)
-    lowered = rel.lower()
-    parts = [part for part in lowered.strip("/").split("/") if part]
+    stripped = _normal_rel(relative).lower().strip("/")
+    if not stripped:
+        return False
+    if stripped.startswith(("agents/state/", "agents/cache/", "audit/")):
+        return False
+    parts = [part for part in stripped.split("/") if part]
     first = parts[0] if parts else ""
-    if first in ROOT_EXCLUDED or any(part in NESTED_EXCLUDED for part in parts[:-1]):
+    if first in ROOT_EXCLUDED or (len(parts) > 1 and any(part in NESTED_EXCLUDED for part in parts[:-1])):
         return False
-    if lowered.startswith(("agents/state/", "agents/cache/", "audit/")):
-        return False
-    name = lowered.rpartition("/")[2]
+    name = parts[-1] if parts else ""
     if name in ROOT_BUILD_FILES or name in ("baseline-prof.txt", "startup-prof.txt"):
         return True
     if first == "docs" and name.endswith(".txt"):
         return True
-    if lowered.endswith(("gradle-wrapper.jar", "gradle-wrapper.properties")):
+    if stripped.endswith(("gradle-wrapper.jar", "gradle-wrapper.properties")):
         return True
-    if "/src/" in f"/{lowered}" and any(
-        marker in f"/{lowered}/" for marker in ("/res/", "/composeresources/", "/assets/", "/resources/", "/jnilibs/", "/cpp/")
-    ):
-        return True
+    if "src/" in stripped:
+        wrapped = f"/{stripped}/"
+        if "/src/" in wrapped and any(
+            marker in wrapped for marker in ("/res/", "/composeresources/", "/assets/", "/resources/", "/jnilibs/", "/cpp/")
+        ):
+            return True
     if name.endswith(SOURCE_SUFFIX_TUPLE):
         return True
     return False
@@ -600,8 +605,41 @@ def _external_inputs(repo: Path) -> list[dict[str, str | int | bool]]:
     return result
 
 
+def _binary_stat_signature(cmd_name: str) -> str:
+    resolved = shutil.which(cmd_name)
+    if not resolved:
+        return "missing"
+    try:
+        p = Path(resolved).resolve()
+        st = p.stat()
+        return f"{p}:{getattr(st, 'st_mtime_ns', int(st.st_mtime))}:{st.st_size}"
+    except OSError:
+        return "missing"
+
+
 @lru_cache(maxsize=1)
 def _toolchain_versions() -> dict[str, str]:
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    can_disk_cache = getattr(subprocess.run, "__module__", "") == "subprocess"
+    cache_key = ""
+    cache_path: Path | None = None
+    if can_disk_cache:
+        cache_key = f"{py_ver}|{_binary_stat_signature('java')}|{_binary_stat_signature('git')}"
+        uid_tag = str(os.getuid()) if hasattr(os, "getuid") else "win"
+        cache_path = Path(tempfile.gettempdir()) / f"android-harness-toolchain-v1-{uid_tag}.json"
+        if cache_path.is_file():
+            try:
+                doc = json.loads(cache_path.read_text(encoding="utf-8"))
+                cached_versions = doc.get("versions") if isinstance(doc, dict) else None
+                if (
+                    isinstance(doc, dict)
+                    and doc.get("key") == cache_key
+                    and isinstance(cached_versions, dict)
+                    and all(isinstance(cached_versions.get(k), str) for k in ("python", "git", "java"))
+                ):
+                    return {k: str(cached_versions[k]) for k in ("python", "git", "java")}
+            except (OSError, ValueError, TypeError):
+                pass
     try:
         java_proc = subprocess.run(["java", "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         # JVM option notices ("Picked up JAVA_TOOL_OPTIONS: ...") carry environment noise such as
@@ -618,11 +656,23 @@ def _toolchain_versions() -> dict[str, str]:
         git_version = (git_proc.stdout or git_proc.stderr or "unavailable").strip()[:200]
     except OSError:
         git_version = "unavailable"
-    return {
-        "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    versions = {
+        "python": py_ver,
         "git": git_version,
         "java": java_version,
     }
+    if can_disk_cache and cache_path is not None:
+        tmp_cache = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_cache.write_text(json.dumps({"key": cache_key, "versions": versions}), encoding="utf-8")
+            os.replace(tmp_cache, cache_path)
+        except OSError:
+            try:
+                tmp_cache.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return versions
 
 
 @measured_operation("manifest")

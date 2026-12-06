@@ -1668,14 +1668,17 @@ class GraphEngine:
 
         from _modules import SKIP_PARTS
         ignored_dir_names = set(SKIP_PARTS) | {".agents", ".harness-backup", "node_modules", ".idea"}
+        layout_marker = f"{os.sep}res{os.sep}layout"
+        nav_marker = f"{os.sep}res{os.sep}navigation"
         for root, dirs, files in os.walk(self.repo):
             dirs[:] = [d for d in dirs if d not in ignored_dir_names]
+            is_xml_dir = layout_marker in root or nav_marker in root
             for f in files:
-                ext = Path(f).suffix.lower()
-                include_xml = ext == ".xml" and (
-                    f"{os.sep}res{os.sep}layout" in root or f"{os.sep}res{os.sep}navigation" in root
-                )
-                if ext in extensions or include_xml:
+                dot = f.rfind(".")
+                if dot < 0:
+                    continue
+                ext = f[dot:].lower()
+                if ext in extensions or (ext == ".xml" and is_xml_dir):
                     fp = Path(root) / f
                     try:
                         rel = fp.relative_to(self.repo).as_posix()

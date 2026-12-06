@@ -339,6 +339,9 @@ def _enforce_lead_anti_reread(conversation: str, name: str, args: dict) -> bool:
     """Return True if a denial was emitted due to post-subagent or post-reviewer anti-reread cap."""
     if not conversation:
         return False
+    st = _engine.state_root(_engine.REPO)
+    if not (st / "utility-subagents.json").is_file() and not (st / "active-task.json").is_file() and not (st / "tasks").is_dir():
+        return False
     try:
         from delegation_policy import check_and_record_lead_post_subagent_read, check_post_reviewer_reread_guard
         ok_pr, reason_pr, code_pr = check_post_reviewer_reread_guard(_engine.REPO, conversation, tool_name=name, args=args)
@@ -378,6 +381,15 @@ def _handle_list_dir(name: str, args: dict, *, conversation: str = "", is_utilit
 
     if is_utility_subagent:
         _engine.emit("allow", "Bounded directory listing permitted inside isolated utility subagent.", tool=name, reason_code="LIST_DIR_ALLOWED")
+        return
+
+    if _engine._is_uninitialized_plugin_workspace(_engine.REPO):
+        _engine.emit(
+            "allow",
+            "Standalone plugin advisory mode: workspace discovery permitted before `.agents/` installation (run `android-harness init` to enable indexed graph enforcement).",
+            tool=name,
+            reason_code="PLUGIN_ADVISORY_DISCOVERY_ALLOWED",
+        )
         return
 
     if status in ("AWAITING_DEVELOPER_APPROVAL", "APPROVED", "IMPLEMENTING", "VERIFYING", "READY_FOR_DELIVERY"):
@@ -479,6 +491,15 @@ def _handle_search(name: str, args: dict, *, conversation: str = "", is_utility_
 
     if is_utility_subagent:
         _engine.emit("allow", "Bounded search permitted inside isolated utility subagent.", tool=name, reason_code="SEARCH_ALLOWED")
+        return
+
+    if _engine._is_uninitialized_plugin_workspace(_engine.REPO):
+        _engine.emit(
+            "allow",
+            "Standalone plugin advisory mode: workspace discovery permitted before `.agents/` installation (run `android-harness init` to enable indexed graph enforcement).",
+            tool=name,
+            reason_code="PLUGIN_ADVISORY_DISCOVERY_ALLOWED",
+        )
         return
 
     if status == "VERIFYING":

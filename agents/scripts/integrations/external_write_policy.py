@@ -188,6 +188,9 @@ SENSITIVE_PATTERNS = (
     re.compile(r"^service[-_]?account.*\.json$", re.I),
     re.compile(r"^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$", re.I),
 )
+_PUBLIC_ENV_TEMPLATE_BASENAMES = frozenset({
+    ".env.example", ".env.sample", ".env.template", ".env.dist",
+})
 PATH_VALUE_MAX = 1024
 
 
@@ -207,7 +210,7 @@ def is_sensitive_path(value: str) -> bool:
     if not text or len(text) > PATH_VALUE_MAX or "\n" in text:
         return False
     name = _basename(text)
-    if not name:
+    if not name or name in _PUBLIC_ENV_TEMPLATE_BASENAMES:
         return False
     if name in SENSITIVE_BASENAMES or name.endswith(SENSITIVE_SUFFIXES):
         return True
@@ -873,7 +876,7 @@ def classify_external_cli(kind: str, tokens: list[str], *, plan_status: str = ""
         return ALLOW, f"{cli} diagnostic output is read-only.", "EXTERNAL_CLI_READ"
     if positional[0].lower() in {"help", "version", "doctor", "whoami", "status"}:
         return ALLOW, f"{cli} {positional[0]} is read-only.", "EXTERNAL_CLI_READ"
-    verbs = _verb_parts(positional)
+    verbs = _verb_parts(positional[1:] if (cli == "gh" and positional[:1] == ["run"] and len(positional) >= 2) else positional)
     # Non-GET HTTP methods in `gh api` / similar generic service callers must always prompt.
     non_get_method = False
     for idx, tok in enumerate(args):
@@ -882,6 +885,19 @@ def classify_external_cli(kind: str, tokens: list[str], *, plan_status: str = ""
             non_get_method = True
         elif low.startswith("--method=") and low.split("=", 1)[1].upper() != "GET":
             non_get_method = True
+    if cli == "gh" and positional[:1] == ["api"]:
+        has_api_write_flag = non_get_method or any(
+            t in {"-f", "-F", "--field", "--raw-field", "--input"}
+            or t.startswith(("--field=", "--raw-field=", "--input="))
+            or (t.startswith(("-f", "-F")) and not t.startswith("--") and "=" in t)
+            for t in args
+            if t != "api"
+        )
+        if not has_api_write_flag:
+            return ALLOW, "gh api GET query is read-only.", "EXTERNAL_CLI_READ"
+        return ASK, "gh api mutation modifies external state or configuration; confirm it.", "EXTERNAL_WRITE_CONFIRM"
+    if cli == "gh" and positional[:1] == ["run"] and len(positional) >= 2 and positional[1].lower() in {"list", "view", "watch"}:
+        return ALLOW, f"gh run {positional[1]} is a read-only query.", "EXTERNAL_CLI_READ"
     if any(v in _EXTERNAL_HIGH_IMPACT_VERBS for v in verbs):
         return (
             FORCE_ASK,

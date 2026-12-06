@@ -512,7 +512,7 @@ def _audited_harness_command(command: str) -> bool:
         return False
     return all(_single_audited_harness_segment(seg) for seg in segments)
 def _read_only_git_branch_command(command: str) -> bool:
-    """True when every `git_mutation` match in `command` is a read-only `git branch` segment."""
+    """True when every `git_mutation` match in `command` is a strictly read-only git branch/tag/stash/config inspection."""
     try:
         from mutation_guard import (
             SHELL_LAUNDERING,
@@ -520,6 +520,7 @@ def _read_only_git_branch_command(command: str) -> bool:
             _operator_text_any_shell,
             _split_segments,
             is_read_only_git_branch,
+            is_read_only_git_inspection_sub,
         )
     except Exception:
         return False
@@ -547,7 +548,7 @@ def _read_only_git_branch_command(command: str) -> bool:
                 args = args[1:]
             else:
                 break
-        if not is_read_only_git_branch(args):
+        if not is_read_only_git_inspection_sub(args):
             return False
         saw_branch = True
     return saw_branch
@@ -749,15 +750,122 @@ def _extract_nested_shell_payloads(command: str, max_depth: int = 3) -> list[str
                 if (_engine.re.fullmatch(r"-[a-zA-Z]*c", r_tok) or r_tok == "--command") and r_idx + 1 < len(rest):
                     extracted = str(rest[r_idx + 1] or "").strip()
                     break
-        elif head == "cmd":
+        elif head in {"cmd", "powershell", "pwsh"}:
+            flag_set = {"/c", "/k"} if head == "cmd" else {"-c", "-command"}
             for r_idx, r_tok in enumerate(rest):
-                if r_tok.lower() in {"/c", "/k"} and r_idx + 1 < len(rest):
+                if r_tok.lower() in flag_set and r_idx + 1 < len(rest):
                     extracted = " ".join(str(x) for x in rest[r_idx + 1:]).strip()
                     break
         if extracted:
             payloads.append(extracted)
             payloads.extend(_extract_nested_shell_payloads(extracted, max_depth=max_depth - 1))
     return payloads
+
+
+_QUOTE_MASK_WRAPPER_HEADS = frozenset({"env", "command", "exec", "nohup"})
+_QUOTE_SAFE_DANGEROUS_CODES = frozenset({
+    "git_mutation",
+    "raw_adb",
+    "adb_destructive",
+    "package_destructive",
+    "agy_headless_loop_tos_guard",
+})
+
+
+def _mask_quoted_non_head_args(command: str) -> str:
+    """Mask quoted string payloads not in command-head position (unless `$` or backtick interpolation appears)."""
+    s = str(command or "")
+    out: list[str] = []
+    n = len(s)
+    i = 0
+    at_head = True
+    in_wrapper_prefix = False
+    cur_tok: list[str] = []
+
+    def _flush_token() -> None:
+        nonlocal at_head, in_wrapper_prefix
+        if not cur_tok:
+            return
+        tok = "".join(cur_tok)
+        cur_tok.clear()
+        if not at_head:
+            return
+        low_clean = tok.strip().strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        if _ENV_ASSIGN_RE.match(tok.strip("\"'")):
+            return
+        if low_clean in _QUOTE_MASK_WRAPPER_HEADS:
+            in_wrapper_prefix = True
+            return
+        if in_wrapper_prefix and tok.startswith("-"):
+            return
+        in_wrapper_prefix = False
+        at_head = False
+
+    while i < n:
+        ch = s[i]
+        if ch in {";", "|", "&", "\n", "\r"}:
+            _flush_token()
+            at_head = True
+            in_wrapper_prefix = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch in {" ", "\t"}:
+            _flush_token()
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n and s[j] != "'":
+                j += 1
+            if j >= n:
+                out.append(s[i:])
+                cur_tok.append(s[i:])
+                break
+            raw_seg = s[i : j + 1]
+            cur_tok.append(raw_seg)
+            if at_head:
+                out.append(raw_seg)
+            else:
+                out.append("'" + "_" * (j - i - 1) + "'")
+            i = j + 1
+            continue
+        if ch == '"':
+            j = i + 1
+            has_interp = False
+            while j < n:
+                cj = s[j]
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj in {"$", "`"}:
+                    has_interp = True
+                if cj == '"':
+                    break
+                j += 1
+            if j >= n:
+                out.append(s[i:])
+                cur_tok.append(s[i:])
+                break
+            raw_seg = s[i : j + 1]
+            cur_tok.append(raw_seg)
+            if at_head or has_interp:
+                out.append(raw_seg)
+            else:
+                out.append('"' + "_" * (j - i - 1) + '"')
+            i = j + 1
+            continue
+        cur_tok.append(ch)
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_LEAD_GRAPH_CONTEXT_FAST_RE = _engine.re.compile(
+    r"(?:harness(?:\.py)?|harness_cli(?:\.py)?|android-harness)\s+(?:graph|task-context)\b|(?:project_graph|task_context)\.py\b",
+    _engine.re.IGNORECASE,
+)
 
 
 def _handle_command(command: str, *, conversation: str = '', transcript_hint: str = '', cwd: Path | None = None) -> None:
@@ -853,8 +961,11 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
     except (ImportError, OSError, ValueError):
         is_clean_companion_cmd = False
     nested_payloads = _extract_nested_shell_payloads(command)
+    masked_outer = _mask_quoted_non_head_args(command)
+    has_ui_macro = bool(_engine.re.search(r"\b(?:xdotool|pyautogui|sendkeys|wscript\.shell)\b", command, _engine.re.I))
     for code, pattern in _engine.DANGEROUS:
-        matched_outer = bool(pattern.search(command))
+        outer_target = masked_outer if (code in _QUOTE_SAFE_DANGEROUS_CODES and not (code == "agy_headless_loop_tos_guard" and has_ui_macro)) else command
+        matched_outer = bool(pattern.search(outer_target))
         matched_nested = any(pattern.search(np) for np in nested_payloads)
         if matched_outer or matched_nested:
             if code == "agy_headless_loop_tos_guard" and not (
@@ -929,7 +1040,7 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
                 return
     except (ImportError, OSError, ValueError):
         pass
-    if _engine.RAW_GRADLE.search(command):
+    if _engine.RAW_GRADLE.search(command) and not _engine._is_uninitialized_plugin_workspace(_engine.REPO):
         _engine.emit("deny", "Raw Gradle execution is blocked; use the harness Gradle/test gate.", tool="run_command", command=command, reason_code="RAW_GRADLE", task_id=active_tid)
         return
     required_host_message = "Antigravity verification must be prepared with --host antigravity\nso trusted Review Protocol V2 can be used."
@@ -985,6 +1096,16 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
             decision, reason, code = classified
             _engine.emit(decision, reason, tool="run_command", command=command, reason_code=code, task_id=active_tid)
             return
+    if _engine._is_uninitialized_plugin_workspace(_engine.REPO):
+        _engine.emit(
+            "allow",
+            "Standalone plugin advisory mode: workspace command permitted outside `.agents/` lifecycle (run `android-harness init` to enable full Gradle/test gates).",
+            tool="run_command",
+            command=command,
+            reason_code="PLUGIN_ADVISORY_COMMAND_ALLOWED",
+            task_id=active_tid,
+        )
+        return
     try:
         from delegation_policy import extract_symbol_write_targets
         is_sym_write, sym_write_targets = extract_symbol_write_targets(command)
@@ -1175,18 +1296,6 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
             task_id=active_tid,
         )
         return
-    if is_quirk_enabled("200632", repo=_engine.REPO) and _contains_windows_start_process(command):
-        _engine.emit(
-            "deny",
-            "WINDOWS_START_PROCESS_PIPE_HANG (#1718 / #200632): Direct `Start-Process` / `saps` invocations inside `run_command` on Windows "
-            "let spawned GUI/background child processes inherit parent stdout/stderr pipe handles, causing Antigravity's background task runner "
-            "to hang indefinitely at `Empty log` waiting for pipe EOF. Use bounded headless `python .agents/harness.py <subcommand>` calls instead.",
-            tool="run_command",
-            command=command,
-            reason_code="COMMAND_MUTATION_GUARD",
-            task_id=active_tid,
-        )
-        return
     allowed, reason = _engine.command_allowed(_engine.REPO, command)
     if not allowed and (
         "2>&1" in command
@@ -1199,23 +1308,25 @@ def _handle_command(command: str, *, conversation: str = '', transcript_hint: st
             "or inline `python -c` in `run_command` on Antigravity — they force Windows PowerShell out of Turbo Mode into manual approval stalls; "
             "run standalone single-line `python .agents/harness.py` commands or native `view_file`/`grep_search` tools instead.]"
         )
-    if allowed and conversation and not (is_sym_write or is_file_delete):
-        try:
-            from delegation_policy import check_and_record_lead_post_subagent_read, check_post_reviewer_reread_guard
-            ok_pr, reason_pr, code_pr = check_post_reviewer_reread_guard(
-                _engine.REPO, conversation, tool_name="run_command", args={}, command=command,
-            )
-            if not ok_pr:
-                _engine.emit("deny", reason_pr, tool="run_command", command=command, reason_code=code_pr, task_id=active_tid)
-                return
-            ok_ps, reason_ps, code_ps = check_and_record_lead_post_subagent_read(
-                _engine.REPO, conversation, tool_name="run_command", args={}, command=command,
-            )
-            if not ok_ps:
-                _engine.emit("deny", reason_ps, tool="run_command", command=command, reason_code=code_ps, task_id=active_tid)
-                return
-        except (ImportError, OSError, ValueError, _engine.ValidationError):
-            pass
+    if allowed and conversation and not (is_sym_write or is_file_delete) and _LEAD_GRAPH_CONTEXT_FAST_RE.search(command):
+        st = _engine.state_root(_engine.REPO)
+        if (st / "utility-subagents.json").is_file() or (st / "active-task.json").is_file() or (st / "tasks").is_dir():
+            try:
+                from delegation_policy import check_and_record_lead_post_subagent_read, check_post_reviewer_reread_guard
+                ok_pr, reason_pr, code_pr = check_post_reviewer_reread_guard(
+                    _engine.REPO, conversation, tool_name="run_command", args={}, command=command,
+                )
+                if not ok_pr:
+                    _engine.emit("deny", reason_pr, tool="run_command", command=command, reason_code=code_pr, task_id=active_tid)
+                    return
+                ok_ps, reason_ps, code_ps = check_and_record_lead_post_subagent_read(
+                    _engine.REPO, conversation, tool_name="run_command", args={}, command=command,
+                )
+                if not ok_ps:
+                    _engine.emit("deny", reason_ps, tool="run_command", command=command, reason_code=code_ps, task_id=active_tid)
+                    return
+            except (ImportError, OSError, ValueError, _engine.ValidationError):
+                pass
     if allowed and _engine.re.search(r"project_graph(?:\.py)?\b|(?:android-harness|harness_cli(?:\.py)?|harness(?:\.py)?)\s+graph\b", command, _engine.re.I):
         reason = f"project_graph executed: {reason}"
     elif allowed and _engine.re.search(r"task_context(?:\.py)?\b|(?:android-harness|harness_cli(?:\.py)?|harness(?:\.py)?)\s+task-context\b", command, _engine.re.I):

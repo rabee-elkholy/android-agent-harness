@@ -38,8 +38,6 @@ def _run(script: str, args: list[str]) -> int:
     lease = nullcontext()
     sys.path.insert(0, str(SCRIPTS))
     from _vnext_common import ValidationError, read_json
-    from host_continuation import assert_execution_session
-    from evidence_store import StateLock
     read_only = script in {"project_graph.py", "task_context.py", "harness_doctor.py", "task_metrics.py", "review_policy.py", "delegation_policy.py", "android_inspect.py", "dep_inspect.py"}
     read_only = read_only or (script == "debug_instrumentation.py" and args[:1] == ["status"])
     read_only = read_only or (script == "run_device.py" and (args[:1] in (["status"], ["ios-status"]) or any(a in ("-h", "--help") for a in args)))
@@ -74,6 +72,8 @@ def _run(script: str, args: list[str]) -> int:
             task_id = str(read_json(active).get("task_id") or "")
         if task_id:
             try:
+                from host_continuation import assert_execution_session
+                from evidence_store import StateLock
                 assert_execution_session(REPO_ROOT, task_id)
                 session = AGENTS_ROOT / "state/tasks" / task_id / "host-session.json"
                 if session.exists():
@@ -95,7 +95,6 @@ def _run(script: str, args: list[str]) -> int:
     )
     if in_process_ok:
         import importlib
-        import inspect
         mod_name = target.stem
         existing_mod = sys.modules.get(mod_name)
         existing_file = Path(getattr(existing_mod, "__file__", "") or "") if existing_mod is not None else None
@@ -109,8 +108,13 @@ def _run(script: str, args: list[str]) -> int:
                     mod = existing_mod if existing_mod is not None else importlib.import_module(mod_name)
                     main_fn = getattr(mod, "main")
                     sys.argv = [str(target), *args]
-                    sig = inspect.signature(main_fn)
-                    rc = main_fn(args) if len(sig.parameters) >= 1 else main_fn()
+                    code_obj = getattr(main_fn, "__code__", None)
+                    if code_obj is not None:
+                        takes_args = bool(code_obj.co_argcount >= 1 or (code_obj.co_flags & 0x04))
+                    else:
+                        import inspect
+                        takes_args = len(inspect.signature(main_fn).parameters) >= 1
+                    rc = main_fn(args) if takes_args else main_fn()
                     return int(rc) if isinstance(rc, int) else 0
             except SystemExit as exc:
                 return int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)

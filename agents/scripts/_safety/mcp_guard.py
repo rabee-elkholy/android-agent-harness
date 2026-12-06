@@ -104,10 +104,34 @@ _BROWSER_OUTPUT_PATH_KEYS = frozenset({
 })
 _BROWSER_URL_KEYS = frozenset({"url", "uri", "targeturl", "target_url", "href"})
 _METADATA_HOSTS = frozenset({"169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "metadata.goog"})
+_SAFE_BRAIN_PREVIEW_SUFFIXES = frozenset({".html", ".htm", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"})
 _BROWSER_FILE_SECRET_SEGMENTS = (
     "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.netrc",
-    "/etc/passwd", "/etc/shadow", "/.android-harness/", "/.gemini/", "/windows/system32/",
+    "/etc/passwd", "/etc/shadow", "/.android-harness/", "/windows/system32/",
 )
+
+
+def _is_safe_brain_preview_file(norm_path: str) -> bool:
+    p_str = str(norm_path or "").replace("\\", "/")
+    p_low = p_str.lower()
+    parts = [part for part in p_low.split("/") if part]
+    if ".." in parts or ".system_generated" in parts:
+        return False
+    if Path(p_low).suffix not in _SAFE_BRAIN_PREVIEW_SUFFIXES:
+        return False
+    if _engine.re.search(r"/\.gemini/(?:jetski|antigravity|antigravity-cli|antigravity-ide)/brain/[^/]+/.+", p_low):
+        return True
+    try:
+        from antigravity_runtime import candidate_brain_roots
+        resolved = Path(p_str).resolve()
+        for b_root in candidate_brain_roots():
+            if resolved.is_relative_to(b_root):
+                rel_parts = resolved.relative_to(b_root).parts
+                if len(rel_parts) >= 2 and ".system_generated" not in rel_parts:
+                    return True
+    except (OSError, ValueError, ImportError):
+        pass
+    return False
 
 
 def _iter_browser_output_paths(obj: Any, depth: int = 0) -> list[str]:
@@ -185,6 +209,7 @@ def _handle_native_browser_tool(name: str, args: dict) -> None:
         if scheme == "file":
             norm = _engine._normalize_uri_or_path(raw_url)
             norm_low = norm.lower()
+            in_gemini_non_preview = ("/.gemini/" in norm_low) and not _is_safe_brain_preview_file(norm)
             if (
                 sensitive_values([raw_url, norm])
                 or _is_protected_download_target(raw_url)
@@ -192,6 +217,7 @@ def _handle_native_browser_tool(name: str, args: dict) -> None:
                 or _engine._installed_engine_target(raw_url)
                 or (norm and _engine._installed_engine_target(norm))
                 or _engine._is_native_transcript_read_target(raw_url)
+                or in_gemini_non_preview
                 or any(seg in norm_low for seg in _BROWSER_FILE_SECRET_SEGMENTS)
             ):
                 _engine.emit(

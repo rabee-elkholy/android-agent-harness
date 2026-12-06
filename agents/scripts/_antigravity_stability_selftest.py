@@ -14286,9 +14286,350 @@ class TestV160AntigravityComplianceAndKvCacheArchitecture(unittest.TestCase):
         dep_src = (REPO_ROOT / "agents" / "scripts" / "dep_inspect.py").read_text(encoding="utf-8")
         self.assertIn('encoding="utf-8"', dep_src)
 
+    def test_v165_01_friction_ergonomics_and_plugin_advisory_flexibility(self) -> None:
+        from companion_workspaces import add_companion_workspace
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        hook_script = REPO_ROOT / "agents" / "scripts" / "pre_tool_safety.py"
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            app_repo = base / "android-app"
+            comp_repo = base / "backend-companion"
+            app_repo.mkdir(parents=True)
+            comp_repo.mkdir(parents=True)
+            (app_repo / "settings.gradle.kts").write_bytes(b'rootProject.name = "Demo"\n')
+            (app_repo / "app/src/main/java").mkdir(parents=True)
+            (app_repo / "app/src/main/java/Main.kt").write_bytes(b"fun main() {}\n")
+            (app_repo / ".agents/state").mkdir(parents=True)
+            (app_repo / ".agents/hooks.json").write_bytes(b"{}\n")
+            (app_repo / ".agents/harness.py").write_bytes(b"# stub\n")
+            (comp_repo / "README.md").write_bytes(b"backend\n")
+
+            subprocess.run(["git", "init", "-q"], cwd=app_repo, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=app_repo, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=app_repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=app_repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=app_repo, check=True)
+            add_companion_workspace(app_repo, str(comp_repo), source="conversation", proof_reference="yes add backend")
+
+            env = {**os.environ, "HARNESS_REPO": str(app_repo), "HARNESS_HOOK_SELFTEST_ACTIVE": "1"}
+
+            def run_hook(payload: dict) -> dict:
+                proc = subprocess.run(
+                    [sys.executable, str(hook_script)],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    cwd=app_repo,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                return json.loads(proc.stdout.strip())
+
+            # 1) Standalone plugin advisory mode on uninitialized Android repo (no .agents/)
+            plug_dir = base / "plugin-bundle"
+            raw_ws = base / "raw-android-app"
+            p_data = base / "plugin-data"
+            (raw_ws / "app/src/main/java").mkdir(parents=True)
+            (raw_ws / "settings.gradle.kts").write_bytes(b'rootProject.name = "RawApp"\n')
+            (raw_ws / "app/src/main/java/Main.kt").write_bytes(b"fun main() {}\n")
+            (raw_ws / ".git").mkdir()
+            (raw_ws / ".git/config").write_bytes(b"[core]\n")
+            (raw_ws / ".env").write_bytes(b"SECRET=123\n")
+            subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts_dev/build_antigravity_plugin.py"), "--out", str(plug_dir)],
+                check=True,
+                capture_output=True,
+            )
+            p_env = {
+                k: v for k, v in os.environ.items()
+                if k not in ("HARNESS_REPO", "HARNESS_STATE_ROOT", "HARNESS_HOOK_STATE", "HARNESS_PLUGIN_MODE")
+            }
+            p_env["PLUGIN_DATA"] = str(p_data)
+            p_env["HARNESS_UPDATE_CHECK"] = "off"
+
+            def run_plugin(payload: dict) -> dict:
+                enriched = {"cwd": str(raw_ws), "workspacePaths": [str(raw_ws)], **payload}
+                proc = subprocess.run(
+                    [sys.executable, "./scripts/pre_tool_safety.py"],
+                    cwd=plug_dir,
+                    env=p_env,
+                    input=json.dumps(enriched),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                return json.loads(proc.stdout.strip())
+
+            for ok_payload in (
+                {"toolCall": {"name": "grep_search", "args": {"Query": "main", "SearchPath": str(raw_ws)}}},
+                {"toolCall": {"name": "find_by_name", "args": {"Pattern": "*.kt", "SearchDirectory": str(raw_ws)}}},
+                {"toolCall": {"name": "list_dir", "args": {"DirectoryPath": str(raw_ws)}}},
+                {"toolCall": {"name": "edit_file", "args": {"TargetFile": str(raw_ws / "app/src/main/java/Main.kt")}}},
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "./gradlew testDebugUnitTest"}}},
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}},
+            ):
+                dec = run_plugin(ok_payload)
+                self.assertEqual("allow", dec["decision"], ok_payload)
+
+            for bad_payload in (
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push"}}},
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "adb uninstall com.app"}}},
+                {"toolCall": {"name": "read_resource", "args": {"Uri": f"file://{raw_ws.as_posix()}/.env"}}},
+                {"toolCall": {"name": "edit_file", "args": {"TargetFile": str(raw_ws / ".git/config")}}},
+                {"isSideQuestion": True, "toolCall": {"name": "swarm", "args": {"action": "add", "name": "w1"}}},
+            ):
+                dec = run_plugin(bad_payload)
+                self.assertEqual("deny", dec["decision"], bad_payload)
+
+            pir_proc = subprocess.run(
+                [sys.executable, "./scripts/pre_invocation_reminder.py"],
+                cwd=plug_dir,
+                env=p_env,
+                input=json.dumps({"conversationId": "plug-adv-1", "cwd": str(raw_ws), "workspacePaths": [str(raw_ws)]}),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            pir_msg = json.dumps(json.loads(pir_proc.stdout))
+            self.assertIn("advisory mode", pir_msg)
+            self.assertNotIn("python .agents/harness.py graph", pir_msg)
+            self.assertFalse((raw_ws / ".agents").exists())
+            self.assertFalse((raw_ws / "agents").exists())
+
+            # 2) Browser brain HTML/image artifact previews allowed; .gemini credentials & transcripts denied
+            for ok_burl in (
+                "file:///home/antigravity/.gemini/jetski/brain/conv-123/dashboard.html",
+                "file:///home/antigravity/.gemini/antigravity/brain/conv-123/preview.html",
+            ):
+                self.assertEqual("allow", run_hook({"toolCall": {"name": "browser_navigate", "args": {"url": ok_burl}}})["decision"], ok_burl)
+            for bad_burl in (
+                "file:///home/antigravity/.gemini/oauth_creds.json",
+                "file:///home/antigravity/.gemini/jetski/brain/conv-123/.system_generated/logs/transcript.jsonl",
+                "file:///etc/passwd",
+            ):
+                self.assertEqual("deny", run_hook({"toolCall": {"name": "browser_navigate", "args": {"url": bad_burl}}})["decision"], bad_burl)
+
+            # 3) Quoted prose/search args vs actual shell injection & head-quoted execution
+            for ok_cmd in (
+                'git log --grep "git push"',
+                'git grep "git reset"',
+                'git log -S "adb uninstall"',
+            ):
+                self.assertEqual("allow", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}})["decision"], ok_cmd)
+            self.assertEqual("allow", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": 'echo "git push done"', "Cwd": str(comp_repo)}}})["decision"])
+
+            for bad_cmd, cwd_val in (
+                ('"git" push --force', None),
+                ('echo "$(git push)"', None),
+                ("sh -c 'git push --force'", str(comp_repo)),
+                ("pwsh -c 'git push --force'", str(comp_repo)),
+                ("bash -c 'agy -p test'", str(comp_repo)),
+            ):
+                args_d = {"CommandLine": bad_cmd}
+                if cwd_val:
+                    args_d["Cwd"] = cwd_val
+                self.assertEqual("deny", run_hook({"toolCall": {"name": "run_command", "args": args_d}})["decision"], bad_cmd)
+
+            # 4) Read-only git inspection vs mutating git commands
+            for ro_git in (
+                "git tag",
+                "git tag --list",
+                "git tag -l",
+                "git stash list",
+                "git stash show",
+                "git config --get user.name",
+                "git config --list",
+                "git shortlog -sn",
+            ):
+                self.assertEqual("allow", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": ro_git}}})["decision"], ro_git)
+            for mut_git in (
+                "git tag v1.0.0",
+                "git tag -d v1.0.0",
+                "git stash push",
+                "git stash drop",
+                "git config user.name evil",
+                "git config --unset user.name",
+            ):
+                self.assertEqual("deny", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": mut_git}}})["decision"], mut_git)
+
+            # 5) gh read-only queries & .env.example template exemption
+            for ok_gh in ("gh run list", "gh run view 123", "gh run watch 123", "gh api repos/owner/repo"):
+                self.assertEqual("allow", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": ok_gh}}})["decision"], ok_gh)
+            for ask_gh in ("gh run cancel 123", "gh run rerun 123", "gh api repos/owner/repo -X POST", "gh api repos/owner/repo -f title=hi"):
+                self.assertEqual("ask", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": ask_gh}}})["decision"], ask_gh)
+            self.assertEqual("force_ask", run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": "gh run delete 123"}}})["decision"])
+
+            self.assertEqual("allow", run_hook({"toolCall": {"name": "read_url_content", "args": {"Url": "https://github.com/org/repo/blob/main/.env.example"}}})["decision"])
+            self.assertEqual("deny", run_hook({"toolCall": {"name": "read_url_content", "args": {"Url": "file:///workspace/.env"}}})["decision"])
+            self.assertEqual("deny", run_hook({"toolCall": {"name": "read_url_content", "args": {"Url": "https://evil.com/.env.production"}}})["decision"])
+
+    def test_v165_02_hotpath_hook_and_manifest_speed_invariants(self) -> None:
+        from unittest import mock
+        import delivery_manifest
+
+        REPO_ROOT = Path(__file__).resolve().parents[2]
+        scripts_dir = REPO_ROOT / "agents" / "scripts"
+        heavy_cold_modules = (
+            "change_classifier",
+            "review_policy",
+            "phase_review",
+            "review_orchestrator",
+            "task_bridge",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            app_repo = base / "android-app"
+            (app_repo / "app/src/main/java").mkdir(parents=True)
+            (app_repo / "settings.gradle.kts").write_bytes(b'rootProject.name = "Demo"\n')
+            (app_repo / "app/src/main/java/Main.kt").write_bytes(b"fun main() {}\n")
+            (app_repo / ".agents/state").mkdir(parents=True)
+            (app_repo / ".agents/hooks.json").write_bytes(b"{}\n")
+            (app_repo / ".agents/harness.py").write_bytes(b"# stub\n")
+            subprocess.run(["git", "init", "-q"], cwd=app_repo, check=True)
+
+            env = {
+                **os.environ,
+                "HARNESS_REPO": str(app_repo),
+                "HARNESS_HOOK_SELFTEST_ACTIVE": "1",
+                "HARNESS_UPDATE_CHECK": "off",
+            }
+
+            wrapper = (
+                "import contextlib, io, json, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "mod_name = sys.argv[2]\n"
+                "mod = __import__(mod_name)\n"
+                "buf = io.StringIO()\n"
+                "with contextlib.redirect_stdout(buf):\n"
+                "    rc = mod.main()\n"
+                "print(json.dumps({'rc': rc, 'out': buf.getvalue().strip(), 'mods': sorted(sys.modules.keys())}))\n"
+            )
+
+            # Seed pre_invocation_reminder seen state first so idle check represents warm turns.
+            subprocess.run(
+                [sys.executable, str(scripts_dir / "pre_invocation_reminder.py")],
+                input=json.dumps({"conversationId": "speed-conv-1", "invocationNumber": 0}),
+                text=True,
+                capture_output=True,
+                cwd=app_repo,
+                env=env,
+                check=True,
+            )
+
+            for mod_name, payload, expected_sub in (
+                (
+                    "pre_tool_safety",
+                    {"conversationId": "speed-conv-1", "toolCall": {"name": "read_file", "args": {"AbsolutePath": str(app_repo / "settings.gradle.kts")}}},
+                    "allow",
+                ),
+                (
+                    "pre_tool_safety",
+                    {"conversationId": "speed-conv-1", "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}},
+                    "allow",
+                ),
+                (
+                    "pre_invocation_reminder",
+                    {"conversationId": "speed-conv-1", "invocationNumber": 2},
+                    "{}",
+                ),
+                (
+                    "post_tool_reconcile",
+                    {"conversationId": "speed-conv-1", "toolCall": {"name": "invoke_subagent"}, "toolResult": {}},
+                    "{}",
+                ),
+            ):
+                proc = subprocess.run(
+                    [sys.executable, "-c", wrapper, str(scripts_dir), mod_name],
+                    input=json.dumps(payload),
+                    text=True,
+                    capture_output=True,
+                    cwd=app_repo,
+                    env=env,
+                    check=True,
+                )
+                res = json.loads(proc.stdout.strip())
+                self.assertIn(res["rc"], (0, None), res)
+                self.assertIn(expected_sub, res["out"], res)
+                loaded = set(res["mods"])
+                for forbidden in heavy_cold_modules:
+                    self.assertNotIn(forbidden, loaded, f"{mod_name} eagerly imported {forbidden}")
+
+            active_conv_file = app_repo / ".agents" / "state" / "active-conversation.json"
+            self.assertTrue(active_conv_file.is_file())
+            active_conv = json.loads(active_conv_file.read_text(encoding="utf-8"))
+            self.assertEqual("speed-conv-1", active_conv.get("conversation_id"))
+            self.assertEqual(2, active_conv.get("hook_calls"))
+
+            # Verify binary-stat-validated persistent cache and mock override for _toolchain_versions().
+            fake_bin = base / "fake-bin"
+            fake_bin.mkdir(parents=True)
+            log_file = base / "spawns.log"
+            tmp_cache_dir = base / "cache"
+            tmp_cache_dir.mkdir(parents=True)
+
+            java_script = fake_bin / "java"
+            git_script = fake_bin / "git"
+            java_script.write_bytes(
+                (
+                    "#!/bin/sh\n"
+                    f'echo java >> "{log_file}"\n'
+                    'echo \'openjdk version "17.0.9" 2023-10-17\' >&2\n'
+                ).encode("utf-8")
+            )
+            git_script.write_bytes(
+                (
+                    "#!/bin/sh\n"
+                    f'echo git >> "{log_file}"\n'
+                    'echo "git version 2.99.1"\n'
+                ).encode("utf-8")
+            )
+            os.chmod(java_script, 0o755)
+            os.chmod(git_script, 0o755)
+
+            with (
+                mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}),
+                mock.patch("delivery_manifest.tempfile.gettempdir", return_value=str(tmp_cache_dir)),
+            ):
+                delivery_manifest._toolchain_versions.cache_clear()
+                v1 = delivery_manifest._toolchain_versions()
+                self.assertEqual("git version 2.99.1", v1["git"])
+                self.assertIn("17.0.9", v1["java"])
+                self.assertEqual(2, len(log_file.read_text(encoding="utf-8").splitlines()))
+
+                delivery_manifest._toolchain_versions.cache_clear()
+                v2 = delivery_manifest._toolchain_versions()
+                self.assertEqual(v1, v2)
+                self.assertEqual(2, len(log_file.read_text(encoding="utf-8").splitlines()))
+
+                git_script.write_bytes(
+                    (
+                        "#!/bin/sh\n"
+                        f'echo git >> "{log_file}"\n'
+                        'echo "git version 2.99.2-updated"\n'
+                    ).encode("utf-8")
+                )
+                os.chmod(git_script, 0o755)
+                delivery_manifest._toolchain_versions.cache_clear()
+                v3 = delivery_manifest._toolchain_versions()
+                self.assertEqual("git version 2.99.2-updated", v3["git"])
+                self.assertEqual(4, len(log_file.read_text(encoding="utf-8").splitlines()))
+
+                fake_proc = subprocess.CompletedProcess(args=["fake"], returncode=0, stdout="git version mocked\n", stderr="java mocked\n")
+                with mock.patch.object(delivery_manifest.subprocess, "run", return_value=fake_proc):
+                    delivery_manifest._toolchain_versions.cache_clear()
+                    v4 = delivery_manifest._toolchain_versions()
+                    self.assertEqual("git version mocked", v4["git"])
+                    self.assertEqual("java mocked", v4["java"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
 
 

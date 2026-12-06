@@ -11,11 +11,9 @@ from pathlib import Path
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPTS_DIR))
 from _repo_files import is_android_or_harness_workspace, is_plugin_bundle_mode, resolve_runtime_repo
-from _vnext_common import ValidationError as _ExpectedArtifactError, read_json
+from _vnext_common import ValidationError as _ExpectedArtifactError, read_json, state_root, task_dir
 from antigravity_runtime import _is_invalid_conversation_id, candidate_brain_roots, is_trusted_antigravity_path, iter_recent_brain_conversations
 from evidence_store import StateLock
-from review_orchestrator import REVIEW_DISPATCHED, REVIEW_ENV_BLOCKED, load_ledger, save_ledger
-from workflow import state_root, task_dir
 
 
 def _resolve_hook_repo(payload: dict) -> Path:
@@ -252,6 +250,7 @@ def main() -> int:
             return 0
 
         tdir = task_dir(repo, task_id)
+        from review_orchestrator import REVIEW_DISPATCHED, REVIEW_ENV_BLOCKED, load_ledger, save_ledger
         current_run_file = tdir / "current-run.json"
         if not current_run_file.is_file():
             plan_f = tdir / "plan.json"

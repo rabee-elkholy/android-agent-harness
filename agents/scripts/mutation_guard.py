@@ -222,6 +222,98 @@ def is_read_only_git_remote(args: list[str]) -> bool:
     return False
 
 
+_GIT_TAG_RO_FLAGS = frozenset({"-l", "--list", "-n", "-v", "--verify", "-i", "--ignore-case", "--column", "--no-column"})
+_GIT_TAG_RO_VALUE_FLAGS = frozenset({"--sort", "--merged", "--no-merged", "--contains", "--no-contains", "--points-at", "--format"})
+
+
+def is_read_only_git_tag(args: list[str]) -> bool:
+    """True for strictly read-only `git tag` listing/verification (`tag`, `tag -l`, `tag --list`, `tag -v`)."""
+    if args[:1] != ["tag"]:
+        return False
+    rest = args[1:]
+    if not rest:
+        return True
+    saw_read_mode = False
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg in {"-l", "--list", "-v", "--verify"}:
+            saw_read_mode = True
+            i += 1
+        elif arg in _GIT_TAG_RO_FLAGS or re.fullmatch(r"-n\d+", arg):
+            i += 1
+        elif arg in _GIT_TAG_RO_VALUE_FLAGS and i + 1 < len(rest):
+            i += 2
+        elif any(arg.startswith(f + "=") for f in _GIT_TAG_RO_VALUE_FLAGS):
+            i += 1
+        elif arg.startswith("-"):
+            return False
+        else:
+            i += 1
+    return saw_read_mode
+
+
+def is_read_only_git_stash(args: list[str]) -> bool:
+    """True for strictly read-only `git stash list` / `git stash show`."""
+    if args[:1] != ["stash"] or len(args) < 2 or args[1] not in {"list", "show"}:
+        return False
+    return not any(a.startswith(("--output", "--ext-diff", "--textconv")) for a in args[2:])
+
+
+_GIT_CONFIG_RO_ACTIONS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"})
+_GIT_CONFIG_RO_SCOPES = frozenset({
+    "--local", "--global", "--system", "--worktree", "--show-origin", "--show-scope",
+    "--name-only", "--null", "-z", "--includes", "--no-includes", "--bool", "--int", "--path",
+})
+_GIT_CONFIG_RO_VALUE_FLAGS = frozenset({"--default", "--type"})
+_GIT_CONFIG_MUTATE_OR_EXTERNAL_FLAGS = frozenset({
+    "--add", "--unset", "--unset-all", "--replace-all", "--rename-section",
+    "--remove-section", "--edit", "-e", "--file", "-f",
+})
+
+
+def is_read_only_git_config(args: list[str]) -> bool:
+    """True only for explicit read-only `git config` queries (`--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `-l`/`--list`)."""
+    if args[:1] != ["config"] or len(args) < 2:
+        return False
+    rest = args[1:]
+    read_actions: list[str] = []
+    positionals = 0
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg in _GIT_CONFIG_MUTATE_OR_EXTERNAL_FLAGS or any(arg.startswith(f + "=") for f in _GIT_CONFIG_MUTATE_OR_EXTERNAL_FLAGS):
+            return False
+        if arg in _GIT_CONFIG_RO_ACTIONS:
+            read_actions.append(arg)
+            i += 1
+        elif arg in _GIT_CONFIG_RO_SCOPES:
+            i += 1
+        elif arg in _GIT_CONFIG_RO_VALUE_FLAGS and i + 1 < len(rest):
+            i += 2
+        elif any(arg.startswith(f + "=") for f in _GIT_CONFIG_RO_VALUE_FLAGS):
+            i += 1
+        elif arg.startswith("-"):
+            return False
+        else:
+            positionals += 1
+            i += 1
+    if not read_actions:
+        return False
+    if any(a in {"-l", "--list"} for a in read_actions) and len(read_actions) == 1:
+        return positionals == 0
+    return 1 <= positionals <= 2
+
+
+def is_read_only_git_inspection_sub(args: list[str]) -> bool:
+    return (
+        is_read_only_git_branch(args)
+        or is_read_only_git_tag(args)
+        or is_read_only_git_stash(args)
+        or is_read_only_git_config(args)
+    )
+
+
 _CURL_RO_BOOL_FLAGS = frozenset({
     "-s", "--silent", "-S", "--show-error", "-i", "--include", "-I", "--head",
     "-L", "--location", "-v", "--verbose", "-f", "--fail", "--fail-with-body",
@@ -556,7 +648,7 @@ def _is_read_only(command: str, repo: Path | str = ".") -> bool:
         return True
     if name == "git":
         while args:
-            if args[0] == "--no-pager":
+            if args[0] in {"--no-pager", "-P", "-p", "--paginate"}:
                 args = args[1:]
             elif args[0] == "-C" and len(args) >= 3:
                 args = args[2:]
@@ -564,11 +656,11 @@ def _is_read_only(command: str, repo: Path | str = ".") -> bool:
                 args = args[2:]
             else:
                 break
-        if is_read_only_git_branch(args):
+        if is_read_only_git_inspection_sub(args):
             return True
         if is_read_only_git_remote(args):
             return True
-        if not args or args[0] not in {"status", "diff", "log", "show", "ls-files", "rev-parse", "symbolic-ref", "check-ignore", "describe", "grep", "blame", "merge-base", "rev-list", "for-each-ref", "merge-tree"}:
+        if not args or args[0] not in {"status", "diff", "log", "show", "ls-files", "rev-parse", "symbolic-ref", "check-ignore", "describe", "shortlog", "grep", "blame", "merge-base", "rev-list", "for-each-ref", "merge-tree"}:
             return False
         if any(arg.startswith(("--output", "--ext-diff", "--textconv")) for arg in args[1:]):
             return False

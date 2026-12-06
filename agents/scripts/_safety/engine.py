@@ -23,7 +23,45 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 from _repo_files import is_android_or_harness_workspace as _is_android_or_harness_workspace, is_plugin_bundle_mode as _is_plugin_bundle_mode, resolve_runtime_repo as _resolve_runtime_repo  # noqa: E402
 REPO = _resolve_runtime_repo(_SCRIPTS_DIR)
-from _vnext_common import ValidationError, active_review_package_path, read_json, sha256_file, state_root, validate_id  # noqa: E402
+from _vnext_common import ValidationError, active_review_package_path, atomic_write_json, read_json, sha256_file, state_root, utc_now, validate_id  # noqa: E402
+
+
+def _record_active_conversation_turn_fast(repo: Path, conversation_id: str) -> None:
+    """Fast-path active-conversation tracker avoiding eager task_bridge import on every hook call."""
+    conv_id = str(conversation_id or "").strip()
+    if not conv_id:
+        return
+    path = state_root(repo) / "active-conversation.json"
+    now_iso = utc_now()
+    now_ts = time.time()
+    data: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = read_json(path)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError, ValidationError):
+            data = {}
+    if str(data.get("conversation_id") or "") != conv_id:
+        record = {
+            "conversation_id": conv_id,
+            "started_at": now_iso,
+            "started_at_epoch": now_ts,
+            "updated_at": now_iso,
+            "hook_calls": 1,
+        }
+    else:
+        record = {
+            "conversation_id": conv_id,
+            "started_at": str(data.get("started_at") or now_iso),
+            "started_at_epoch": float(data.get("started_at_epoch") or now_ts),
+            "updated_at": now_iso,
+            "hook_calls": int(data.get("hook_calls") or 0) + 1,
+        }
+    try:
+        atomic_write_json(path, record)
+    except OSError:
+        pass
 
 
 def active_plan(repo: Path | str, *, allow_missing: bool = False) -> dict:
@@ -354,6 +392,15 @@ def _resolve_hook_cwd(raw_cwd: Any) -> Path:
     return p.resolve() if p.is_absolute() else (REPO / p).resolve()
 
 
+def _is_uninitialized_plugin_workspace(repo: Path | None = None) -> bool:
+    target_repo = repo if repo is not None else REPO
+    return (
+        os.environ.get("HARNESS_PLUGIN_MODE") == "1"
+        and not (target_repo / ".agents").is_dir()
+        and not (target_repo / "agents" / "VERSION").is_file()
+    )
+
+
 def _is_side_question_payload(payload: dict) -> bool:
     """Detect Antigravity v2.32.2+ multi-turn `/btw` Side Question read-only tabs."""
     if not isinstance(payload, dict):
@@ -489,20 +536,20 @@ def _main() -> None:
                         _self.emit("allow", "Reviewer search is inside its graph discovery scope.", tool=name, reason_code="REVIEWER_DISCOVERY_SEARCH_ALLOWED")
                         return
         utility_ctx = None
-        if not reviewer and (conversation or os.environ.get("HARNESS_UTILITY_AGENT")):
+        if not reviewer and (os.environ.get("HARNESS_UTILITY_AGENT", "").strip() or (conversation and (state_root(REPO) / "utility-subagents.json").is_file())):
             try:
-                from delegation_policy import (
-                    SCOUT_AGENT,
-                    SPECIALIST_AGENT,
-                    check_and_record_subagent_step_budget,
-                    scout_command_allowed,
-                    utility_subagent_context,
-                )
+                from delegation_policy import utility_subagent_context
                 utility_ctx = utility_subagent_context(REPO, conversation, bind=True)
             except (ImportError, OSError, ValueError, KeyError, ValidationError):
                 utility_ctx = None
 
         if utility_ctx is not None:
+            from delegation_policy import (
+                SCOUT_AGENT,
+                SPECIALIST_AGENT,
+                check_and_record_subagent_step_budget,
+                scout_command_allowed,
+            )
             u_type = str(utility_ctx.get("agent_type") or "")
             u_exec = str(utility_ctx.get("execution_id") or conversation or f"env-{u_type}")
             if u_type == SCOUT_AGENT:
@@ -596,11 +643,7 @@ def _main() -> None:
                     return
 
         if conversation and not is_side_question and not reviewer and utility_ctx is None:
-            try:
-                from task_bridge import record_active_conversation_turn
-                record_active_conversation_turn(REPO, conversation)
-            except (ImportError, OSError, ValueError):
-                pass
+            _record_active_conversation_turn_fast(REPO, conversation)
         if name in {"view_file", "read_file", "read", "grep_search", "find_by_name", "list_dir"}:
             target = str(args.get("AbsolutePath") or args.get("absolutePath") or args.get("SearchPath")
                          or args.get("searchPath") or args.get("SearchDirectory") or args.get("searchDirectory")
@@ -740,6 +783,16 @@ def _main() -> None:
                     ),
                     tool=name,
                     reason_code="COMPANION_WORKSPACE_WRITE_ALLOWED" if any_companion else "TEMP_WRITE_ALLOWED",
+                )
+                return
+            if _is_uninitialized_plugin_workspace(REPO):
+                if name in {"edit_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "edit", "multiedit"}:
+                    _self._normalize_crlf_for_edit(REPO, targets, args)
+                _self.emit(
+                    "allow",
+                    "Standalone plugin advisory mode: file edit permitted on uninitialized workspace (run `android-harness init` to enable approval-first plan enforcement).",
+                    tool=name,
+                    reason_code="PLUGIN_ADVISORY_WRITE_ALLOWED",
                 )
                 return
             try:
