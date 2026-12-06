@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.6.6] - 2026-12-06
+
+### Preflight TEST_ONLY Cache, Targeted Flaky Retry & @Preview Parity
+
+- **Targeted Flaky-Diagnosis Retry & Fast Iteration Hints (`run_tests_gate.py`, `verification_steps.py`)**:
+  - Narrowed `diagnose_new_failures` retries via `_regression_to_gradle_pattern`, `_collapse_retry_patterns`, and `_build_targeted_retry_plan` so Gradle re-runs only the failing module(s) and `--tests` patterns with `--rerun-tasks` (dropping `--no-build-cache` and safely collapsing parameterized/large failure sets to class-level filters).
+  - Added `_format_fast_retry_command` (`[FAST-RETRY]`) in `run_tests_gate.py` and `fast_retry_command` surfacing on `RUN_UNIT_TESTS` failures in `verification_steps.py`.
+- **`@Preview` Localization Parity & Lint Alignment (`check_strings.py`, `fast_kt_lint.py`)**:
+  - Added `_preview_function_lines` in `check_strings.py` (backed by `_source_text.mask_comments_and_strings`) to exempt `@Preview*` / `@*Preview*` function bodies and `*Preview*.kt` files from `Hardcoded Kotlin UI text` false positives while keeping surrounding production `@Composable` functions strict.
+  - Updated `fast_kt_lint.py` (`_PREVIEW_ANNOTATION_RE`, `_PREVIEW_FUN_NAME_RE`) to recognize `*PreviewAr`/`*PreviewEn`/`*PreviewDark` variants and Compose Multiplatform `@org.jetbrains.compose.ui.tooling.preview.Preview` across `UNUSED_PRIVATE_FUNCTION`, `MISSING_COMPOSE_PREVIEW`, and `find_unreferenced_new_declarations`.
+- **Per-File Lint Cache, `TEST_ONLY` Preflight Cache & Full `--json` Diagnostics (`fast_kt_lint.py`, `preflight_check.py`)**:
+  - Added repo-local `fast-kt-lint-cache.json` keyed by file content hash, modified lines, baseline line count, and sibling file signatures, plus two-phase `find_unreferenced_new_declarations` pre-filtering.
+  - Added `preflight-cache.json` (`_production_files_fingerprint` filtered by `is_delivery_relevant`) so `TEST_ONLY` edits skip unchanged production gates while still linting modified test files and writing snapshot-bound gate results; added frozen `policy.json` reuse, `--no-cache`, and full `diagnostics` / `failed_checks` / 200-line `log_tail` output in `--json` mode.
+- **Regression Suite (`_antigravity_stability_selftest.py`)**:
+  - Added `TestPreflightAndTargetedRetryHardening` covering targeted retries, `@Preview` exemption and lint alignment, per-file lint caching, `TEST_ONLY` preflight caching, `--json` diagnostics, frozen policy reuse, and `verification_steps` fast-retry hints.
+
 ## [1.6.5] - 2026-12-05
 
 ### Hot-Path Hook, Manifest & Graph Acceleration, Plugin Advisory Mode & Zero-Friction Guards
