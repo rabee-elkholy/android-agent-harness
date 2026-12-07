@@ -11,6 +11,7 @@ description: Android Agent Harness v2 rules — fail-closed safety guard and zer
 - Plan, research, delegate subagents, batch MCP calls, and coordinate natively via the host runtime (Orchestrator or single model).
 - Do not look for v1 state-machine artifacts (`workflow.py`, `pm/`, `subagents/`, or `current-run.json`).
 - `.agents/hooks.json` runs stateless fail-closed `PreToolUse` safety (`pre_tool_safety.py`) **only on local shell and file-mutation tools** (blocks secret writes/reads via shell, protected config edits, path traversal, and destructive `rm`/`git`/`adb` calls). File reads, MCP calls, and browser tools bypass hooks completely (0 ms overhead, unrestricted parallel batching).
+- **Project instructions & notes**: Read `.agents/project-context/project-notes.md` and `.agents/project-context/developer-instructions.json` (plus `architecture.md`/`conventions.md` as needed) for developer rules and project conventions before modifying code or posting external tracker updates.
 
 ## Android & KMP Engineering Gates
 

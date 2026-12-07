@@ -13,7 +13,7 @@
     "agents/mcp_config.json": "d8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
     "agents/rules/compose-context.md": "3f461e9ac2377fea12f0bf377e252337715926c976ec4889c52bec4aa6c7b895",
     "agents/rules/gradle-context.md": "e908ed7248938df54b0e5fc7a9a75bf932af6883b6af1df4e4b2270470f17f17",
-    "agents/rules/harness-rules.md": "1eb4eec03461197fdde0faffd206b1930729b85210ba3f909737e6ce9e23f98f",
+    "agents/rules/harness-rules.md": "34a250a2b1b9eae3acf299c673e9a4161098f5b43bc71f7a39b8d6a7de9cb37f",
     "agents/rules/kmp-context.md": "b5fb9157f1e6cc34ccd91c18e8c3196e9439d627b2245366cea29459c3d2d0be",
     "agents/scripts/_adb_core.py": "57693fc0577d4af10996693575d54272c7881d87877190ab2c307910673502af",
     "agents/scripts/_env_codes.py": "fd47d241fa3f6a9d8c25889c75ea7238275103e42121e317f7f361320093a1d5",
