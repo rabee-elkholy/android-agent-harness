@@ -69,7 +69,7 @@
     "agents/scripts/roborazzi_gate.py": "5167f1cbe4609f6d41f6d9058591756fb2171332b6b267233596584e3eb5690b",
     "agents/scripts/room_guard.py": "f82efa8b51bbe60510a4a32c4f84f9fe980014a9e4328ddb3d6e8b7d20533bb8",
     "agents/scripts/run_device.py": "aea37f28d191c89b4d848de890a4098f17102830e650b69f19d1f4969f520c52",
-    "agents/scripts/run_gradle_task.py": "06507a2d3d5e3c4b2d799d725845b867d7f4a96a445a15b8cb2882273e69a437",
+    "agents/scripts/run_gradle_task.py": "8a8d4087d9b364b4efa791214475e8f56465659fd1244209102403e8de68a2cc",
     "agents/scripts/run_tests_gate.py": "b562717caddc441116757def37e91052309af718c16279fabcc1da28af5f62aa",
     "agents/scripts/setup_wizard.py": "89cfdc58e9f8e83f6c8ae9926d8750693ec7a1867b927f29e83810bc38b7d6c0",
     "agents/scripts/static_health_bridge.py": "68fe30b41e9fa53805a1dca285c50268abd061a8de37a9603a63a0acb48433a8",
