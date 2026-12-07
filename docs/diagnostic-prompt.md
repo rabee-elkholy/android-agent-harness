@@ -1,8 +1,8 @@
 # Diagnose Android Agent Harness
 
-> **Raw Prompt URL**: `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.1/docs/diagnostic-prompt.md`
+> **Raw Prompt URL**: `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/diagnostic-prompt.md`
 > **Kit Repository**: `https://github.com/rabee-elkholy/android-agent-harness`
-> **Kit version**: `v2.0.1` — **SHA-256**: `f08302fdf7ee70a5e6ea247fc1dc151a7bc7fb3bd9dd7fddc64966f25acc1c9f` (SHA-256 of every byte after this line; verify first — mismatch = STOP)
+> **Kit version**: `v2.0.2` — **SHA-256**: `f08302fdf7ee70a5e6ea247fc1dc151a7bc7fb3bd9dd7fddc64966f25acc1c9f` (SHA-256 of every byte after this line; verify first — mismatch = STOP)
 
 ---
 Before executing anything: verify that the SHA-256 of every byte after the **SHA-256** header line equals the header value. If it does not match, STOP and tell the developer the file was tampered with.

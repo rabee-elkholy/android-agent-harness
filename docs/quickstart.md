@@ -12,7 +12,7 @@
 Open your Android/KMP project root in **Google Antigravity** (Orchestrator or single-model session) and paste:
 
 ```text
-Read https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.1/docs/install-or-update-prompt.md and follow all instructions.
+Read https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/install-or-update-prompt.md and follow all instructions.
 ```
 
 What happens automatically and non-destructively:
@@ -44,4 +44,4 @@ python .agents/harness.py debug logs --lines 200
 python .agents/harness.py doctor --json
 ```
 
-See [Tool Support](https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.1/docs/tool-support.md) and [Architecture](architecture.md) for details.
+See [Tool Support](https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/tool-support.md) and [Architecture](architecture.md) for details.

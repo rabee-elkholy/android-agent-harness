@@ -9,7 +9,7 @@ abstract: >-
   A lean, guard-only Orchestrator-native engineering harness for Google Antigravity and AI coding agents
   on Gradle Android and KMM/KMP (Kotlin Multiplatform Mobile) projects, combining a stateless PreToolUse
   security guard with zero-token AST/symbol graph discovery, static lint/Room/i18n checks, and serialized Gradle/ADB gates.
-version: 2.0.1
+version: 2.0.2
 date-released: 2026-12-07
 license: "MIT"
 url: "https://github.com/rabee-elkholy/android-agent-harness"
