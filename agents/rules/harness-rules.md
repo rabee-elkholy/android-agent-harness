@@ -15,7 +15,7 @@ description: Android Agent Harness v2 rules — fail-closed safety guard and zer
 
 ## Android & KMP Engineering Gates
 
-Run deterministic CLI checks through `python .agents/harness.py` (never raw `./gradlew` for standard compile/test/assemble when lock serialization or failure classification helps):
+Run deterministic CLI checks through `python .agents/harness.py` (never raw `./gradlew` and never buffer Gradle into shell variables like `$out = .\gradlew.bat ...`; `harness.py` streams live progress, heartbeats, locks, and parsed failures):
 
 - **Pre-commit / delivery static gate**: `python .agents/harness.py check` (`--staged` or `--all` for full repo scan).
 - **JVM unit tests**: `python .agents/harness.py test --impacted` (or `--all`).

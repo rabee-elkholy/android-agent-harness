@@ -3,7 +3,7 @@
   "files": {
     "agents/.gitignore": "8a0eaa7cc8e55d17da96f31f6863b5e9b5aba15bb03fd6e8fb07a8cb89e5715c",
     "agents/VERSION": "b4b16faea52dc04ccfe32f7b342094855923ebf599a3cac1940470a2d6d7c261",
-    "agents/harness.py": "cbbdd9a7c357b24e4cd9efc3119a58c9d8020fcfc3525f4b81584dfa3a44cbb2",
+    "agents/harness.py": "68aabe2f126319554b58f74ccedd944ac28c2266f8987ac88a0abc4fdc7d2c16",
     "agents/harness_shared/__init__.py": "123d7a509cad95f35619ff1849fcfc990205aca7e77fcdc2460a27acb029118c",
     "agents/harness_shared/commands.py": "6a0df1ae17ca0a879950bef7eb26598a5953eb70cd19bb7e6910e24a9eb64f1c",
     "agents/harness_shared/integrity.py": "ab1a9a6edede1545a4ba8ece5175659f4cecdee103b9d09ad4ade3a9e6f9a2a1",
@@ -13,7 +13,7 @@
     "agents/mcp_config.json": "d8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
     "agents/rules/compose-context.md": "3f461e9ac2377fea12f0bf377e252337715926c976ec4889c52bec4aa6c7b895",
     "agents/rules/gradle-context.md": "e908ed7248938df54b0e5fc7a9a75bf932af6883b6af1df4e4b2270470f17f17",
-    "agents/rules/harness-rules.md": "64b3c674c2c43b29458d7750bb87811546dab3c21b3d18d96b18dd329fa0b1d3",
+    "agents/rules/harness-rules.md": "fb6c8d4a8c64af25a0fde42897ca36e5f24f1b367b068eae9dc67fdaade1ae30",
     "agents/rules/kmp-context.md": "b5fb9157f1e6cc34ccd91c18e8c3196e9439d627b2245366cea29459c3d2d0be",
     "agents/scripts/_adb_core.py": "57693fc0577d4af10996693575d54272c7881d87877190ab2c307910673502af",
     "agents/scripts/_env_codes.py": "fd47d241fa3f6a9d8c25889c75ea7238275103e42121e317f7f361320093a1d5",

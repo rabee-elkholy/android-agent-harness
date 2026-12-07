@@ -71,7 +71,8 @@ def _run_script(script_name: str, args: list[str], repo: Path) -> int:
         return 1
     env = dict(os.environ)
     env["HARNESS_REPO"] = str(repo)
-    proc = subprocess.run([sys.executable, str(script_path), *args], cwd=str(repo), env=env)
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.run([sys.executable, "-u", str(script_path), *args], cwd=str(repo), env=env)
     return int(proc.returncode)
 
 
