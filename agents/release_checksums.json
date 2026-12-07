@@ -22,7 +22,7 @@
     "agents/scripts/_graph_core.py": "09a14acd83d896ec0ecc5573167cd6be3051acdf7634cc0afec749e8366cc546",
     "agents/scripts/_hook_selftest.py": "66a512b4544500abbc394d92370f152f4976beb1aa515087366bc07513a43d7d",
     "agents/scripts/_installer_config.py": "9c0d4d42c7cefbd8cbd2f3717789929d5e17c9431b2ccbc75dbbf7856b2fea7d",
-    "agents/scripts/_lifecycle_cli_selftest.py": "1896c3a1128de7e0514b9681876e4ecb9aaafb9ec30a70dee473558dc54be020",
+    "agents/scripts/_lifecycle_cli_selftest.py": "89f36db561053237098856885f1fe4937f5b2a7300fe7bfd03af3437da0b61e7",
     "agents/scripts/_live_process.py": "ff72a5c7de3b4452c7f4f3e5b8abc39c07233f09731dca3f1e78cf692cabc3bd",
     "agents/scripts/_modules.py": "35eba1360663ff96a3f34232813f255fe0ee2d6de92f3611e239704ee261e8f7",
     "agents/scripts/_performance_selftest.py": "393d64776e0c3bfc6df7aeb58757838331dbc86eecdcca6a4312f182d0c3a455",

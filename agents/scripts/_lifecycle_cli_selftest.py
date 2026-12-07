@@ -302,7 +302,12 @@ class LifecycleAndCliTests(unittest.TestCase):
             bad_hooks = json.loads(orig_hooks_bytes.decode("utf-8"))
             bad_hooks["android-harness-safety"]["PreToolUse"][0]["hooks"][0]["command"] = "C:/nope/missing_python.exe scripts/pre_tool_safety.py"
             hooks_file.write_text(json.dumps(bad_hooks), encoding="utf-8")
-            doc_bad = harness_doctor.run_doctor(repo)
+            prev_hs = os.environ.pop("_IN_HOOK_SELFTEST", None)
+            try:
+                doc_bad = harness_doctor.run_doctor(repo)
+            finally:
+                if prev_hs is not None:
+                    os.environ["_IN_HOOK_SELFTEST"] = prev_hs
             self.assertEqual(next(c for c in doc_bad["checks"] if c["name"] == "python")["status"], "FAIL")
             self.assertEqual(next(c for c in doc_bad["checks"] if c["name"] == "pre_tool_safety")["status"], "FAIL")
             hooks_file.write_bytes(orig_hooks_bytes)
