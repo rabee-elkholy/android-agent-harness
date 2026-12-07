@@ -1,38 +1,16 @@
 {
-  "adb-and-git-safety": {
+  "android-harness-safety": {
     "enabled": true,
     "PreToolUse": [
       {
-        "matcher": "run_command|view_file|read_file|read|read_url_content|read_resource|list_resources|grep_search|find_by_name|list_dir|search_web|ask_question|generate_image|browser_.*|invoke_subagent|define_subagent|manage_subagents|manage_task|swarm|schedule|schedules:.*|write_to_file|write_file|create_file|replace_file_content|multi_replace_file_content|edit_file|edit|multiedit|apply_patch|delete_file|move_file|rename_file|call_mcp_tool|mcp_.*|send_message|run_workflow",
+        "matcher": "run_command|shell|execute_command|bash|terminal|run_shell_command|write_to_file|write_file|create_file|replace_file_content|multi_replace_file_content|edit_file|edit|multiedit|apply_patch|str_replace_editor|delete_file|remove_file|unlink_file|move_file|rename_file|call_mcp_tool|mcp_.*|browser_.*|open_browser_url|read_url_content|web_fetch|fetch_url|generate_image",
         "hooks": [
           {
             "type": "command",
             "command": "python scripts/pre_tool_safety.py",
-            "timeout": 15
+            "timeout": 10
           }
         ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "invoke_subagent|send_message|run_workflow",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python scripts/post_tool_reconcile.py",
-            "timeout": 15
-          }
-        ]
-      }
-    ]
-  },
-  "turn-start-reminder": {
-    "enabled": true,
-    "PreInvocation": [
-      {
-        "type": "command",
-        "command": "python scripts/pre_invocation_reminder.py",
-        "timeout": 5
       }
     ]
   }

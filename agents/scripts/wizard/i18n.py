@@ -7,10 +7,7 @@ the tracker-language question (I.18), kept for Zoho compatibility.
 from __future__ import annotations
 
 SCHEMA = 2
-try:
-    from pm_policy import WIZARD_PROVIDER_IDS as PM_PROVIDER_IDS  # noqa: E402
-except ImportError:  # pragma: no cover - kit layout always ships pm_policy
-    PM_PROVIDER_IDS = ("zoho_sprints", "github_projects", "jira_mcp", "linear_mcp", "none")
+PM_PROVIDER_IDS = ("zoho_sprints", "github_projects", "jira_mcp", "linear_mcp", "none")
 
 DEFAULT_PM_PROVIDER = "none"
 SKIP_DIRS = {

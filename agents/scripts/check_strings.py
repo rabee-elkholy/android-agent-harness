@@ -862,6 +862,7 @@ def check_rtl_xml_issues(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Check Android string resource parity and hardcoded UI literals.")
     p.add_argument("--all", action="store_true", help="Check global string parity across entire repository.")
+    p.add_argument("--staged", action="store_true", help="Inspect only git staged changes.")
     return p.parse_args(argv)
 
 
@@ -869,7 +870,7 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
     r = repo or REPO
     args = parse_args(argv)
     print("==================================================")
-    mode_str = "Full Repository Scan" if args.all else "Diff-Scoped (Modified Keys Only)"
+    mode_str = "Full Repository Scan" if args.all else ("Staged Changes" if args.staged else "Diff-Scoped (Modified Keys Only)")
     print(f"[Strings] Adaptive Localization & Placeholder Guard ({mode_str})")
     print("==================================================")
 
@@ -882,7 +883,7 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
     errors = 0
     from _repo_files import active_task_scope, diff_modified_lines_against_baseline
     scoped_paths, baseline_dir = (None, None) if args.all else active_task_scope(r)
-    modified = scoped_paths if scoped_paths is not None else changed_paths(repo=r)
+    modified = scoped_paths if scoped_paths is not None else changed_paths(repo=r, staged_only=bool(args.staged))
     parsed: dict[Path, tuple[dict, list[str]]] = {}
     reported: set[Path] = set()
 

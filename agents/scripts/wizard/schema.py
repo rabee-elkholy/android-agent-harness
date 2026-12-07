@@ -217,18 +217,27 @@ def validate_raw_answers(payload: Any) -> list[str]:
     return errors
 
 
+_LEGACY_MODEL_CHOICES = ("inherit", "sonnet", "opus", "haiku", "flash", "pro")
+
+
 def setup_model_policy(payload: dict) -> dict:
     import json
-    from review_models import MODEL_CHOICES, default_policy, validate_policy
+    base = {"schema_version": 1, "default": "inherit", "overrides": {}}
     value = payload.get("review_model_policy", "inherit")
-    if isinstance(value, str) and value in MODEL_CHOICES:
-        return {**default_policy(), "default": value}
+    if isinstance(value, str) and value in _LEGACY_MODEL_CHOICES:
+        return {**base, "default": value}
     if value == "custom":
         try:
             value = json.loads(payload.get("review_model_policy_text") or "")
         except (TypeError, ValueError) as exc:
             raise ValueError("review_model_policy_text must contain a complete policy JSON object") from exc
-    return validate_policy(value)
+    if not isinstance(value, dict):
+        raise ValueError("review_model_policy must be a recognized choice string or JSON object")
+    default = str(value.get("default") or "inherit")
+    if default not in _LEGACY_MODEL_CHOICES:
+        raise ValueError(f"unsupported review_model_policy default: {default}")
+    overrides = value.get("overrides") if isinstance(value.get("overrides"), dict) else {}
+    return {"schema_version": 1, "default": default, "overrides": overrides}
 
 
 validate_answers_json = validate_raw_answers

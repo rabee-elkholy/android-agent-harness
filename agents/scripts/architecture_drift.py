@@ -42,25 +42,17 @@ def _lookup_family(repo: Path, family_id: str | None) -> dict[str, Any] | None:
 _UNKNOWN = object()
 
 
-def _baseline_reader(repo: Path, task_id: str | None):
-    """Return a function giving a file's text at the start of the task.
-
-    It returns "" for a file that did not exist then, and ``_UNKNOWN`` when that cannot be
-    told (no task baseline, or the developer's uncommitted edits to it predate the task).
-    """
+def _baseline_reader(repo: Path, task_id: str | None = None):
+    """Return a function giving a file's text at git HEAD, or ``_UNKNOWN`` when unreadable."""
     import subprocess
 
-    try:
-        from delivery_manifest import load_task_baseline
-
-        base = load_task_baseline(repo, task_id) or {}
-    except Exception:
-        base = {}
-    head = str((base.get("repository") or {}).get("head") or "")
-    dirty = {str((c or {}).get("path") or c) if isinstance(c, dict) else str(c) for c in base.get("changes") or []}
+    head_proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False,
+    )
+    head = (head_proc.stdout or "").strip() if head_proc.returncode == 0 else ""
 
     def read(rel: str):
-        if not head or rel in dirty:
+        if not head:
             return _UNKNOWN
         proc = subprocess.run(
             ["git", "show", f"{head}:{rel}"], cwd=str(repo), capture_output=True,
@@ -196,27 +188,10 @@ def check_architecture_drift(
             return str(c.get("path") or "")
         return str(c or "")
 
-    # Resolve target paths using task delta if available, otherwise changed_paths
+    # Resolve target paths using explicit changes if supplied, otherwise working tree / staged changed_paths
     if task_changes is not None:
         paths_set = {repo / _extract_drift_path(c) for c in task_changes if _extract_drift_path(c)}
         modified_paths = [p for p in paths_set if p.is_file()]
-    elif task_id:
-        try:
-            from delivery_manifest import build_task_manifest, load_task_baseline
-            base_data = load_task_baseline(repo, task_id)
-            plan_exp = None
-            try:
-                from workflow import _load_plan
-                plan_obj = _load_plan(repo, task_id)
-                plan_exp = plan_obj.get("expected_files")
-            except (OSError, ValueError, ImportError, _ExpectedArtifactError):
-                pass
-            man = build_task_manifest(repo, base_data, expected_files=plan_exp)
-            t_changes = man.get("task_changes") or man.get("changes") or []
-            paths_set = {repo / _extract_drift_path(c) for c in t_changes if _extract_drift_path(c)}
-            modified_paths = [p for p in paths_set if p.is_file()]
-        except Exception:
-            modified_paths = [p for p in changed_paths(repo=repo) if p.is_file()]
     else:
         modified_paths = [p for p in changed_paths(repo=repo) if p.is_file()]
 
@@ -385,62 +360,82 @@ def check_architecture_drift(
         remediation = ""
         if any("violates Compose" in v for v in violations):
             remediation = (
-                " Remediation Advice: If this task is modifying an EXISTING XML screen or fragment, "
-                "do NOT delete your XML layouts! The task plan was drafted with mode=NEW (Compose). "
-                "To fix: update your task contract to preserve the existing screen via: "
-                "`python .agents/scripts/workflow.py revise --repo . --task-id <id> --outcome \"...\" --kind FEATURE --architecture-target-scope <screen_file.kt>` "
-                "then approve and resume. "
-                "Only delete XML layouts if this task was genuinely meant to build a new screen purely with Jetpack Compose."
+                " Remediation Advice: If this change preserves an existing XML screen or fragment, "
+                "do NOT delete existing XML layouts or mix paradigms without updating project architecture policy."
             )
         return False, f"ARCHITECTURE_DRIFT: {'; '.join(violations)}.{remediation}".strip(), violations
 
     return True, "Architecture contract satisfied.", []
 
 
+def check_repo_drift(repo: Path, *, paths: list[str] | None = None, staged_only: bool = False) -> tuple[bool, str, list[str]]:
+    """Stateless repository-level architecture check without requiring task/plan state."""
+    from _modules import is_kmp_or_android_test_path
+
+    if paths is not None:
+        modified_paths = [(repo / p) if not Path(p).is_absolute() else Path(p) for p in paths]
+    else:
+        modified_paths = changed_paths(repo=repo, staged_only=staged_only)
+    modified_kt_files = [p for p in modified_paths if p.is_file() and p.suffix == ".kt"]
+    if not modified_kt_files:
+        return True, "No modified Kotlin files to check for architecture drift.", []
+
+    # Optional repo-level architecture contract or policy
+    policy_path = repo / ".agents" / "project-context" / "architecture-policy.json"
+    if policy_path.is_file():
+        try:
+            policy = json.loads(policy_path.read_text(encoding="utf-8-sig"))
+            if isinstance(policy, dict) and isinstance(policy.get("contract"), dict):
+                rel_changes = [p.relative_to(repo).as_posix() for p in modified_kt_files if p.resolve().is_relative_to(repo.resolve())]
+                return check_architecture_drift(repo, policy["contract"], task_changes=rel_changes)
+        except Exception:
+            pass
+
+    # Default clean-architecture UI-to-DAO bypass check against git HEAD
+    violations: list[str] = []
+    baseline = _baseline_reader(repo)
+    for p in modified_kt_files:
+        try:
+            rel = p.resolve().relative_to(repo.resolve()).as_posix()
+        except ValueError:
+            continue
+        if is_kmp_or_android_test_path(rel) or "/di/" in f"/{rel.lower()}":
+            continue
+        txt = _safe_read(p)
+        if not txt:
+            continue
+        bypass_reason = _detect_ui_data_source_bypass(p.stem, txt)
+        if bypass_reason:
+            before = baseline(rel)
+            if before is not _UNKNOWN and bool(before) and _detect_ui_data_source_bypass(p.stem, before):
+                continue
+            violations.append(
+                f"UI_TO_DATA_SOURCE_BYPASS: UI entry file {rel} directly accesses data-source layer ({bypass_reason}), bypassing ViewModel/Repository boundaries"
+            )
+    if violations:
+        return False, f"ARCHITECTURE_DRIFT: {'; '.join(violations)}", violations
+    return True, "Architecture boundaries satisfied.", []
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".", help="Repository root path")
-    parser.add_argument("--task-id", "--task", dest="task_id", default="", help="Task ID (defaults to active task)")
+    parser.add_argument("--staged", action="store_true", help="Inspect staged changes only")
+    parser.add_argument("--paths", nargs="*", help="Explicit file paths to inspect")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
     repo = Path(args.repo).resolve()
-    task_id = args.task_id
-    if not task_id:
-        from workflow import state_root
-        active_file = state_root(repo) / "active-task.json"
-        if active_file.is_file():
-            try:
-                task_id = read_json(active_file).get("task_id", "")
-            except (OSError, ValueError, _ExpectedArtifactError):
-                pass
-    plan = None
-    if task_id:
-        from workflow import task_dir
-        plan_file = task_dir(repo, task_id) / "plan.json"
-        if plan_file.is_file():
-            try:
-                plan = read_json(plan_file)
-            except (OSError, ValueError, _ExpectedArtifactError):
-                pass
-    contract = plan.get("architecture_contract") if plan else None
-    if not contract:
-        if args.json:
-            print(json.dumps({"status": "PASS", "exempted": True, "detail": "Architecture drift check exempted (legacy plan or no contract bound).", "violations": []}, indent=2))
-        else:
-            print("[OK] Architecture drift check exempted (legacy plan or no contract bound).")
-        return 0
-    passed, msg, viols = check_architecture_drift(repo, contract, task_id=task_id)
+    passed, msg, viols = check_repo_drift(repo, paths=args.paths, staged_only=bool(args.staged))
     if args.json:
-        print(json.dumps({"status": "PASS" if passed else "FAIL", "exempted": False, "detail": msg, "violations": list(viols or [])}, indent=2))
+        print(json.dumps({"status": "PASS" if passed else "FAIL", "detail": msg, "violations": list(viols or [])}, indent=2))
         return 0 if passed else 1
     if passed:
         print(f"[PASS] {msg}")
         return 0
-    else:
-        print(f"[FAIL] {msg}", file=sys.stderr)
-        for v in viols:
-            print(f"  - {v}", file=sys.stderr)
-        return 1
+    print(f"[FAIL] {msg}", file=sys.stderr)
+    for v in viols:
+        print(f"  - {v}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

@@ -1,11 +1,9 @@
-# Tool adapters
+# Tool Adapters
 
-These templates are rendered into the **application repository** by `install_tool_adapters.py` (`{{PRODUCT}}`, `{{PY}}`, `{{ASSEMBLE}}`, `{{UNIT_TEST}}`, `{{DEVICE_POLICY}}`, `{{GIT_POLICY}}`, `{{PM_TRIGGER}}`, `{{PM_LANG_NOTE}}`).
+Repository adapter templates installed into client Android/KMP repos:
 
-| File written at app root | Purpose |
-|---|---|
-| `GEMINI.md` | **Google Antigravity** (Official Primary Target — paired with `.agents/hooks.json` and `.agents/agents/*/agent.md`) |
-| `AGENTS.md` | Universal standard `AGENTS.md` CLI fallback |
-| `.agents/agents/*/agent.md` | Native Antigravity subagent definitions (`bug-test-reviewer-agent`, `security-perf-reviewer-agent`, `arch-regression-reviewer-agent`, `spec-compliance-agent`, `qa-diagnostics-agent`, `android-ui-expert-agent`, `harness-scout-agent`) |
+- `AGENTS.md.template`: Root `AGENTS.md` instructions pointing agents to `.agents/rules/harness-rules.md` and `python .agents/harness.py`.
+- `GEMINI.md.template`: Root `GEMINI.md` instructions for Antigravity / Gemini CLI / native Orchestrator.
+- `gemini-runtime/`: Reference CLI settings example (`antigravity-cli-settings.example.json`).
 
-Canonical rules remain `.agents/rules/harness-rules.md`. Optional global Antigravity configuration examples live in `gemini-runtime/` alongside these canonical adapter templates.
+In harness v2, subagent delegation and planning are handled natively by the host runtime rather than `.agents/agents/*/agent.md` definitions, and `.agents/hooks.json` runs the stateless `PreToolUse` guard directly.

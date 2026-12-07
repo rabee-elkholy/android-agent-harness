@@ -285,7 +285,7 @@ def validate_release(repo_root: Path, tag: str) -> list[str]:
         except (OSError, ValueError, TypeError) as exc:
             errors.append(f".antigravity-plugin/plugin.json is invalid: {exc}")
 
-    # Always-On Context & Skill Size/Metadata Gates (Antigravity 24 KB truncation protection)
+    # Always-On Context & Skill Size/Metadata Gates
     ao_files = (
         repo_root / "agents" / "tool-adapters" / "AGENTS.md.template",
         repo_root / "agents" / "tool-adapters" / "GEMINI.md.template",
@@ -296,10 +296,10 @@ def validate_release(repo_root: Path, tag: str) -> list[str]:
         if ao_f.is_file():
             sz = ao_f.stat().st_size
             ao_total += sz
-            if sz > 20_000:
-                errors.append(f"{ao_f.relative_to(repo_root).as_posix()} ({sz} B) exceeds 20,000-byte truncation safety ceiling")
-    if ao_total > 28_000:
-        errors.append(f"Combined always_on instruction templates ({ao_total} B) exceed 28,000-byte KV-cache ceiling")
+            if sz > 4_000:
+                errors.append(f"{ao_f.relative_to(repo_root).as_posix()} ({sz} B) exceeds 4,000-byte v2 instruction budget")
+    if ao_total > 8_000:
+        errors.append(f"Combined always_on instruction templates ({ao_total} B) exceed 8,000-byte v2 KV-cache ceiling")
     for sk_md in sorted((repo_root / "agents" / "skills").glob("*/SKILL.md")):
         if sk_md.stat().st_size > 24_000:
             errors.append(f"{sk_md.relative_to(repo_root).as_posix()} exceeds 24,000-byte preloaded skill limit")
@@ -378,12 +378,12 @@ def validate_release(repo_root: Path, tag: str) -> list[str]:
 
     architecture = (repo_root / "docs" / "architecture.md").read_text(encoding="utf-8")
     workflows = (repo_root / "docs" / "workflows.md").read_text(encoding="utf-8")
-    for marker in ("AWAITING_DEVELOPER_APPROVAL", "delivery snapshot", "final verifier", "RULE_ENFORCED"):
+    for marker in ("PreToolUse", "pre_tool_safety.py", "Orchestrator", "preflight_check.py"):
         if marker not in architecture:
-            errors.append(f"docs/architecture.md missing v1 contract marker: {marker}")
-    for marker in ("explicit developer approval", "selected gates", "Read-only final verification"):
+            errors.append(f"docs/architecture.md missing v2 contract marker: {marker}")
+    for marker in ("harness.py check", "harness.py test", "pre-commit"):
         if marker not in workflows:
-            errors.append(f"docs/workflows.md missing v1 workflow marker: {marker}")
+            errors.append(f"docs/workflows.md missing v2 workflow marker: {marker}")
 
     checksum_path = repo_root / "agents" / "release_checksums.json"
     try:

@@ -33,9 +33,23 @@ from baseline_capture import (  # noqa: E402
     parse_report,
 )
 from _env_codes import EXIT_ENV  # noqa: E402
-from _gate_results import current_head_sha, write_gate_result  # noqa: E402
 from _live_process import enable_line_buffered_stdio, live_print, step_progress  # noqa: E402
 from _repo_files import REPO, repo_glob  # noqa: E402
+
+
+def _current_head_sha(repo: Path | None = None) -> str:
+    import subprocess
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo or REPO),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return (proc.stdout or "").strip() if proc.returncode == 0 else ""
+    except OSError:
+        return ""
 
 
 def report_paths(repo: Path, task: str | list[str]) -> list[Path]:
@@ -192,38 +206,8 @@ def _task_directory(repo: Path, task_id: str) -> Path:
 
 
 def load_task_start_failures(repo: Path, task_id: str | None = None) -> dict:
-    """Failures recorded before the task's fix, minus its RED reproduction.
-
-    Returns {test_name: fingerprint}. A reproduction test must turn green, so it is never tolerated.
-    """
-    try:
-        from _vnext_common import read_json
-
-        if not task_id:
-            from mutation_guard import active_plan
-
-            task_id = str(active_plan(repo).get("task_id") or "")
-        if not task_id:
-            return {}
-        directory = _task_directory(repo, task_id)
-        path = directory / TASK_START_FAILURES
-        if not path.is_file():
-            return {}
-        data = read_json(path)
-        if str(data.get("task_id") or "") != task_id:
-            return {}
-        recorded = {
-            str(item.get("test_name") or ""): str(item.get("fingerprint") or "")
-            for item in data.get("failures") or []
-            if item.get("test_name") and item.get("fingerprint")
-        }
-        red_path = directory / "red-evidence.json"
-        if red_path.is_file():
-            for item in read_json(red_path).get("failed_tests") or []:
-                recorded.pop(str(item.get("test_id") or ""), None)
-        return recorded
-    except Exception:
-        return {}
+    """Stateless v2 stub: baseline comparison uses repository baseline.json cleanly."""
+    return {}
 
 
 def split_task_start_failures(failed: list[dict], task_start: dict | None) -> tuple[list[dict], list[dict]]:
@@ -959,46 +943,7 @@ def _filter_tasks_for_test_patterns(repo: Path, tasks: list[str], patterns: list
 
 
 def _scope_hint_lines(repo: Path, plan: dict, new_regressions: list[str]) -> list[tuple[str, bool]]:
-    if not plan or not new_regressions or str(plan.get("status") or "") != "IMPLEMENTING":
-        return []
-    expected_raw = list(plan.get("expected_files") or [])
-    if not expected_raw:
-        return []
-    expected_norm = {str(p).replace("\\", "/").strip("/") for p in expected_raw if p}
-    try:
-        from change_decision import additional_files
-        expected_norm |= {str(p).replace("\\", "/").strip("/") for p in additional_files(plan) if p}
-    except (ImportError, OSError, ValueError, KeyError, ValidationError):
-        _ignored = True
-    from plan_authority import planned_test_classes
-    owned_classes = planned_test_classes(expected_norm)
-    tracked_cache: set[str] | None = None
-    hints: list[tuple[str, bool]] = []
-    seen_files: set[str] = set()
-    for test_id in new_regressions[:15]:
-        simple = str(test_id).partition("#")[0].rpartition(".")[2].partition("$")[0]
-        if not simple or simple in owned_classes:
-            continue
-        src = _test_source(repo, simple)
-        if not src:
-            continue
-        src_norm = src.replace("\\", "/").strip("/")
-        if src_norm in expected_norm or src_norm in seen_files:
-            continue
-        if tracked_cache is None:
-            from plan_authority import _tracked_paths
-            tracked_cache = _tracked_paths(repo, [src_norm])
-        else:
-            from plan_authority import _tracked_paths
-            tracked_cache |= _tracked_paths(repo, [src_norm])
-        if src_norm in tracked_cache:
-            seen_files.add(src_norm)
-            hints.append((
-                f"[SCOPE-HINT] Existing regression test '{src_norm}' is outside expected_files. "
-                "If this task intentionally changed its asserted behavior, stop retrying and have the Lead Architect expand plan scope to update it.",
-                True,
-            ))
-    return hints
+    return []
 
 
 def verdict_lines(
@@ -1028,223 +973,13 @@ def verdict_lines(
         return [(f"[FAIL] Unit-test gate blocked: {detail}", True)]
     lines = _predating_lines(task_start_ignored)
     if code != 0:
-        # Short certification O48: the Gradle result line above says FAIL; say why the gate still passes.
         lines.append(("[*] Gradle's FAIL above comes only from tests that already failed before this task.", False))
     lines.append((f"[SUCCESS] Unit-test gate passed: {detail}", False))
     return lines
 
 
-def _record_task_start(
-    task_label: str, failed: list[dict], baseline: dict | None, code: int, outcome: dict,
-    reports_before: dict, task: str | list[str],
-) -> int:
-    """`--record-start`: the same record `--capture-red` writes, for any task kind (O64)."""
-    from delivery_manifest import build_manifest, build_task_manifest, load_task_baseline
-    from mutation_guard import active_plan
-    from _vnext_common import atomic_write_json, utc_now
-
-    try:
-        plan = active_plan(REPO)
-    except Exception:
-        plan = {}
-    task_id = str(plan.get("task_id") or "")
-    if not task_id or plan.get("status") != "IMPLEMENTING":
-        live_print("[FAIL] --record-start needs an active task in IMPLEMENTING.", err=True)
-        return 1
-    try:
-        live_manifest = build_manifest(REPO)
-        task_manifest = build_task_manifest(REPO, load_task_baseline(REPO, task_id), expected_files=plan.get("expected_files"), live_manifest=live_manifest)
-    except Exception as exc:
-        live_print(f"[FAIL] --record-start cannot run while working tree has unresolved conflicts: {exc}", err=True)
-        return 1
-    if task_manifest.get("task_changes"):
-        live_print(
-            "[FAIL] --record-start runs only before the task's first edit: this task already changed files, so a "
-            "failure now cannot be shown to predate it. Nothing was recorded; continue the task.",
-            err=True,
-        )
-        return 1
-    _failed, fresh = _failures_with_freshness(REPO, task, reports_before)
-    attributable = code == 0 or (bool(failed) and bool(fresh) and bool(outcome.get("test_failure_only")))
-    # A green run means every test passed now; reports left by older runs prove nothing.
-    recordable = failed if attributable and code != 0 else []
-    start_failures, _known, _size = classify_failures(recordable, baseline)
-    atomic_write_json(_task_directory(REPO, task_id) / TASK_START_FAILURES, {
-        "schema_version": 1,
-        "task_id": task_id,
-        "captured_at": utc_now(),
-        "pre_fix_delivery_snapshot_sha256": live_manifest["delivery_snapshot_sha256"],
-        "gradle_task": task_label,
-        "status": "RECORDED" if attributable else "BUILD_FAILED",
-        "failures": [
-            {"test_name": str(item.get("test_name") or ""), "fingerprint": str(item.get("fingerprint") or "")}
-            for item in start_failures
-        ],
-    })
-    if not attributable:
-        live_print(
-            f"[!] The untouched project's unit tests did not run cleanly (exit {code}); nothing is recorded as "
-            "failing before the task. Tell the developer the project does not build its tests before this change.",
-            err=True,
-        )
-        return 0
-    if start_failures:
-        live_print(f"[*] {len(start_failures)} test(s) already fail before this task; they are recorded and are not this task's:")
-        for item in start_failures[:30]:
-            live_print(f"  - {item.get('test_name')}")
-    else:
-        live_print("[+] No unit test fails before this task (beyond the baseline).")
-    return 0
-
-
-def _test_source(repo: Path, simple: str) -> str:
-    """The repository path of the test class `simple` (exactly one match), or ""."""
-    import subprocess
-
-    from plan_authority import is_test_path
-
-    proc = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", f"*{simple}.kt", f"*{simple}.java"],
-        cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-    )
-    matches = [line for line in proc.stdout.splitlines() if Path(line).stem == simple and is_test_path(line)]
-    return matches[0] if len(matches) == 1 else ""
-
-
-def _unrelated_failures(repo: Path, plan: dict, task_id: str, failed: list[dict]) -> tuple[list[dict], list[str]]:
-    """Failing tests this task cannot have caused as far as the source shows: (unrelated, refusals).
-
-    Unrelated means the test is not a planned or changed test and its source names no type or
-    top-level function declared in a production file the task changed. An indirect break (through a
-    class the test does not name) cannot be seen this way, which is why the developer confirms.
-    """
-    from delivery_manifest import build_task_manifest, load_task_baseline
-    from plan_authority import changed_file_paths, is_test_path, planned_test_classes
-    from _source_outline import outline, reference_lines
-
-    manifest = build_task_manifest(repo, load_task_baseline(repo, task_id), expected_files=plan.get("expected_files"))
-    changed = changed_file_paths(manifest)
-    owned = planned_test_classes(plan.get("expected_files") or []) | {Path(p).stem for p in changed if is_test_path(p)}
-    names: set[str] = set()
-    for rel in changed:
-        if is_test_path(rel) or not rel.endswith((".kt", ".java")):
-            continue
-        names.add(Path(rel).stem)
-        # Types, and functions a test can call by name (top level); a member named like a method the test
-        # also calls (onCreate) says nothing about the test depending on this file.
-        names |= {
-            e["name"] for e in outline(repo / rel)
-            if e["kind"] not in ("val", "var", "method", "fun") or (e["kind"] == "fun" and e.get("top_level"))
-        }
-    unrelated: list[dict] = []
-    refusals: list[str] = []
-    seen: dict[str, str] = {}
-    for item in failed:
-        name = str(item.get("test_name") or "")
-        simple = name.partition("#")[0].rpartition(".")[2].partition("$")[0]
-        if simple not in seen:
-            source = _test_source(repo, simple) if simple else ""
-            if not simple or simple in owned:
-                seen[simple] = f"{simple or name}: a test of this task's own files"
-            elif not source:
-                seen[simple] = f"{simple}: its source file could not be found, so it cannot be shown to be unrelated"
-            else:
-                hits = reference_lines(repo / source, names)
-                used = sorted(n for n in names if hits and reference_lines(repo / source, {n}))
-                seen[simple] = f"{simple}: mentions {', '.join(used[:5])}, which this task changed" if hits else ""
-        if seen[simple]:
-            if seen[simple] not in refusals:
-                refusals.append(seen[simple])
-        else:
-            unrelated.append(item)
-    return unrelated, refusals
-
-
-def _print_base_moved(plan: dict) -> None:
-    """When the branch moved under the task, say so instead of letting the agent retry (TASK_BASE_MOVED)."""
-    try:
-        from task_base import base_moved, moved_message
-
-        task_id = str((plan or {}).get("task_id") or "")
-        moved = base_moved(REPO, task_id) if task_id else None
-    except Exception:
-        moved = None
-    if moved:
-        live_print(f"[!] {moved_message(moved, task_id)}", err=True)
-
-
-def _record_unrelated(failed: list[dict], code: int, outcome: dict, reports_before: dict, task, proof: str) -> int:
-    """`--record-unrelated`: after the developer confirms, tolerate failing tests the change cannot touch.
-
-    Real app: a task began without `--record-start`, another feature's stale test failed at the gate,
-    and the only advice was a baseline capture on a clean tree, which the task's own edits made
-    impossible; the agent offered to rewrite that test under a revised plan instead.
-    """
-    from mutation_guard import active_plan
-    from _vnext_common import atomic_write_json, read_json, utc_now
-
-    try:
-        plan = active_plan(REPO)
-    except Exception:
-        plan = {}
-    task_id = str(plan.get("task_id") or "")
-    if not task_id or plan.get("status") not in ("IMPLEMENTING", "VERIFYING"):
-        live_print("[FAIL] --record-unrelated needs an active task in IMPLEMENTING or VERIFYING.", err=True)
-        return 1
-    if not proof.strip():
-        live_print("[FAIL] --record-unrelated needs --proof-reference with the developer's confirmation.", err=True)
-        return 1
-    _failed, fresh = _failures_with_freshness(REPO, task, reports_before)
-    if code == 0 or not failed:
-        live_print("[+] No unit test fails; nothing to record.")
-        return 0
-    if not fresh or not outcome.get("test_failure_only"):
-        live_print(f"[FAIL] The Gradle run failed for a reason other than failing tests (exit {code}); nothing was recorded.", err=True)
-        return 1
-    # Tests already recorded (at the start or earlier) are tolerated by the gate; they are not judged again.
-    failed, _already = split_task_start_failures(failed, load_task_start_failures(REPO, task_id))
-    if not failed:
-        live_print("[+] Every failing test is already recorded as not this task's; nothing new to record.")
-        return 0
-    unrelated, refusals = _unrelated_failures(REPO, plan, task_id, failed)
-    path = _task_directory(REPO, task_id) / TASK_START_FAILURES
-    try:
-        data = read_json(path) if path.is_file() else {}
-    except Exception:
-        data = {}
-    if str(data.get("task_id") or "") != task_id:
-        data = {"schema_version": 1, "task_id": task_id, "captured_at": utc_now(), "status": "RECORDED_LATE", "failures": []}
-    known = {(str(i.get("test_name")), str(i.get("fingerprint"))) for i in data.get("failures") or []}
-    for item in unrelated:
-        key = (str(item.get("test_name") or ""), str(item.get("fingerprint") or ""))
-        if key not in known:
-            data.setdefault("failures", []).append({
-                "test_name": key[0], "fingerprint": key[1], "source": "DEVELOPER_CONFIRMED_UNRELATED",
-                "proof_reference": proof.strip()[:500], "recorded_at": utc_now(),
-            })
-            known.add(key)
-    if unrelated:
-        atomic_write_json(path, data)
-        live_print(f"[*] {len(unrelated)} failing test(s) recorded as not this task's (the developer confirmed; they name nothing this task changed):")
-        for item in unrelated[:30]:
-            live_print(f"  - {item.get('test_name')}")
-        live_print("[*] Run `python .agents/harness.py test` again; these no longer count against the task.")
-    for line in refusals:
-        live_print(f"[FAIL] Not recorded: {line}. Fix it within the plan, or ask the developer.", err=True)
-    if refusals:
-        _print_base_moved(plan)
-    return 1 if refusals else 0
-
-
 def execution_identity(repo: Path) -> dict:
-    """Bind diagnostic attempts to one tree, change set and external input set."""
-    from delivery_manifest import build_manifest
-    try:
-        manifest = build_manifest(repo)
-        return {key: manifest[key] for key in (
-            'delivery_snapshot_sha256', 'change_set_sha256', 'external_inputs_sha256')}
-    except Exception:
-        return {}
+    return {}
 
 
 def run_test_tasks(tasks: list[str], extra: list[str]) -> tuple[int, dict]:
@@ -1462,33 +1197,23 @@ def diagnose_new_failures(repo, tasks, detail, data, identity, baseline, task_st
 
 def main(argv=None) -> int:
     enable_line_buffered_stdio()
-    parser = argparse.ArgumentParser(description="Baseline-aware unit-test delivery gate")
+    parser = argparse.ArgumentParser(description="Baseline-aware stateless unit-test gate")
     parser.add_argument("task", nargs="?", default=None, help="Gradle unit-test task (default: _product UNIT_TEST_TASK)")
-    parser.add_argument("--capture-red", action="store_true", help="Record failing test reproduction evidence as RED evidence for BUG tasks")
-    parser.add_argument(
-        "--record-start", action="store_true",
-        help="Before the task's first edit, record which unit tests already fail (they never count as this task's regressions)",
-    )
-    parser.add_argument(
-        "--record-unrelated", action="store_true",
-        help="After the developer confirms, record failing tests that name nothing this task changed as not this task's",
-    )
-    parser.add_argument("--proof-reference", default="", help="The developer's confirmation (with --record-unrelated)")
-    parser.add_argument("--rerun-tests", action="store_true", help="Explicitly rerun selected Gradle tasks when fresh exact-case evidence is needed")
+    parser.add_argument("--rerun-tests", action="store_true", help="Explicitly rerun selected Gradle tasks")
     parser.add_argument(
         "--tests", action="append", default=[], metavar="PATTERN",
-        help="Fast iteration filter: run only matching test class/method pattern(s) during IMPLEMENTING (does not record full-suite delivery evidence)",
+        help="Fast iteration filter: run only matching test class/method pattern(s)",
     )
     parser.add_argument(
         "--impacted", action="store_true",
-        help="Graph-assisted fast iteration: select only JUnit test classes impacted via DEPENDS_ON / DI BINDS edges (falls back to module scope when resources/configs change)",
+        help="Graph-assisted fast iteration: select only JUnit test classes impacted via DEPENDS_ON / DI BINDS edges",
     )
     parser.add_argument(
         "--diagnose-flaky", action="store_true",
-        help="Force a second --rerun-tasks diagnostic retry scoped to failing tests even during IMPLEMENTING",
+        help="Force a second --rerun-tasks diagnostic retry scoped to failing tests",
     )
     parser.add_argument("--repo", default=None, help="Optional repository root override")
-    parser.add_argument("--task-id", "--task", dest="task_id_opt", default="", help="Optional task ID")
+    parser.add_argument("--task-id", "--task", dest="task_id_opt", default="", help="Optional compatibility flag or task filter")
     parser.add_argument("--json", action="store_true", help="Emit JSON gate summary")
     args = parser.parse_args(argv)
     json_mode = bool(getattr(args, "json", False))
@@ -1511,11 +1236,6 @@ def main(argv=None) -> int:
 
 
 def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summary) -> int:
-    if args.record_unrelated and not args.proof_reference.strip():
-        msg = "[FAIL] --record-unrelated needs --proof-reference with the developer's confirmation."
-        _emit_human(msg, err=True)
-        _emit_json_summary({"status": "FAIL", "exit_code": 1, "detail": msg})
-        return 1
     test_filters = [str(p or "").strip() for p in (args.tests or []) if str(p or "").strip()]
     for pat in test_filters:
         if not _SAFE_TEST_FILTER_RE.fullmatch(pat) or pat.startswith("-"):
@@ -1523,21 +1243,11 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
             _emit_human(msg, err=True)
             _emit_json_summary({"status": "FAIL", "exit_code": 1, "detail": msg})
             return 1
-    if getattr(args, "impacted", False) and (args.capture_red or args.record_start or args.record_unrelated):
-        msg = "[FAIL] --impacted cannot be combined with --capture-red, --record-start, or --record-unrelated."
-        _emit_human(msg, err=True)
-        _emit_json_summary({"status": "FAIL", "exit_code": 1, "detail": msg})
-        return 1
     if getattr(args, "impacted", False) and not test_filters:
         impacted_patterns = resolve_impacted_test_patterns(REPO)
         if impacted_patterns:
             test_filters = impacted_patterns
             _emit_human(f"[*] Graph-impacted test filter ({len(test_filters)} class(es)): {', '.join(test_filters[:6])}")
-    if test_filters and (args.record_start or args.record_unrelated):
-        msg = "[FAIL] --tests cannot be combined with --record-start or --record-unrelated."
-        _emit_human(msg, err=True)
-        _emit_json_summary({"status": "FAIL", "exit_code": 1, "detail": msg})
-        return 1
 
     raw_task_opt = str(getattr(args, "task_id_opt", "") or "").strip()
     gradle_task_arg = args.task
@@ -1545,27 +1255,20 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
         if raw_task_opt.startswith(":") or ":" in raw_task_opt or re.search(r"(?:UnitTest|Tests|check)$", raw_task_opt):
             gradle_task_arg = raw_task_opt
 
-    from mutation_guard import active_plan
-    try:
-        coverage_plan = active_plan(REPO) or {}
-    except Exception:
-        coverage_plan = {}
-    capture_cases = "verification_contract" in coverage_plan and not test_filters
     extra_gradle = ["--rerun-tasks"] if args.rerun_tests else []
-    diagnostic_mode = not (args.capture_red or args.record_start or args.record_unrelated)
     live_ui_surfaces: list[str] = []
-    if diagnostic_mode:
-        try:
-            from change_classifier import classify as _cls_pre_ui
-            from roborazzi_gate import detect_roborazzi as _detect_rb_pre
-            live_ui_surfaces = list(_cls_pre_ui(REPO, include_type_index=False).get("surfaces") or [])
-            if not live_ui_surfaces and isinstance(coverage_plan.get("expected_surfaces"), list):
-                live_ui_surfaces = [str(s) for s in coverage_plan["expected_surfaces"]]
-            if ({"COMPOSE_UI", "XML_UI"} & set(live_ui_surfaces)) and _detect_rb_pre(REPO).get("installed"):
-                if "-Proborazzi.dumpUiTree=true" not in extra_gradle:
-                    extra_gradle.append("-Proborazzi.dumpUiTree=true")
-        except (ImportError, OSError, ValueError, ValidationError):
-            live_ui_surfaces = []
+    try:
+        from _repo_files import changed_paths
+        from roborazzi_gate import detect_roborazzi as _detect_rb_pre
+
+        changed_rels = [p.relative_to(REPO).as_posix() for p in changed_paths(repo=REPO)]
+        if any(p.endswith((".kt", ".xml")) for p in changed_rels):
+            live_ui_surfaces = ["COMPOSE_UI"]
+        if live_ui_surfaces and _detect_rb_pre(REPO).get("installed"):
+            extra_gradle.append("-Proborazzi.dumpUiTree=true")
+    except (ImportError, OSError, ValueError, ValidationError):
+        live_ui_surfaces = []
+
     tasks = resolve_target_tasks(REPO, gradle_task_arg)
     if test_filters:
         if gradle_task_arg is None:
@@ -1574,13 +1277,10 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
             extra_gradle.extend(["--tests", pat.replace("#", ".")])
     task: str | list[str] = tasks[0] if len(tasks) == 1 else tasks
     task_label = " ".join(tasks)
-    identity = execution_identity(REPO) if diagnostic_mode else {}
+    identity: dict = {}
 
-    # Fail-fast pre-pass on multi-module runs: run impacted test classes (or directly changed module(s))
-    # FIRST so compile errors or broken task tests fail in ~20s instead of waiting for all sibling modules.
     if (
-        diagnostic_mode
-        and not test_filters
+        not test_filters
         and len(tasks) > 1
         and os.environ.get("HARNESS_FAIL_FAST_TESTS", "1").strip() != "0"
     ):
@@ -1622,18 +1322,16 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
                     "status": "ENV",
                     "exit_code": ff_code,
                     "env_class": "ENV",
-                    "git_sha": current_head_sha(),
+                    "git_sha": _current_head_sha(),
                     "gradle_task": ff_label,
                     "fail_fast_precheck": True,
                     "detail": "unit-test fail-fast pre-check failed environmentally; see gradle log",
                 }
-                write_gate_result("unit_tests", env_payload)
                 _emit_human(f"[FAIL] Unit-test gate blocked: gradle exited {ff_code} (ENV).", err=True)
                 _emit_json_summary(env_payload)
                 return ff_code
             if ff_code != 0:
                 ff_baseline = load_baseline(REPO)
-                ff_task_start = load_task_start_failures(REPO)
                 ff_ok, ff_detail, ff_data = evaluate_unit_test_execution(
                     REPO,
                     ff_task_arg,
@@ -1641,7 +1339,7 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
                     reports_before=ff_reports_before,
                     outcome=ff_outcome,
                     baseline=ff_baseline,
-                    task_start=ff_task_start,
+                    task_start={},
                     capture_cases=False,
                 )
                 if not ff_ok:
@@ -1650,27 +1348,24 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
                         "producer": "run_tests_gate",
                         "status": "FAIL",
                         "exit_code": ff_code,
-                        "git_sha": current_head_sha(),
+                        "git_sha": _current_head_sha(),
                         "gradle_task": ff_label,
                         "full_gradle_tasks": tasks,
                         "fail_fast_precheck": True,
                         "detail": f"[FAIL-FAST] {ff_detail}",
                         **{k: v for k, v in ff_data.items() if k not in {"status", "exit_code"}},
-                        **identity,
                     }
-                    write_gate_result("unit_tests", ff_payload)
                     ff_causes = _collect_xml_failure_causes(REPO, ff_task_arg) if ff_data.get("new_regressions") else {}
-                    ff_hints = _scope_hint_lines(REPO, coverage_plan, ff_data.get("new_regressions") or [])
-                    for line, is_err in verdict_lines(
+                    for line, is_error in verdict_lines(
                         False,
                         f"[FAIL-FAST] {ff_detail}",
                         ff_code,
                         ff_data.get("new_regressions") or [],
                         ff_data.get("task_start_ignored"),
                         failure_causes=ff_causes,
-                        extra_hints=ff_hints,
+                        extra_hints=[],
                     ):
-                        _emit_human(line, err=is_err)
+                        _emit_human(line, err=is_error)
                     _emit_json_summary(ff_payload)
                     return 1
             else:
@@ -1686,188 +1381,21 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
             "status": "ENV",
             "exit_code": code,
             "env_class": "ENV",
-            "git_sha": current_head_sha(),
+            "git_sha": _current_head_sha(),
             "gradle_task": task_label,
             "detail": "unit-test Gradle run failed environmentally; see gradle log",
         }
-        write_gate_result("unit_tests", env_payload)
         _emit_human(f"[FAIL] Unit-test gate blocked: gradle exited {code} (ENV).", err=True)
         _emit_json_summary(env_payload)
         return code
 
-    head = current_head_sha()
+    head = _current_head_sha()
     baseline = load_baseline(REPO)
     advisory = baseline_advisory(baseline, head)
     if advisory:
         live_print(advisory, err=True)
 
     failed = collect_task_failures(REPO, task)
-    if getattr(args, "record_start", False):
-        rc_s = _record_task_start(task_label, failed, baseline, code, outcome, reports_before, task)
-        _emit_json_summary({"status": "PASS" if rc_s == 0 else "FAIL", "mode": "record_start", "gradle_task": task_label, "exit_code": rc_s})
-        return rc_s
-    if getattr(args, "record_unrelated", False):
-        remaining, _known, _size = classify_failures(failed, baseline)
-        rc_u = _record_unrelated(remaining, code, outcome, reports_before, task, args.proof_reference)
-        _emit_json_summary({"status": "PASS" if rc_u == 0 else "FAIL", "mode": "record_unrelated", "gradle_task": task_label, "exit_code": rc_u})
-        return rc_u
-    if getattr(args, "capture_red", False):
-        if not failed:
-            live_print("[FAIL] --capture-red requested but no failing tests were detected.", err=True)
-            return 1
-        _failed, fresh = _failures_with_freshness(REPO, task, reports_before)
-        if not fresh or (code != 0 and not outcome.get("test_failure_only")):
-            live_print(
-                f"[FAIL] Cannot capture RED evidence: Gradle failure (exit {code}) is not attributable exclusively to fresh failing-test reports from this run.",
-                err=True,
-            )
-            return 1
-        test_baseline = baseline
-        try:
-            from mutation_guard import active_plan
-            from _vnext_common import atomic_write_json, canonical_sha256, read_json, utc_now
-            from delivery_manifest import build_manifest, build_task_manifest, is_delivery_relevant, load_task_baseline
-
-            plan = active_plan(REPO)
-            task_id = str(plan.get("task_id") or "")
-            if not task_id:
-                live_print("[FAIL] --capture-red requires an active task plan.", err=True)
-                return 1
-
-            state = REPO / ".agents/state" if (REPO / ".agents").is_dir() else REPO / "agents/state"
-            task_d = state / "tasks" / task_id
-            task_d.mkdir(parents=True, exist_ok=True)
-
-            baseline = load_task_baseline(REPO, task_id)
-            live_manifest = build_manifest(REPO)
-            task_manifest = build_task_manifest(REPO, baseline, expected_files=plan.get("expected_files"), live_manifest=live_manifest)
-            pre_red_changes = task_manifest.get("task_changes") or []
-
-            from _modules import is_kmp_or_android_test_path
-
-            def is_test_repro_path(p: str) -> bool:
-                return is_kmp_or_android_test_path(p)
-
-            def _change_p(item: Any) -> str:
-                return str(item.get("path", "") if isinstance(item, dict) else item or "")
-
-            has_fix_code = any(
-                is_delivery_relevant(_change_p(c)) and not is_test_repro_path(_change_p(c))
-                for c in pre_red_changes
-            )
-            if has_fix_code:
-                live_print("[FAIL] Cannot capture RED evidence: application source modifications already detected before capture.", err=True)
-                _print_base_moved(plan)
-                return 1
-
-            # Only an unfiltered run on the untouched tree proves a failure predates the task: an edited shared
-            # test helper could itself break other tests, and a `--tests` filtered run did not run the full suite.
-            recorded_start = (not pre_red_changes) and (not test_filters)
-            start_failures, _known_start, _size = classify_failures(failed, test_baseline)
-            if recorded_start:
-                atomic_write_json(task_d / TASK_START_FAILURES, {
-                    "schema_version": 1,
-                    "task_id": task_id,
-                    "captured_at": utc_now(),
-                    "pre_fix_delivery_snapshot_sha256": live_manifest["delivery_snapshot_sha256"],
-                    "gradle_task": task_label,
-                    "failures": [
-                        {"test_name": str(item.get("test_name") or ""), "fingerprint": str(item.get("fingerprint") or "")}
-                        for item in start_failures
-                    ],
-                })
-
-            from plan_authority import planned_test_classes
-
-            task_test_paths = [_change_p(c) for c in pre_red_changes if is_test_repro_path(_change_p(c))]
-            all_failed = failed
-            failed = select_red_reproduction(
-                failed, test_baseline, task_test_paths, planned_test_classes(plan.get("expected_files") or [])
-            )
-            if not failed:
-                outside = sorted({_test_class_simple_name(str(item.get("test_name") or "")) for item in all_failed})
-                live_print(
-                    "[FAIL] Cannot capture RED evidence: no failing test reproduces this task's defect. The failing "
-                    f"tests ({', '.join(outside[:8]) or 'none'}) are known baseline debt or belong to files outside "
-                    "this plan" + ("; they are recorded as failing before the task" if recorded_start else "")
-                    + ". Write a test that fails because of the defect in the plan's test file, then run "
-                    "--capture-red again.",
-                    err=True,
-                )
-                return 1
-            repro_entries = [
-                {
-                    "kind": "failing_test",
-                    "test_name": item.get("test_name"),
-                    "message": item.get("message"),
-                    "fingerprint": item.get("fingerprint"),
-                }
-                for item in failed
-            ]
-
-            current_p = task_d / "current-run.json"
-            current_run = read_json(current_p) if current_p.is_file() else {}
-            pre_fix_snapshot = live_manifest["delivery_snapshot_sha256"]
-            pre_fix_change_set = live_manifest["change_set_sha256"]
-            pre_fix_task_change_set = task_manifest.get("task_change_set_sha256") or ""
-            baseline_sha = str(baseline.get("baseline_sha256") or "") if baseline else ""
-            plan_sha = str(plan.get("plan_sha256") or "")
-
-            failed_records = [
-                {
-                    "test_id": str(item.get("test_name") or ""),
-                    "failure_fingerprint": str(item.get("fingerprint") or ""),
-                    "message_fingerprint": canonical_sha256({"message": item.get("message")}),
-                }
-                for item in failed
-            ]
-            red_payload = {
-                "schema_version": 3,
-                "task_id": task_id,
-                "plan_sha256": plan_sha,
-                "captured_at": utc_now(),
-                "producer": "run_tests_gate",
-                **({"filtered_tests": test_filters} if test_filters else {}),
-                "pre_fix_delivery_snapshot_sha256": pre_fix_snapshot,
-                "pre_fix_change_set_sha256": pre_fix_change_set,
-                "pre_fix_task_change_set_sha256": pre_fix_task_change_set,
-                "baseline_sha256": baseline_sha,
-                "reproduction_kind": "FAILING_TEST",
-                "gradle_task": task_label,
-                "failed_tests": failed_records,
-            }
-            red_payload["red_sha256"] = canonical_sha256({k: v for k, v in red_payload.items() if k != "red_sha256"})
-            atomic_write_json(task_d / "red-evidence.json", red_payload)
-            atomic_write_json(task_d / "debug-evidence.json", {"schema_version": 1, "task_id": task_id, "entries": repro_entries})
-
-            if current_run:
-                from evidence_store import EvidenceStore
-                store = EvidenceStore(state)
-                store.write(
-                    snapshot=pre_fix_snapshot,
-                    run_id=str(current_run["run_id"]),
-                    name="red_evidence",
-                    producer="run_tests_gate",
-                    harness_version=str(current_run.get("harness_version") or "1.0.0"),
-                    change_set=pre_fix_change_set,
-                    status="PASS",
-                    evidence={
-                        "plan_sha256": plan_sha,
-                        "pre_fix_delivery_snapshot_sha256": pre_fix_snapshot,
-                        "failed_tests": repro_entries,
-                        "total_failed": len(failed),
-                        "red_payload": red_payload,
-                    },
-                )
-            _emit_human(f"[+] Recorded {len(repro_entries)} RED test reproduction entries (schema 3).")
-            _emit_json_summary({"status": "PASS", "mode": "capture_red", "task_id": task_id, "recorded_failures": len(repro_entries), "gradle_task": task_label, "exit_code": 0})
-            return 0
-        except Exception as exc:
-            _emit_human(f"[FAIL] Could not record RED evidence: {exc}", err=True)
-            _emit_json_summary({"status": "FAIL", "mode": "capture_red", "detail": str(exc), "exit_code": 1})
-            return 1
-
-    task_start = load_task_start_failures(REPO)
     ok, detail, data = evaluate_unit_test_execution(
         repo=REPO,
         task=task,
@@ -1875,26 +1403,20 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
         reports_before=reports_before,
         outcome=outcome,
         baseline=baseline,
-        task_start=task_start,
-        capture_cases=capture_cases,
+        task_start={},
+        capture_cases=False,
     )
-    should_diagnose_flaky = (
-        not test_filters
-        and (str(coverage_plan.get("status") or "") != "IMPLEMENTING" or bool(args.diagnose_flaky))
-    )
-    if should_diagnose_flaky and data.get('new_regressions') and code != 0 and outcome.get('test_failure_only'):
+    if not test_filters and bool(args.diagnose_flaky) and data.get("new_regressions") and code != 0 and outcome.get("test_failure_only"):
         ok, detail, data = diagnose_new_failures(
-            REPO, tasks, detail, data, identity, baseline, task_start, head)
-        live_print(('[ENV-FAILURE] ' if data.get('status') == 'ENV' else '[FAIL] ') + detail, err=True)
-    if identity and not test_filters and not data.get('attempts') and execution_identity(REPO) != identity:
-        ok, detail = False, 'Test execution inputs changed during the run; rerun verification'
-        data = {**data, 'status': 'FAIL', 'exit_code': 1}
+            REPO, tasks, detail, data, identity, baseline, {}, head)
+        live_print(("[ENV-FAILURE] " if data.get("status") == "ENV" else "[FAIL] ") + detail, err=True)
+
     failure_causes = _collect_xml_failure_causes(REPO, task)
     for item in failed:
         t_key = str(item.get("test_name") or "")
         if t_key and t_key not in failure_causes and item.get("message"):
             failure_causes[t_key] = _compact_failure_cause(str(item.get("message") or ""))
-    scope_hints = _scope_hint_lines(REPO, coverage_plan, data.get("new_regressions") or [])
+    scope_hints: list[tuple[str, bool]] = []
     if not ok and not test_filters and data.get("new_regressions"):
         fast_cmd = _format_fast_retry_command(data.get("new_regressions") or [])
         if fast_cmd:
@@ -1914,26 +1436,10 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
         "detail": detail,
         **data,
     }
-    if test_filters:
-        if ok:
-            _emit_human(
-                "[FAST-ITERATION] Scoped --tests filter passed. Run full `python .agents/harness.py test` "
-                "(without --tests) before checkpoint-phase or prepare-verification to record delivery gate evidence."
-            )
-    else:
-        write_gate_result("unit_tests", {
-            "schema_version": 2,
-            "producer": "run_tests_gate",
-            "git_sha": head,
-            "detail": detail,
-            **data,
-        })
-    if ok and diagnostic_mode:
+    if ok:
         try:
-            from change_classifier import classify as _cls_ui
             from roborazzi_gate import auto_collect_after_unit_tests
-            live_surfaces = live_ui_surfaces or (_cls_ui(REPO, include_type_index=False).get("surfaces") or [])
-            rb_res = auto_collect_after_unit_tests(REPO, live_surfaces)
+            rb_res = auto_collect_after_unit_tests(REPO, live_ui_surfaces)
             if isinstance(rb_res, dict) and rb_res.get("status") == "FAIL":
                 rb_msg = f"[FAIL] Roborazzi UI bounds check failed: {rb_res.get('detail')}"
                 _emit_human(rb_msg, err=True)
@@ -1941,7 +1447,7 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
                 return 1
         except (ImportError, OSError, ValueError, ValidationError):
             pass
-    final_code = 0 if ok else int(data.get('exit_code') or code or 1)
+    final_code = 0 if ok else int(data.get("exit_code") or code or 1)
     _emit_json_summary({**gate_summary, "status": "PASS" if ok else str(data.get("status") or "FAIL"), "exit_code": final_code})
     return final_code
 

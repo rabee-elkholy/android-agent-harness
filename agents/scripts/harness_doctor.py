@@ -1,160 +1,305 @@
-"""Android Agent Harness System Diagnostic & Health Check Engine.
-
-Comprehensive 13-Dimension diagnostic suite inspecting every layer of the
-installed harness: Host & Environment, File Structure, Subagent Roster,
-Product Configuration, Template Leakage, Domain Skills & Workflows, Multi-IDE
-Adapters, Safety Hooks & State Locking, Live Process Streaming, Preflight
-Pipeline, Project Tracker & PM Security, and Connected Android Devices.
-
-Usage:
-    python .agents/scripts/harness_doctor.py
-    python .agents/scripts/harness_doctor.py --json
-    python .agents/scripts/harness_doctor.py --device
-    python .agents/scripts/harness_doctor.py --repo /path/to/app
-"""
+"""Standalone deterministic diagnostic script for Android Agent Harness v2."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _live_process import enable_line_buffered_stdio  # noqa: E402
-from _repo_files import REPO  # noqa: E402
-from doctor.engine import AGENTS_DIR, HarnessDoctor  # noqa: E402
-from doctor.models import (  # noqa: E402
-    CORE_REFERENCES,
-    CORE_SCRIPTS,
-    CORE_SUBAGENTS,
-    CORE_SKILLS,
-    CORE_WORKFLOWS,
-    RETIRED_HARNESS_WORKFLOWS,
-    KNOWN_DOMAINS,
-    CheckResult,
-)
+SCRIPTS_DIR = Path(__file__).resolve().parent
+AGENTS_DIR = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+if str(AGENTS_DIR) not in sys.path:
+    sys.path.insert(0, str(AGENTS_DIR))
 
-enable_line_buffered_stdio()
-
-__all__ = [
-    "AGENTS_DIR",
-    "CORE_SUBAGENTS",
-    "CORE_SCRIPTS",
-    "CORE_SKILLS",
-    "CORE_WORKFLOWS",
-    "RETIRED_HARNESS_WORKFLOWS",
-    "CORE_REFERENCES",
-    "KNOWN_DOMAINS",
-    "CheckResult",
-    "HarnessDoctor",
-    "print_report",
-    "main",
-]
+from _repo_files import REPO, matching_adb_serials  # noqa: E402
+from harness_shared.commands import configured_python_command  # noqa: E402
 
 
-def print_report(results: list[CheckResult], already_streamed: bool = False) -> int:
-    if not already_streamed:
-        print("==================================================", flush=True)
-        print("  Android Agent Harness: 13-Dimension Diagnostic Report", flush=True)
-        print("==================================================", flush=True)
+def _resolve_kit_root(repo: Path) -> tuple[Path, bool]:
+    """Return (kit_root, is_kit_checkout)."""
+    dot_agents = repo / ".agents"
+    if (dot_agents / "VERSION").is_file() or dot_agents.is_dir():
+        return dot_agents, False
+    kit_agents = repo / "agents"
+    if (kit_agents / "VERSION").is_file():
+        return kit_agents, True
+    return dot_agents, False
 
-        current_cat = ""
-        for r in results:
-            if r.category != current_cat:
-                current_cat = r.category
-                print(f"\n[*] {current_cat}", flush=True)
 
-            badge = f"[{r.status}]"
-            print(f"  {badge:<6} {r.name}: {r.message}", flush=True)
-            if r.details:
-                for d in r.details:
-                    print(f"         - {d}", flush=True)
+def _add_check(checks: list[dict], name: str, status: str, detail: str) -> None:
+    checks.append({"name": name, "status": status, "detail": detail})
 
-    pass_count = sum(1 for r in results if r.status == "PASS")
-    warn_count = sum(1 for r in results if r.status == "WARN")
-    fail_count = sum(1 for r in results if r.status == "FAIL")
 
-    print("\n==================================================", flush=True)
-    print(f"  Diagnostic Summary: {pass_count} Passed, {warn_count} Warnings, {fail_count} Failures", flush=True)
-    print("==================================================", flush=True)
+def _check_version(kit_root: Path, checks: list[dict]) -> str:
+    version_file = kit_root / "VERSION"
+    if not version_file.is_file():
+        _add_check(checks, "version", "FAIL", f"Missing VERSION file: {version_file}")
+        return ""
+    ver = version_file.read_text(encoding="utf-8").strip()
+    if not ver:
+        _add_check(checks, "version", "FAIL", f"Empty VERSION file: {version_file}")
+        return ""
+    _add_check(checks, "version", "PASS", f"v{ver}")
+    return ver
 
-    if fail_count == 0:
-        print("\n[SUCCESS] All core systems operational. Harness is 100% healthy and ready for active delivery.", flush=True)
-        return 0
+
+def _check_checksums(kit_root: Path, is_kit: bool, checks: list[dict]) -> None:
+    checksums_file = kit_root / "release_checksums.json"
+    if not checksums_file.is_file():
+        _add_check(checks, "checksums", "WARN", "release_checksums.json not present")
+        return
+    try:
+        payload = json.loads(checksums_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _add_check(checks, "checksums", "FAIL", f"Invalid release_checksums.json: {exc}")
+        return
+    files = payload.get("files") if isinstance(payload, dict) else None
+    if not isinstance(files, dict) or not files:
+        _add_check(checks, "checksums", "FAIL", "release_checksums.json has no file inventory")
+        return
+
+    client_customized = {
+        "scripts/_product.py",
+        "hooks.json",
+        "mcp_config.json",
+        "rules/harness-rules.md",
+    }
+    mismatches: list[str] = []
+    missing: list[str] = []
+    checked = 0
+    for key, expected_sha in files.items():
+        rel_path = str(key).replace("\\", "/")
+        if rel_path.startswith("agents/"):
+            rel_path = rel_path[len("agents/"):]
+        if not is_kit:
+            if rel_path in client_customized:
+                continue
+            name = Path(rel_path).name
+            if name.startswith("_") and name.endswith("_selftest.py") and name != "_hook_selftest.py":
+                continue
+        target = kit_root / rel_path
+        if not target.is_file():
+            missing.append(rel_path)
+            continue
+        actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        checked += 1
+        if actual_sha != expected_sha:
+            mismatches.append(rel_path)
+
+    if mismatches or missing:
+        detail_parts = []
+        if mismatches:
+            detail_parts.append(f"mismatched: {', '.join(mismatches[:5])}")
+        if missing:
+            detail_parts.append(f"missing: {', '.join(missing[:5])}")
+        _add_check(checks, "checksums", "FAIL", "; ".join(detail_parts))
     else:
-        print(f"\n[FAIL] {fail_count} critical failure(s) detected. Please remediate the issues above.", flush=True)
-        return 1
+        _add_check(checks, "checksums", "PASS", f"{checked} file(s) verified")
+
+
+def _check_hooks_and_python(repo: Path, kit_root: Path, checks: list[dict]) -> None:
+    hooks_path = kit_root / "hooks.json"
+    if not hooks_path.is_file():
+        _add_check(checks, "hooks_json", "FAIL", f"Missing hooks.json: {hooks_path}")
+        return
+    try:
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _add_check(checks, "hooks_json", "FAIL", f"Invalid hooks.json: {exc}")
+        return
+    if not isinstance(data, dict) or not data:
+        _add_check(checks, "hooks_json", "FAIL", "hooks.json must be a named-group JSON object")
+        return
+
+    found_pre_tool = False
+    hook_cmd = ""
+    for group_name, group_cfg in data.items():
+        if not isinstance(group_cfg, dict):
+            continue
+        entries = group_cfg.get("PreToolUse")
+        if isinstance(entries, list) and entries:
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                for h in item.get("hooks") or []:
+                    if isinstance(h, dict) and "pre_tool_safety.py" in str(h.get("command") or ""):
+                        found_pre_tool = True
+                        hook_cmd = str(h.get("command") or "")
+                        break
+        if "Stop" in group_cfg:
+            _add_check(checks, "hooks_schema", "FAIL", f"hooks.json group '{group_name}' still contains legacy Stop hook")
+            return
+
+    if not found_pre_tool:
+        _add_check(checks, "hooks_json", "FAIL", "hooks.json is missing a PreToolUse pre_tool_safety.py entry")
+        return
+    _add_check(checks, "hooks_json", "PASS", f"Named-group PreToolUse configured ({hook_cmd})")
+
+    hook_parts = shlex.split(hook_cmd, posix=os.name != "nt") if hook_cmd else []
+    raw_py = hook_parts[0] if hook_parts else None
+    py_cmd = configured_python_command(raw_py)
+    py_parts = shlex.split(py_cmd, posix=os.name != "nt") if py_cmd else []
+    py_tok = py_parts[0] if py_parts else "python"
+    resolved_py = shutil.which(py_tok) or (py_tok if Path(py_tok).is_file() else None)
+    if resolved_py or sys.executable:
+        _add_check(checks, "python", "PASS", f"configured='{py_cmd}', active='{sys.executable}'")
+    else:
+        _add_check(checks, "python", "FAIL", f"Configured Python executable '{py_cmd}' not found on PATH")
+
+
+def _check_pre_tool_safety(repo: Path, kit_root: Path, checks: list[dict]) -> None:
+    if os.environ.get("_IN_HOOK_SELFTEST") == "1":
+        _add_check(checks, "pre_tool_safety", "PASS", "Skipped live hook probe (_IN_HOOK_SELFTEST=1)")
+        return
+    safety_script = kit_root / "scripts" / "pre_tool_safety.py"
+    if not safety_script.is_file():
+        _add_check(checks, "pre_tool_safety", "FAIL", f"Missing {safety_script}")
+        return
+    payload = json.dumps({"tool_name": "read_file", "tool_input": {"path": "README.md"}})
+    env = dict(os.environ)
+    env["HARNESS_REPO"] = str(repo)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(safety_script)],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _add_check(checks, "pre_tool_safety", "FAIL", f"Hook execution error: {exc}")
+        return
+    if proc.returncode != 0 or (proc.stderr or "").strip():
+        _add_check(checks, "pre_tool_safety", "FAIL", f"rc={proc.returncode}, stderr={proc.stderr!r}")
+        return
+    try:
+        out = json.loads((proc.stdout or "").strip())
+    except ValueError as exc:
+        _add_check(checks, "pre_tool_safety", "FAIL", f"Non-JSON hook stdout: {exc}")
+        return
+    if set(out.keys()) != {"decision", "reason"} or out.get("decision") != "allow":
+        _add_check(checks, "pre_tool_safety", "FAIL", f"Unexpected hook output: {out}")
+        return
+    _add_check(checks, "pre_tool_safety", "PASS", "PreToolUse guard responded allow in protojson")
+
+
+def _check_instruction_budget(repo: Path, kit_root: Path, is_kit: bool, checks: list[dict]) -> None:
+    rules_path = kit_root / "rules" / "harness-rules.md"
+    agents_path = (kit_root / "tool-adapters" / "AGENTS.md.template") if is_kit else (repo / "AGENTS.md")
+    gemini_path = (kit_root / "tool-adapters" / "GEMINI.md.template") if is_kit else (repo / "GEMINI.md")
+    sizes: dict[str, int] = {}
+    oversized: list[str] = []
+    for label, path in (("harness-rules.md", rules_path), ("AGENTS.md", agents_path), ("GEMINI.md", gemini_path)):
+        if path.is_file():
+            sz = path.stat().st_size
+            sizes[label] = sz
+            if sz > 4000:
+                oversized.append(f"{label}={sz}B>4000B")
+    total = sum(sizes.values())
+    if total > 8000 or oversized:
+        _add_check(checks, "instruction_budget", "FAIL", f"Budget exceeded ({total}B / 8000B): {oversized or sizes}")
+    else:
+        _add_check(checks, "instruction_budget", "PASS", f"{total}B total across {len(sizes)} always-on files")
+
+
+def _check_toolchain_and_state(
+    repo: Path,
+    kit_root: Path,
+    is_kit: bool,
+    checks: list[dict],
+    *,
+    include_device: bool = False,
+) -> None:
+    for tool in ("git", "adb"):
+        loc = shutil.which(tool)
+        _add_check(checks, f"tool_{tool}", "PASS" if loc else "INFO", loc or "not found on PATH")
+    gradlew = repo / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    _add_check(checks, "gradlew", "PASS" if gradlew.is_file() else "INFO", str(gradlew) if gradlew.is_file() else "not present (expected for non-Gradle root)")
+
+    if include_device:
+        serials = matching_adb_serials(policy="allow")
+        _add_check(checks, "adb_devices", "INFO" if not serials else "PASS", ", ".join(serials) if serials else "no devices connected")
+
+    pre_commit = repo / ".git" / "hooks" / "pre-commit"
+    if pre_commit.is_file():
+        txt = pre_commit.read_text(encoding="utf-8", errors="ignore")
+        managed = "managed-by: android-agent-harness" in txt
+        _add_check(checks, "pre_commit", "PASS", "managed pre-commit hook installed" if managed else "custom pre-commit hook present")
+    else:
+        _add_check(checks, "pre_commit", "INFO", "optional pre-commit hook not installed")
+
+    legacy_markers = [
+        kit_root / "scripts" / "workflow.py",
+        kit_root / "pm",
+        kit_root / "subagents",
+    ]
+    found_legacy = [str(p.relative_to(repo)) for p in legacy_markers if p.exists()]
+    if found_legacy and not is_kit:
+        _add_check(checks, "legacy_v1_cleanup", "WARN", f"Legacy v1 files present ({', '.join(found_legacy)}); run repair")
+    else:
+        _add_check(checks, "legacy_v1_cleanup", "PASS", "clean v2 layout")
+
+
+def run_doctor(
+    repo: Path,
+    *,
+    include_device: bool = False,
+    install_check: bool = False,
+) -> dict:
+    repo = repo.resolve()
+    kit_root, is_kit = _resolve_kit_root(repo)
+    checks: list[dict] = []
+    version = _check_version(kit_root, checks)
+    _check_checksums(kit_root, is_kit, checks)
+    _check_hooks_and_python(repo, kit_root, checks)
+    if not install_check:
+        _check_pre_tool_safety(repo, kit_root, checks)
+    _check_instruction_budget(repo, kit_root, is_kit, checks)
+    _check_toolchain_and_state(repo, kit_root, is_kit, checks, include_device=include_device)
+
+    has_fail = any(c["status"] == "FAIL" for c in checks)
+    has_warn = any(c["status"] == "WARN" for c in checks)
+    overall = "FAIL" if has_fail else "WARN" if has_warn else "PASS"
+    return {
+        "status": overall,
+        "version": version,
+        "kit_root": str(kit_root),
+        "is_kit_checkout": is_kit,
+        "checks": checks,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Android Agent Harness 13-Dimension Diagnostic Engine")
-    parser.add_argument("--repo", default=str(REPO), help="Path to Android project root")
-    parser.add_argument("--json", action="store_true", help="Output machine-readable JSON report")
-    parser.add_argument("--device", action="store_true", help="Include connected ADB device diagnostics")
-    parser.add_argument("--no-selftest", action="store_true", help="Skip re-running full hook selftest suite")
-    parser.add_argument("--install-check", action="store_true", help="Run a fast post-install structural check")
-    parser.add_argument("--quirks", action="store_true", help="List isolated Antigravity/Windows platform quirks and their active/disabled status")
-    parser.add_argument("--inspect-file", help="Inspect one exact engine Python file relative to the engine root")
-    parser.add_argument("--inspection-reason", choices=("unexpected_failure", "contract_violation", "doctor_issue", "developer_request"))
-    parser.add_argument("--reference", help="Concrete failed-command/Doctor output or developer request for inspection")
-    parser.add_argument("--inspect-start-line", type=int, default=1)
-    parser.add_argument("--inspect-lines", type=int, default=120, help="Source excerpt length (1-200 lines)")
+    parser = argparse.ArgumentParser(description="Diagnose Android Agent Harness v2 installation")
+    parser.add_argument("--repo", default=str(REPO), help="Target repository path")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    parser.add_argument("--device", action="store_true", help="Include connected ADB device discovery")
+    parser.add_argument("--install-check", action="store_true", help="Fast structural check skipping live hook subprocess probe")
+    parser.add_argument("--quirks", action="store_true", help="Accepted for CLI compatibility (no v1 quirks layer in v2)")
     args = parser.parse_args(argv)
 
-    repo_path = Path(args.repo).resolve()
-    if args.quirks:
-        from platform_quirks import main as quirks_main
-        q_argv = ["--repo", str(repo_path)] + (["--json"] if args.json else [])
-        return quirks_main(q_argv)
-    if args.inspect_file:
-        if not args.inspection_reason or not str(args.reference or "").strip():
-            parser.error("engine inspection needs --inspection-reason and --reference; ordinary gate FAIL is not permission to browse the engine")
-        if not 1 <= args.inspect_lines <= 200 or args.inspect_start_line < 1:
-            parser.error("engine inspection requires a positive start line and 1-200 lines")
-        engine = HarnessDoctor(repo_path, run_selftest=False).agents_dir.resolve()
-        try:
-            raw = Path(args.inspect_file.replace("\\", "/"))
-            target = (engine / raw).resolve()
-            relative = target.relative_to(engine)
-            if raw.is_absolute() or target.suffix != ".py" or not target.is_file() or not (
-                    relative.parts[0] in {"scripts", "mcp"} or relative.as_posix() == "harness.py"):
-                raise ValueError("expected one engine-relative Python source file")
-            if target.stat().st_size > 512 * 1024:
-                raise ValueError("engine source exceeds the 512 KiB inspection limit")
-            lines = target.read_text(encoding="utf-8").splitlines()
-            start = args.inspect_start_line - 1
-            if start >= len(lines):
-                raise ValueError("start line exceeds source length")
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        print(json.dumps({"status": "DIAGNOSTIC_ONLY", "file": relative.as_posix(),
-            "inspection_reason": args.inspection_reason, "total_lines": len(lines),
-            "lines": [f"{index + 1}: {line}" for index, line in enumerate(lines[start:start + args.inspect_lines], start)]}))
-        return 0
-    if args.inspection_reason or args.reference or args.inspect_start_line != 1 or args.inspect_lines != 120:
-        parser.error("inspection arguments require --inspect-file")
-    live_stream = not args.json
-    doctor = HarnessDoctor(repo_path, check_device=args.device, run_selftest=not args.no_selftest, live_stream=live_stream)
-    results = doctor.run_install_check() if args.install_check else doctor.run_all()
-
+    report = run_doctor(
+        Path(args.repo),
+        include_device=args.device,
+        install_check=args.install_check,
+    )
     if args.json:
-        version_file = doctor.agents_dir / "VERSION"
-        report_data = {
-            "engine_path": str(doctor.agents_dir.resolve()),
-            "engine_version": version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else "unknown",
-            "config_path": str((doctor.agents_dir / "scripts" / "_product.py").resolve()),
-            "repository": str(repo_path),
-            "passed": sum(1 for r in results if r.status == "PASS"),
-            "warnings": sum(1 for r in results if r.status == "WARN"),
-            "failures": sum(1 for r in results if r.status == "FAIL"),
-            "checks": [asdict(r) for r in results],
-        }
-        print(json.dumps(report_data, indent=2), flush=True)
-        return 0 if report_data["failures"] == 0 else 1
-
-    return print_report(results, already_streamed=live_stream)
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"Android Agent Harness Doctor ({report['status']}) — v{report['version'] or 'unknown'}")
+        for item in report["checks"]:
+            print(f"  [{item['status']:4}] {item['name']}: {item['detail']}")
+    return 1 if report["status"] == "FAIL" else 0
 
 
 if __name__ == "__main__":

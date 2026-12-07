@@ -687,16 +687,13 @@ def _flavor_pascal(name: str) -> str:
 def antigravity_exists() -> bool:
     if os.environ.get("ANTIGRAVITY_APP_DATA"):
         return True
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        import antigravity_runtime
-        for root in antigravity_runtime.candidate_runtime_roots():
-            if root.is_dir():
-                return True
-    except (OSError, ValueError, ImportError):
-        pass
-    for suffix in ("antigravity", "antigravity-cli", "antigravity-ide"):
-        if (Path.home() / ".gemini" / suffix).is_dir():
+    for candidate in (
+        Path.home() / ".antigravity",
+        Path.home() / ".gemini" / "antigravity",
+        Path.home() / ".gemini" / "antigravity-cli",
+        Path.home() / ".gemini" / "antigravity-ide",
+    ):
+        if candidate.is_dir():
             return True
     return False
 
@@ -708,13 +705,7 @@ def gemini_exists() -> bool:
 
 
 def zoho_config_present() -> bool:
-    if (Path.home() / ".android-harness" / "zoho_sprints.json").is_file():
-        return True
-    try:
-        from pm_discovery import discover_installed_pm_mcps
-        return bool(discover_installed_pm_mcps())
-    except ImportError:
-        return False
+    return (Path.home() / ".android-harness" / "zoho_sprints.json").is_file()
 
 
 def discover_architectural_bases(repo: Path, sources: list[Path] | None = None) -> dict:

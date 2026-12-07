@@ -135,9 +135,26 @@ class ChangedFile:
     content_sha256: str | None = None
 
 
-def changed_files(repo: Path | None = None, *, include_untracked: bool = True, paths: list[str] | None = None) -> list[ChangedFile]:
-    """Parse git status --porcelain=v2 -z to discover working-tree changes precisely."""
+def changed_files(
+    repo: Path | None = None,
+    *,
+    include_untracked: bool = True,
+    staged_only: bool = False,
+    paths: list[str] | None = None,
+) -> list[ChangedFile]:
+    """Parse git status --porcelain=v2 -z (or staged diff when staged_only=True) cleanly."""
     r = repo or REPO
+    if staged_only:
+        cmd = ["git", "diff", "--cached", "--name-status", "-z"]
+        if paths:
+            cmd.extend(["--", *paths])
+        try:
+            proc = subprocess.run(cmd, cwd=r, capture_output=True, check=False)
+        except Exception:
+            return []
+        if proc.returncode != 0:
+            return []
+        return _changed_files_from_staged_diff(r, proc.stdout or b"")
     cmd = ["git", "status", "--porcelain=v2", "-z", "-u", "--untracked-files=all"]
     if paths:
         cmd.extend(["--", *paths])
@@ -152,6 +169,47 @@ def changed_files(repo: Path | None = None, *, include_untracked: bool = True, p
         return []
 
     return _changed_files_from_status(r, proc.stdout or b"", include_untracked=include_untracked)
+
+
+def _changed_files_from_staged_diff(r: Path, raw: bytes) -> list[ChangedFile]:
+    entries = [c.decode("utf-8", errors="replace") for c in raw.split(b"\x00") if c]
+    results: list[ChangedFile] = []
+    idx = 0
+    while idx < len(entries):
+        status_tok = entries[idx]
+        idx += 1
+        if idx >= len(entries):
+            break
+        code = status_tok[0].upper() if status_tok else "M"
+        if code in {"R", "C"} and idx + 1 < len(entries):
+            old_rel = entries[idx]
+            rel_path = entries[idx + 1]
+            idx += 2
+        else:
+            old_rel = None
+            rel_path = entries[idx]
+            idx += 1
+        full_path = r / rel_path
+        exists = full_path.is_file()
+        c_sha = None
+        if exists:
+            try:
+                c_sha = hashlib.sha256(full_path.read_bytes()).hexdigest()
+            except (OSError, ValueError):
+                pass
+        results.append(
+            ChangedFile(
+                path=full_path,
+                rel_posix=rel_path.replace("\\", "/"),
+                status="A" if code == "C" else code,
+                old_path=(r / old_rel) if old_rel else None,
+                old_rel_posix=old_rel.replace("\\", "/") if old_rel else None,
+                exists=exists,
+                is_untracked=False,
+                content_sha256=c_sha,
+            )
+        )
+    return results
 
 
 def _changed_files_from_status(r: Path, raw: bytes, *, include_untracked: bool = True) -> list[ChangedFile]:
@@ -285,9 +343,15 @@ def _changed_files_from_status(r: Path, raw: bytes, *, include_untracked: bool =
     return results
 
 
-def changed_paths(*, include_untracked: bool = True, include_deleted: bool = False, repo: Path | None = None) -> list[Path]:
-    """Working-tree files vs HEAD: staged, unstaged, and untracked (backward compatible)."""
-    cfs = changed_files(repo=repo, include_untracked=include_untracked)
+def changed_paths(
+    *,
+    include_untracked: bool = True,
+    include_deleted: bool = False,
+    staged_only: bool = False,
+    repo: Path | None = None,
+) -> list[Path]:
+    """Working-tree files vs HEAD (or staged changes when staged_only=True)."""
+    cfs = changed_files(repo=repo, include_untracked=include_untracked, staged_only=staged_only)
     seen: dict[str, Path] = {}
     for cf in cfs:
         if not include_deleted and not cf.exists:
@@ -298,46 +362,8 @@ def changed_paths(*, include_untracked: bool = True, include_deleted: bool = Fal
 
 
 def active_task_scope(repo: Path | None = None, *, include_deleted: bool = False) -> tuple[list[Path] | None, Path | None]:
-    """When an active task has pre-existing changes in task-baseline.json, return (task_changed_paths, baseline_files_dir).
-
-    Returns (None, None) when no task baseline is active or during hook selftest.
-    """
-    if os.environ.get("HARNESS_HOOK_SELFTEST_ACTIVE") == "1":
-        return None, None
-    r = (repo or REPO).resolve()
-    try:
-        from _vnext_common import read_json, state_root, task_dir
-        from delivery_manifest import build_task_manifest, load_task_baseline
-
-        tid = str(os.environ.get("HARNESS_TASK_ID") or "").strip()
-        if not tid:
-            active_f = state_root(r) / "active-task.json"
-            if active_f.is_file():
-                tid = str(read_json(active_f).get("task_id") or "").strip()
-        if not tid:
-            return None, None
-        base = load_task_baseline(r, tid)
-        if not base or not (base.get("changes") or []):
-            return None, None
-        manifest = build_task_manifest(r, base)
-        t_changes = manifest.get("task_changes")
-        if t_changes is None:
-            return None, None
-        paths: list[Path] = []
-        seen: set[str] = set()
-        for item in t_changes:
-            rel = str((item.get("path") if isinstance(item, dict) else item) or "").replace("\\", "/").strip("/")
-            if not rel or rel in seen:
-                continue
-            full = r / rel
-            if not include_deleted and not full.is_file():
-                continue
-            seen.add(rel)
-            paths.append(full)
-        b_dir = task_dir(r, tid) / "baseline-files"
-        return paths, (b_dir if b_dir.is_dir() else None)
-    except Exception:
-        return None, None
+    """Stateless v2 compatibility stub returning (None, None) (no task baseline scoping)."""
+    return None, None
 
 
 def diff_modified_lines_against_baseline(baseline_file: Path, current_file: Path) -> set[int]:

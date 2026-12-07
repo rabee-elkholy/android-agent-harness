@@ -60,15 +60,3 @@ def rewrite_python_hooks(data, python_command: str) -> bool:
     return changed
 
 
-def review_command(arguments: list[str]) -> tuple[str, list[str]]:
-    """One dispatch contract for both public launchers."""
-    forwarded = list(arguments)
-    if forwarded[:1] == ["--"]:
-        forwarded = forwarded[1:]
-    subcommand = forwarded[0] if forwarded else ""
-    dedicated = {"package": "review_package.py", "profile": "review_execution.py", "ingest": "record_review.py", "models": "review_models.py", "dynamic-workflow": "dynamic_review_workflow.py"}
-    if subcommand in dedicated:
-        return dedicated[subcommand], forwarded[1:]
-    if subcommand in {"complete", "complete-all", "finalize", "dispatch", "dispatch-batch", "status"}:
-        return "review_orchestrator.py", forwarded
-    return "record_review.py", forwarded

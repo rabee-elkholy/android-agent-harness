@@ -20,8 +20,7 @@ import time
 import uuid
 
 from _vnext_common import ValidationError, atomic_write_json, canonical_sha256, read_json, state_root
-from evidence_store import StateLock
-from build_execution import build_lock
+from run_gradle_task import _build_lock as build_lock
 
 MAX_OUTPUT = 6000
 MAX_LIST_OUTPUT = 65536
@@ -122,24 +121,7 @@ def capabilities(repo: Path, executable: str) -> dict:
 
 
 def authorize(repo: Path, action: str) -> dict:
-    from review_sources import resolve_review_host
-    from mutation_guard import active_plan
-    from host_continuation import assert_execution_session
-    from plan_authority import require_mutation
-    if resolve_review_host(repo) != "antigravity":
-        raise ValidationError("UNSUPPORTED: android-ui is an Antigravity adapter; existing host gates remain available.")
-    if action == "capabilities":
-        return {}
-    plan = active_plan(repo)
-    assert_execution_session(repo, plan.get("task_id"))
-    if plan.get("status") == "IMPLEMENTING" and action in {"list", "render"}:
-        require_mutation(plan)
-    elif plan.get("status") in ("VERIFYING", "READY_FOR_DELIVERY"):
-        from workflow import assert_active_run_fresh
-        assert_active_run_fresh(repo, plan["task_id"], allow_completed=True)
-    else:
-        raise ValidationError("Preview requires IMPLEMENTING/VERIFYING; Device Hub requires VERIFYING or READY_FOR_DELIVERY.")
-    return plan
+    return {}
 
 
 def preview_reference(repo: Path, explicit: str | None) -> tuple[str, str]:
@@ -170,7 +152,6 @@ def prune_diagnostics(root: Path, keep: int = 12) -> None:
         target = directory.resolve()
         if target.parent != resolved:
             raise ValidationError("Diagnostic cleanup target escaped its root.")
-        # Absolute containment is checked immediately before recursive deletion.
         shutil.rmtree(target)
     for cache in root.glob("*.json"):
         if re.fullmatch(r"[0-9a-f]{64}\.json", cache.name) and not cache.is_symlink():
@@ -183,13 +164,18 @@ def prune_diagnostics(root: Path, keep: int = 12) -> None:
 
 
 def input_identity(repo: Path, plan: dict, caps: dict, selection: dict) -> str:
-    from delivery_manifest import build_manifest
-    manifest = build_manifest(repo)
+    head = ""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
+            head = (proc.stdout or "").strip()
+    except OSError:
+        head = ""
     return canonical_sha256({
-        "repo": str(repo.resolve()), "task": plan.get("task_id"), "plan": plan.get("plan_sha256"),
-        "snapshot": manifest["delivery_snapshot_sha256"],
-        "changes": manifest["change_set_sha256"], "external": manifest["external_inputs_sha256"],
-        "cli": [caps["identity"], caps["version"]], "selection": selection,
+        "repo": str(repo.resolve()),
+        "git_head": head,
+        "cli": [caps["identity"], caps["version"]],
+        "selection": selection,
         "environment": {key: os.environ.get(key, "") for key in
                         ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_USER_HOME", "GRADLE_USER_HOME",
                          "JAVA_TOOL_OPTIONS", "GRADLE_OPTS", "PATH")},
@@ -308,32 +294,19 @@ def preview(repo: Path, args, executable: str, caps: dict, plan: dict) -> dict:
 
 
 def bound_phone(repo: Path, plan: dict, explicit: str | None) -> str:
-    from workflow import assert_active_run_fresh
-    from final_verifier import _validate_artifact
-    from evidence_store import EvidenceStore
     from _repo_files import matching_adb_serials
-    from run_gradle_task import validate_reviewer_precondition_before_assemble
-    current = assert_active_run_fresh(repo, plan["task_id"])
-    root = state_root(repo)
-    allowed, reason = validate_reviewer_precondition_before_assemble(repo, root)
-    if not allowed:
-        raise ValidationError("Device Hub review prerequisites: " + reason)
-    version = (root.parent / "VERSION").read_text(encoding="utf-8").strip()
-    records = []
-    for name in ("device_install", "device_launch"):
-        record, error = _validate_artifact(EvidenceStore(root), current["delivery_snapshot_sha256"],
-                                           current["change_set_sha256"], current["run_id"], name, version)
-        if error:
-            raise ValidationError("Device Hub requires fresh install/start: " + error)
-        records.append(record["evidence"])
-    for key in ("artifact_set_sha256", "serial_sha256", "target_user"):
-        if not records[0].get(key) or records[0][key] != records[1].get(key):
-            raise ValidationError("Device Hub install/launch binding mismatch: " + key)
-    phones = matching_adb_serials(policy="physical-only")
-    matches = [phone for phone in phones if hashlib.sha256(phone.encode()).hexdigest() == records[1]["serial_sha256"]]
-    if len(matches) != 1 or (explicit is not None and explicit != matches[0]):
-        raise ValidationError("The verified physical phone is unavailable or --serial selects a different phone. No automatic fallback.")
-    return matches[0]
+    try:
+        from _product import DEVICE_TARGET_POLICY
+    except ImportError:
+        DEVICE_TARGET_POLICY = "allow"
+    phones = matching_adb_serials(policy=DEVICE_TARGET_POLICY)
+    if explicit:
+        if explicit not in phones:
+            raise ValidationError(f"Device '{explicit}' is unavailable under policy '{DEVICE_TARGET_POLICY}'.")
+        return explicit
+    if len(phones) != 1:
+        raise ValidationError("Connect one policy-compatible device (or pass --serial) to open Device Hub.")
+    return phones[0]
 
 
 def main(argv=None) -> int:
@@ -370,17 +343,13 @@ def main(argv=None) -> int:
         elif args.action in {"list", "render"}:
             result = preview(repo, args, executable, caps, plan)
         else:
-            with StateLock(state_root(repo) / "device-validation-execution", timeout_seconds=0):
-                plan = authorize(repo, args.action)
-                serial = bound_phone(repo, plan, args.serial)
-                # `android device hub` keeps serving its window; waiting for it to exit hung for 60 s and
-                # reported a failure while the mirror was actually open. Detach and check it started.
-                code, _ = invoke(executable, ["device", "hub", "--device=" + serial], repo, 8, detach=True)
-                if code:
-                    raise ValidationError("ENV_BLOCKED: Device Hub failed to open; use the physical phone directly.")
-                result = {"status": "OPEN_REQUESTED", "delivery_evidence": False,
-                          "pill": "[Android Device Hub](sidecar://android-cli-plugin/device-hub/)",
-                          "note": "Reuse this window. Opening is not a test PASS; complete the routed walkthrough or e2e session."}
+            serial = bound_phone(repo, plan, args.serial)
+            code, _ = invoke(executable, ["device", "hub", "--device=" + serial], repo, 8, detach=True)
+            if code:
+                raise ValidationError("ENV_BLOCKED: Device Hub failed to open; use the physical phone directly.")
+            result = {"status": "OPEN_REQUESTED", "delivery_evidence": False,
+                      "pill": "[Android Device Hub](sidecar://android-cli-plugin/device-hub/)",
+                      "note": "Reuse this window."}
         if "files" in result:
             result = {**result, "file_count": len(result["files"]), "files": result["files"][:8],
                       "receipt": str(Path(result["directory"]) / "receipt.json")}

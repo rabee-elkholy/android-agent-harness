@@ -1,8 +1,8 @@
 ---
 name: android-security-billing
 description: Enforces security, authentication, cryptography, PendingIntent/Manifest hardening, sensitive user data protection, and Google Play Billing verification rules. Don't use for non-sensitive UI styling or pure layout tweaks.
-version: 1.6.0
-kernel-major: 1
+version: 2.0.0
+kernel-major: 2
 disable-slash-command: true
 ---
 

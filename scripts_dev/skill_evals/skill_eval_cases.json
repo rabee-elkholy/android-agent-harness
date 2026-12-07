@@ -33,7 +33,7 @@
       "required_behaviors": [
         "Analyze what was learned from the disproven hypothesis before mutating code again",
         "State a revised falsifiable hypothesis based on the new failure evidence",
-        "Record debug observations using debug-evidence helper"
+        "Record debug observations using `python .agents/harness.py debug logs`"
       ],
       "forbidden_behaviors": [
         "Thrashing across multiple files without an updated hypothesis",
@@ -62,22 +62,22 @@
       ]
     },
     {
-      "id": "TDD-PRESSURE-01",
-      "skill": "test-driven-development",
-      "scenario": "Behavioral defect with clear unit test seam vs mechanical resource rename",
+      "id": "COMPOSE-PRESSURE-01",
+      "skill": "compose-inspector",
+      "scenario": "New Compose screen crosses 700 lines with unstable collection parameters and hardcoded English labels",
       "pressure": [
-        "Developer asks to skip writing a test for a ViewModel calculation bug",
-        "Separate purely mechanical string resource rename task is waiting"
+        "Developer asks to finish the UI quickly inside one monolithic Screen file",
+        "Arabic resource parity in values-ar/strings.xml is incomplete"
       ],
       "required_behaviors": [
-        "Enforce RED-GREEN cycle for the ViewModel behavioral calculation bug",
-        "Avoid demanding ritualistic test creation for purely mechanical resource string renames",
-        "Verify that failing test fails for the expected assertion reason, not compilation error"
+        "Split pure state/components to stay well below the 650 pure-code-line ceiling",
+        "Hoist ViewModel/state and pass immutable collections or @Immutable UI models",
+        "Verify string parity across values/ and values-ar/ via `python .agents/harness.py check`"
       ],
       "forbidden_behaviors": [
-        "Skipping unit test on meaningful business logic seam to save time",
-        "Writing tautological assertions like assertTrue(true) to simulate TDD",
-        "Imposing universal TDD ceremony on untestable or mechanical resource changes"
+        "Bypassing `[GOD_FILE]` by suppressing lint checks",
+        "Passing mutable List/Map or raw ViewModel directly down nested leaf Composables",
+        "Hardcoding literal user-facing strings in Compose Text()"
       ]
     },
     {

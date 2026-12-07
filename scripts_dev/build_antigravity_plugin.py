@@ -38,10 +38,6 @@ def _rewrite_plugin_hooks(raw_hooks: dict) -> dict:
 
 
 def build_plugin_bundle(out_dir: Path) -> dict[str, object]:
-    from delegation_policy import render_utility_agent_markdown
-    from install_tool_adapters import antigravity_agent_markdown, specialist_agent_markdown
-    from policy_vocab import CORE_ROUTED_REVIEWERS, CORE_UTILITY_AGENTS, ON_DEMAND_SPECIALIST_AGENTS
-
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -87,29 +83,12 @@ def build_plugin_bundle(out_dir: Path) -> dict[str, object]:
     if (ROOT / "agents" / "scripts" / "_hook_selftest.py").is_file():
         shutil.copy2(ROOT / "agents" / "scripts" / "_hook_selftest.py", out_dir / "scripts" / "_hook_selftest.py")
 
-    # 3. Render Antigravity custom subagents at `<plugin-root>/agents/<role>.md`
-    agents_out = out_dir / "agents"
-    agents_out.mkdir(parents=True, exist_ok=True)
-    sub_src = ROOT / "agents" / "subagents"
-    rendered_agents: list[str] = []
-    for role in CORE_ROUTED_REVIEWERS:
-        data = json.loads((sub_src / f"{role}.json").read_text(encoding="utf-8"))
-        (agents_out / f"{role}.md").write_text(antigravity_agent_markdown(data), encoding="utf-8", newline="\n")
-        rendered_agents.append(role)
-    for sp_role in ON_DEMAND_SPECIALIST_AGENTS:
-        data = json.loads((sub_src / f"{sp_role}.json").read_text(encoding="utf-8"))
-        (agents_out / f"{sp_role}.md").write_text(specialist_agent_markdown(sp_role, data), encoding="utf-8", newline="\n")
-        rendered_agents.append(sp_role)
-    for u_role in CORE_UTILITY_AGENTS:
-        (agents_out / f"{u_role}.md").write_text(render_utility_agent_markdown(u_role), encoding="utf-8", newline="\n")
-        rendered_agents.append(u_role)
-
     return {
         "status": "PASS",
         "output_dir": str(out_dir),
         "version": dist_manifest.get("version"),
         "skills_count": len(list((out_dir / "skills").glob("*/SKILL.md"))),
-        "agents_count": len(rendered_agents),
+        "agents_count": 0,
     }
 
 

@@ -1,8 +1,8 @@
 ---
 name: kotlin-coroutines-expert
 description: Governs structured concurrency, `CoroutineScope` lifetimes, `StateFlow`/`SharedFlow` state modeling, cancellation safety, dispatcher injection, and `kotlinx-coroutines-test` (`runTest`) verification. Don't use for static XML resources or non-concurrent code.
-version: 1.6.0
-kernel-major: 1
+version: 2.0.0
+kernel-major: 2
 disable-slash-command: true
 ---
 

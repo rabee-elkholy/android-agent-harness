@@ -26,8 +26,18 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from _repo_files import repo_glob  # noqa: E402
-from _gate_results import current_head_sha, write_gate_result  # noqa: E402
 from _vnext_common import ValidationError  # noqa: E402
+
+
+def _current_head_sha(repo: Path) -> str:
+    proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (proc.stdout or "").strip() if proc.returncode == 0 else ""
 
 ROBORAZZI_MARKER_RE = re.compile(
     r"io\.github\.takahirom\.roborazzi|roborazzi-gradle-plugin|roborazzi-compose|roborazzi-junit-rule"
@@ -385,7 +395,7 @@ def run_roborazzi_verify(repo: Path, module: str | None = None) -> tuple[int, di
         "producer": "roborazzi_gate",
         "status": status,
         "exit_code": 0 if ok else (30 if proc.returncode == 30 else 1),
-        "git_sha": current_head_sha(repo),
+        "git_sha": _current_head_sha(repo),
         "gradle_task": gradle_task,
         "uitree_audit": tree_audit,
         "detail": (
@@ -393,7 +403,6 @@ def run_roborazzi_verify(repo: Path, module: str | None = None) -> tuple[int, di
             if ok else f"{gradle_task} rc={proc.returncode}, issues={len(tree_audit['issues'])}"
         ),
     }
-    write_gate_result("roborazzi_ui", payload)
     return (0 if ok else payload["exit_code"]), payload
 
 
@@ -413,14 +422,13 @@ def auto_collect_after_unit_tests(repo: Path, surfaces: list[str] | set[str]) ->
         "producer": "roborazzi_gate",
         "status": "PASS" if ok else "FAIL",
         "exit_code": 0 if ok else 1,
-        "git_sha": current_head_sha(repo),
+        "git_sha": _current_head_sha(repo),
         "uitree_audit": audit,
         "detail": (
             f"{audit['scanned_files']} Roborazzi uitree sidecar(s) bounds-verified"
             if ok else f"Roborazzi uitree bounds defects: {len(audit['issues'])}"
         ),
     }
-    write_gate_result("roborazzi_ui", payload)
     return payload
 
 

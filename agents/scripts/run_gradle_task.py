@@ -17,6 +17,8 @@ from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contextlib import contextmanager
+import threading
 from _env_codes import (  # noqa: E402
     CLASS_CODE,
     CLASS_ENV,
@@ -25,16 +27,59 @@ from _env_codes import (  # noqa: E402
     classify_gradle_failure,
     emit_env_failure,
 )
-from _gate_results import (  # noqa: E402
-    current_head_sha,
-    gate_artifact_name,
-    write_gate_result,
-)
 from _live_process import enable_line_buffered_stdio, live_print, run_streaming, step_progress  # noqa: E402
 from _variants import resolve_or_raise  # noqa: E402
 from gradle_error_parser import format_errors, parse_compiler_errors  # noqa: E402
-from artifact_set import build_artifact_set, resolve_artifacts  # noqa: E402
 from _vnext_common import ValidationError as _ExpectedArtifactError
+
+_THREAD_BUILD_LOCK = threading.RLock()
+
+
+def _current_head_sha(repo: Path | None = None) -> str:
+    root = Path(repo) if repo else _resolve_repo_root()
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return (proc.stdout or "").strip() if proc.returncode == 0 else ""
+    except OSError:
+        return ""
+
+
+@contextmanager
+def _build_lock(repo: Path):
+    """Single-flight Gradle lock per repository without coupling to deleted workflow state."""
+    root = Path(repo).resolve()
+    lock_dir = (root / ".agents" / "cache") if (root / ".agents").is_dir() else (root / ".gradle")
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_file = lock_dir / "gradle-build.lock"
+    with _THREAD_BUILD_LOCK:
+        with open(lock_file, "a+", encoding="utf-8") as fh:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
 
 _env_repo = os.environ.get("HARNESS_REPO", "").strip()
 
@@ -306,126 +351,9 @@ def test_failure_only(task: str, raw_log: str) -> bool:
     )
 
 
-def validate_reviewer_precondition_before_assemble(
-    repo: Path,
-    state_dir: Path,
-) -> tuple[bool, str]:
-    """Validate that required specialist reviews have passed before assembleDebug.
-
-    Fail-closed: Returns (False, reason) if evidence is missing, malformed, stale,
-    contains unresolved blocking findings, or required coverage is incomplete.
-    Returns (True, reason) only if reviews are not required or all required reviews passed.
-    """
-    active_p = state_dir / "active-task.json"
-    plan_data = None
-    tid = ""
-    if active_p.is_file():
-        try:
-            active_task_data = json.loads(active_p.read_text(encoding="utf-8-sig"))
-            tid = str(active_task_data.get("task_id") or "").strip()
-        except (OSError, ValueError, _ExpectedArtifactError):
-            pass
-
-    if not tid:
-        try:
-            from mutation_guard import active_plan
-            plan_data = active_plan(repo)
-            tid = str(plan_data.get("task_id") or "").strip()
-        except Exception:
-            return False, "NO_ACTIVE_TASK: an approved active task is required for assemble"
-
-    if not tid:
-        return False, "NO_ACTIVE_TASK: active task identity is missing"
-
-    if plan_data is None:
-        plan_p = state_dir / "tasks" / tid / "plan.json"
-        if not plan_p.is_file():
-            return False, f"Task {tid} plan.json missing"
-
-        try:
-            plan_data = json.loads(plan_p.read_text(encoding="utf-8-sig"))
-        except Exception as exc:
-            return False, f"Task {tid} plan.json is unreadable or malformed: {exc}"
-
-    status = str(plan_data.get("status") or "").upper()
-    if status == "IMPLEMENTING":
-        return True, "DIAGNOSTIC_ASSEMBLE_DURING_IMPLEMENTATION"
-    if status not in ("VERIFYING", "READY_FOR_DELIVERY"):
-        return False, f"Active task status {status or 'UNKNOWN'} does not authorize assemble"
-
-    current_run_p = state_dir / "tasks" / tid / "current-run.json"
-    if not current_run_p.is_file():
-        return False, f"Task {tid} is VERIFYING but current-run.json is missing"
-
-    try:
-        current_run = json.loads(current_run_p.read_text(encoding="utf-8-sig"))
-    except Exception as exc:
-        return False, f"Task {tid} current-run.json is unreadable or malformed: {exc}"
-
-    policy_raw = str(current_run.get("policy") or "")
-    if not policy_raw:
-        return False, f"Task {tid} current-run.json missing policy reference"
-
-    policy_p = Path(policy_raw)
-    if not policy_p.is_file():
-        if (state_dir / policy_p).is_file():
-            policy_p = state_dir / policy_p
-        elif (repo / policy_p).is_file():
-            policy_p = repo / policy_p
-
-    if not policy_p.is_file():
-        return False, f"Policy file not found: {policy_p}"
-
-    try:
-        pol_data = json.loads(policy_p.read_text(encoding="utf-8-sig"))
-    except Exception as exc:
-        return False, f"Policy file is unreadable or malformed: {exc}"
-
-    required_revs = list(pol_data.get("reviewers") or [])
-    if not required_revs:
-        return True, "Policy requires no reviewers"
-
-    snap = str(current_run.get("snapshot") or current_run.get("delivery_snapshot_sha256") or "")
-    r_id = str(current_run.get("run_id") or "")
-    change_set = str(current_run.get("change_set_sha256") or "")
-    if not snap or not r_id:
-        return False, "current-run missing snapshot or run_id"
-
-    try:
-        from evidence_store import EvidenceStore
-        store = EvidenceStore(state_dir)
-        rev_entry = store.read(snap, r_id, "reviews")
-    except Exception as exc:
-        return False, f"Required reviews evidence missing, stale, or invalid: {exc}"
-
-    if rev_entry.get("change_set_sha256") and change_set and rev_entry.get("change_set_sha256") != change_set:
-        return False, "reviews evidence change-set mismatch"
-
-    if str(rev_entry.get("status") or "").upper() != "PASS":
-        return False, f"reviews evidence status is {rev_entry.get('status')}, expected PASS"
-
-    rev_ev = rev_entry.get("evidence") or {}
-    if not isinstance(rev_ev, dict):
-        return False, "reviews evidence payload is malformed"
-
-    if rev_ev.get("developer_override"):
-        return True, "developer override present in reviews evidence"
-
-    covered = set(rev_ev.get("reviewers") or [])
-    missing_revs = set(required_revs) - covered
-    if missing_revs:
-        return False, f"Incomplete reviewer coverage: missing {sorted(missing_revs)}"
-
-    if rev_ev.get("blocking_findings"):
-        return False, f"Reviews contain unresolved blocking findings: {rev_ev.get('blocking_findings')}"
-
-    return True, "All required reviewers passed"
-
-
 def run_gradle(task_args: list[str], *, outcome: dict | None = None, cwd: Path | str | None = None) -> int:
-    from build_execution import build_lock
     try:
-        with build_lock(Path(cwd).resolve() if cwd else REPO_ROOT):
+        with _build_lock(Path(cwd).resolve() if cwd else REPO_ROOT):
             return _run_gradle_locked(task_args, outcome=outcome, cwd=cwd)
     except _ExpectedArtifactError as exc:
         live_print(f"[FAIL] Build execution unavailable: {exc}", err=True)
@@ -433,19 +361,15 @@ def run_gradle(task_args: list[str], *, outcome: dict | None = None, cwd: Path |
 
 
 def diagnostic_assemble(repo: Path, task: str) -> dict:
-    from build_execution import build_lock
-    from mutation_guard import active_plan
-    from plan_authority import require_mutation
     from _variants import resolve_assemble_task
-    require_mutation(active_plan(repo))
     if task != resolve_assemble_task(repo):
         raise ValueError("Expected configured assemble task")
-    diagnostic = {}
-    with build_lock(repo):
+    diagnostic: dict = {}
+    with _build_lock(repo):
         code = _run_gradle_locked([task], cwd=repo, diagnostic=diagnostic)
-    if code or not diagnostic.get("artifact_set"):
+    if code:
         raise ValueError(f"Diagnostic assemble failed ({code})")
-    return diagnostic["artifact_set"]
+    return diagnostic
 
 
 def _run_gradle_locked(task_args: list[str], *, outcome: dict | None = None, cwd: Path | str | None = None,
@@ -472,35 +396,7 @@ def _run_gradle_locked(task_args: list[str], *, outcome: dict | None = None, cwd
 
     def record(status: str, exit_code: int, env_class: str = "", detail: str = "", **extra) -> None:
         if diagnostic is not None:
-            diagnostic.update(extra)
-            return
-        sha_now = current_head_sha()
-        for t_item in target_labels:
-            write_gate_result(gate_artifact_name(t_item), {
-                "schema_version": 1,
-                "task": t_item,
-                "status": status,
-                "exit_code": exit_code,
-                "env_class": env_class,
-                "git_sha": sha_now,
-                "detail": detail,
-                **extra,
-            })
-
-    if any("assemble" in arg.lower() for arg in task_args):
-        state_dir = run_root / ".agents" / "state"
-        try:
-            allowed, reason = validate_reviewer_precondition_before_assemble(run_root, state_dir)
-            if not allowed:
-                msg = f"Pipeline order violation: required specialist reviewers must pass before running assembleDebug ({reason})."
-                live_print(f"[FAIL] {msg}", err=True)
-                record("FAIL", 1, "CODE", msg)
-                return 1
-        except Exception as exc:
-            msg = f"Reviewer precondition validation failed closed: {type(exc).__name__}: {exc}"
-            live_print(f"[FAIL] {msg}", err=True)
-            record("FAIL", 1, "CODE", msg)
-            return 1
+            diagnostic.update({"status": status, "exit_code": exit_code, "detail": detail, **extra})
 
     try:
         wrapper = gradle_wrapper(run_root)
@@ -570,32 +466,21 @@ def _run_gradle_locked(task_args: list[str], *, outcome: dict | None = None, cwd
             outcome["first_error"] = first_build_error(raw_log)
 
     if code == 0:
-        artifact_set = None
-        artifact_error = ""
+        apk_info: list[tuple[str, int]] = []
         try:
             from _product import PROJECT_KIND
         except ImportError:
             PROJECT_KIND = "application"
         if PROJECT_KIND == "application" and any("assemble" in arg.lower() for arg in task_args):
             try:
-                from _product import APPLICATION_ID
                 from _variants import apk_relative
 
-                paths = resolve_artifacts(run_root, task_label, apk_relative())
-                artifact_set = build_artifact_set(
-                    run_root,
-                    task_label,
-                    paths,
-                    application_id=str(APPLICATION_ID or ""),
-                )
-            except Exception as exc:
-                artifact_error = str(exc)
-        if artifact_error:
-            record("FAIL", 1, "CODE", artifact_error)
-            live_print(f"[!] BUILD OUTPUT AMBIGUOUS: {artifact_error}", err=True)
-            live_print(result_line("FAIL", task_label, elapsed_text, hidden_warnings, log_path))
-            return 1
-        record("PASS", 0, artifact_set=artifact_set)
+                cand = (run_root / apk_relative()).resolve()
+                if cand.is_file():
+                    apk_info.append((cand.relative_to(run_root).as_posix(), cand.stat().st_size))
+            except Exception:
+                pass
+        record("PASS", 0, apks=[p for p, _ in apk_info])
         hint = display_line(_duration_hint(raw_log))
         if hint == "done":
             hint = f"{time.time() - started:.1f}s"
@@ -604,10 +489,8 @@ def _run_gradle_locked(task_args: list[str], *, outcome: dict | None = None, cwd
             lower = item.lower()
             if "BUILD SUCCESSFUL" in item or "tests completed" in lower or " passed" in lower:
                 live_print(f"    {display_line(item)}")
-        if artifact_set:
-            live_print(f"[+] Installable artifact set: {artifact_set['artifact_set_sha256'][:12]}")
-            for member in artifact_set["members"]:
-                live_print(f"    {member['path']} ({int(member['size']) / (1024 * 1024):.1f} MB)")
+        for apk_rel, apk_bytes in apk_info:
+            live_print(f"    APK: {apk_rel} ({apk_bytes / (1024 * 1024):.1f} MB)")
         live_print(result_line("PASS", task_label, hint, hidden_warnings, log_path))
         return 0
 

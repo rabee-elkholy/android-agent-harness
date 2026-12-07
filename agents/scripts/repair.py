@@ -36,7 +36,6 @@ from _vnext_common import (  # noqa: E402
 )
 from harness_shared.integrity import KitIntegrityError, verify_kit
 from harness_shared.commands import configured_python_command, rewrite_python_hooks
-from doctor.engine import HarnessDoctor  # noqa: E402
 from lifecycle import (  # noqa: E402
     ARCHITECTURE_MAJOR,
     OWNERSHIP_RELATIVE,
@@ -120,37 +119,8 @@ def _is_corrupted(path: Path) -> bool:
 
 
 def _check_active_task(repo: Path, force: bool) -> tuple[bool, str]:
-    state_dir = repo / ".agents" / "state"
-    task_file = state_dir / "active-task.json"
-    if not task_file.is_file():
-        return False, ""
-    try:
-        task_data = read_json(task_file)
-        task_id = str(task_data.get("task_id") or "")
-        plan_ref = str(task_data.get("plan_path") or "").strip()
-        plan_path = Path(plan_ref) if plan_ref else state_dir / "tasks" / task_id / "plan.json"
-        if not plan_path.is_absolute():
-            plan_path = repo / plan_path
-        plan_path = plan_path.resolve()
-        if state_dir.resolve() not in plan_path.parents:
-            raise ValidationError("Active task plan path escapes harness state; repair refused.")
-        plan = read_json(plan_path)
-        if str(plan.get("task_id") or "") != task_id:
-            raise ValidationError("Active task identity mismatch; repair refused.")
-        status = str(plan.get("status") or "UNKNOWN").upper()
-        if status in {"CANCELLED", "DELIVERED"}:
-            return False, ""
-        if not force:
-            raise ValidationError(
-                f"Active task '{task_id}' ({status}) detected. Pass --force to repair while a task is active."
-            )
-        return True, task_id
-    except ValidationError:
-        raise
-    except Exception as exc:
-        if not force:
-            raise ValidationError(f"Active task state is unreadable or incomplete; repair refused: {exc}")
-        return True, ""
+    _ = (repo, force)
+    return False, ""
 
 
 def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
@@ -257,7 +227,7 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
                 pass
         restored.append(rel_installed)
 
-    # Prune retired legacy files from older client installs so doctor/ownership stay clean
+    # Prune retired legacy v1 files and directories so doctor/ownership stay clean
     pruned_retired: set[str] = set()
     for retired_rel in (
         ".agents/scripts/human_review_cockpit.py",
@@ -273,16 +243,34 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
             try:
                 ret_p.unlink()
                 pruned_retired.add(retired_rel)
-                if ret_p.parent.name == "harness-worker-agent" and not any(ret_p.parent.iterdir()):
-                    ret_p.parent.rmdir()
             except OSError:
                 pass
         else:
             pruned_retired.add(retired_rel)
+
+    for legacy_dir_name in ("pm", "subagents", "agents", "command-packs"):
+        legacy_dir = root / ".agents" / legacy_dir_name
+        if legacy_dir.is_dir() and not legacy_dir.is_symlink():
+            for lf in legacy_dir.rglob("*"):
+                if lf.is_file():
+                    pruned_retired.add(lf.relative_to(root).as_posix())
+            shutil.rmtree(legacy_dir, ignore_errors=True)
+
     wf_legacy_dir = root / ".agents" / "workflows"
     if wf_legacy_dir.is_dir():
-        from doctor.models import RETIRED_HARNESS_WORKFLOWS
-        retired_wf_set = set(RETIRED_HARNESS_WORKFLOWS)
+        retired_wf_set = {
+            "android-harness.md",
+            "android-triage.md",
+            "brainstorm.md",
+            "deliver.md",
+            "new-feature.md",
+            "plan.md",
+            "review.md",
+            "setup.md",
+            "systematic-debugging.md",
+            "tdd.md",
+            "verify.md",
+        }
         retired_wf_baks = {f"{n}.bak" for n in retired_wf_set}
         for wf_f in sorted(wf_legacy_dir.iterdir()):
             if wf_f.is_file() and not wf_f.is_symlink():
@@ -294,12 +282,7 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
                 wf_legacy_dir.rmdir()
         except OSError:
             pass
-    cmd_packs_dir = root / ".agents" / "command-packs"
-    if cmd_packs_dir.is_dir():
-        for cp_file in cmd_packs_dir.rglob("*"):
-            if cp_file.is_file():
-                pruned_retired.add(cp_file.relative_to(root).as_posix())
-        shutil.rmtree(cmd_packs_dir, ignore_errors=True)
+
     client_ta_dir = root / ".agents" / "tool-adapters"
     kit_ta_dir = kit / "agents" / "tool-adapters"
     if client_ta_dir.is_dir() and kit_ta_dir.is_dir():
@@ -310,39 +293,6 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
                     ta_file.unlink()
                 except OSError:
                     pass
-
-    # Re-render Antigravity agent markdown wrappers when present so subagent updates propagate
-    # while preserving role-specific tool allowlists for utility and specialist subagents.
-    if (root / ".agents" / "agents").is_dir():
-        try:
-            from delegation_policy import render_utility_agent_markdown, resolve_utility_scout_model
-            from install_tool_adapters import antigravity_agent_markdown, specialist_agent_markdown, with_managed_marker
-            from policy_vocab import CORE_UTILITY_AGENTS, ON_DEMAND_SPECIALIST_AGENTS
-            from review_models import _antigravity_frontmatter_model
-            for agent_md in sorted((root / ".agents" / "agents").glob("*/agent.md")):
-                role = agent_md.parent.name
-                rendered: bytes | None = None
-                if role in CORE_UTILITY_AGENTS:
-                    u_model = resolve_utility_scout_model(root)
-                    rendered = with_managed_marker(render_utility_agent_markdown(role, model=u_model)).encode("utf-8")
-                elif role in ON_DEMAND_SPECIALIST_AGENTS:
-                    src_json = root / ".agents" / "subagents" / f"{role}.json"
-                    if src_json.is_file():
-                        sp_data = json.loads(src_json.read_text(encoding="utf-8-sig"))
-                        rendered = with_managed_marker(specialist_agent_markdown(role, sp_data)).encode("utf-8")
-                else:
-                    src_json = root / ".agents" / "subagents" / f"{role}.json"
-                    if src_json.is_file():
-                        data = json.loads(src_json.read_text(encoding="utf-8-sig"))
-                        fm_model = _antigravity_frontmatter_model(root, role)
-                        rendered = with_managed_marker(antigravity_agent_markdown(data, model=fm_model)).encode("utf-8")
-                if rendered is not None and agent_md.read_bytes() != rendered:
-                    atomic_write_bytes(agent_md, rendered)
-                    rel_agent = agent_md.relative_to(root).as_posix()
-                    if rel_agent not in restored:
-                        restored.append(rel_agent)
-        except (OSError, ValueError, ImportError, ValidationError):
-            pass
 
     # Restore project context facts if missing
     facts_file = root / ".agents" / "project-context" / "project-facts.json"
@@ -402,13 +352,14 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
     _verify_app_snapshot(root, app_snapshot_before, allowed_adapter_rels=set())
 
     # Re-run doctor to verify complete health
-    doctor = HarnessDoctor(root, run_selftest=False, live_stream=False)
-    results = doctor.run_all()
-    pass_count = sum(1 for r in results if r.status == "PASS")
-    warn_count = sum(1 for r in results if r.status == "WARN")
-    fail_count = sum(1 for r in results if r.status == "FAIL")
+    from harness_doctor import run_doctor
+    doc_report = run_doctor(root)
+    doc_checks = doc_report.get("checks") or []
+    pass_count = sum(1 for r in doc_checks if r.get("status") == "PASS")
+    warn_count = sum(1 for r in doc_checks if r.get("status") == "WARN")
+    fail_count = sum(1 for r in doc_checks if r.get("status") == "FAIL")
 
-    fail_details = [f"{r.name}: {r.message}" for r in results if r.status == "FAIL"]
+    fail_details = [f"{r.get('name')}: {r.get('detail')}" for r in doc_checks if r.get("status") == "FAIL"]
     status = "PASS" if fail_count == 0 else "FAIL"
     return {
         "status": status,

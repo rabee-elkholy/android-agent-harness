@@ -8,10 +8,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _vnext_common import atomic_write_bytes, atomic_write_json  # noqa: E402
-from review_sources import has_trusted_review_source, primary_host_from_tools  # noqa: E402
 from _vnext_common import ValidationError as _ExpectedArtifactError
 
-# Same floor as review_policy.MIN_MODEL_CALL_BUDGET: two full review rounds of a sign-in or payment change.
+
+def _primary_host_from_tools(tools: list[str] | tuple[str, ...] | None) -> str:
+    items = [str(item).strip().lower() for item in (tools or []) if str(item).strip()]
+    return items[0] if items else "generic"
+
+
 MIN_MODEL_CALL_BUDGET = 12
 from .schema import validate_raw_answers  # noqa: E402
 from .discovery import (
@@ -926,8 +930,7 @@ def normalize(raw: dict, facts: dict) -> dict:
     model_settings = {}
     if "review_model_policy" in raw:
         from .schema import setup_model_policy
-        from review_models import validate_for_host
-        model_settings["review_model_policy"] = validate_for_host(setup_model_policy(raw), primary_host_from_tools(tools))
+        model_settings["review_model_policy"] = setup_model_policy(raw)
     return {
         **model_settings,
         "schema": SCHEMA,
@@ -985,8 +988,7 @@ def write_answers(repo: Path, answers: dict) -> None:
     tools = answers.get("tools") or []
     tool_names = [TOOL_LABELS["en"].get(t, t) for t in tools]
     ai_host = ", ".join(tool_names) if tool_names else "generic"
-    primary_host = primary_host_from_tools(tools)
-    trusted_review = has_trusted_review_source(primary_host)
+    primary_host = _primary_host_from_tools(tools)
     budget = answers.get("model_call_budget", 20)
     md = [
         "# SETUP_ANSWERS",
@@ -1008,7 +1010,6 @@ def write_answers(repo: Path, answers: dict) -> None:
         f"- I.11 .agents in git: {answers.get('agents_git')}",
         f"- I.12 Gemini config: {answers.get('gemini_config')}",
         f"- I.13 Assemble now: {answers.get('assemble_now')}",
-        "- Unit-test gates: adaptive / runtime risk policy",
         f"- I.16 Zoho Sprints: {answers.get('zoho_mcp')}",
         f"- I.18 Tracker Language: {answers.get('zoho_language', 'en_titles_ar_comments')}",
         f"- I.19 Daily flavor: {answers.get('flavor') or '(default variant)'}",
@@ -1016,11 +1017,8 @@ def write_answers(repo: Path, answers: dict) -> None:
         f"- Device verification: {answers.get('device_verification', 'manual_only')}",
         f"- AI host: {ai_host}",
         f"- Primary AI host: {primary_host}",
-        "- Review protocol: trusted Antigravity Review V2" if trusted_review else "- Review protocol: V1 rule-enforced response ingestion; independent execution is not natively verified",
-        f"- Reviewer model settings: {json.dumps(answers.get('review_model_policy') or {'default': 'inherit'}, sort_keys=True)}; native support is host-dependent",
-        "- Reviewer model: developer-selected native policy" if answers.get("review_model_policy") and answers["review_model_policy"] != {"schema_version": 1, "default": "inherit", "overrides": {}} else ("- Reviewer model: parent model inheritance by omission" if trusted_review else "- Reviewer model: host-managed; no guaranteed inheritance"),
-        "- Reviewer reasoning: host-capability-aware; no override when unavailable",
-        f"- Reviewer call safety cap: {budget}",
+        "- Orchestration model: host-native (v2 stateless PreToolUse guard + deterministic CLI gates)",
+        f"- Legacy review call cap setting: {budget}",
         f"- Preferred new code architecture family: {answers.get('preferred_new_code_family') or '(none)'}",
         f"- Assemble tasks per flavor: {json.dumps(answers.get('assemble_tasks') or {}, ensure_ascii=False)}",
         f"- I.14 Tools: {', '.join(answers.get('tools') or [])}",

@@ -1,9 +1,8 @@
 """Write entry files for Google Antigravity and the universal AGENTS.md fallback.
 
 Canonical rules stay in `.agents/rules/harness-rules.md`. This script writes
-`AGENTS.md`, `GEMINI.md` (when Antigravity/Gemini is selected), `.agents/agents/*/agent.md`,
-and syncs `.agents/hooks.json` with the configured Python interpreter. Legacy managed
-files from pre-v1.4 multi-host installs are pruned automatically on update.
+`AGENTS.md`, `GEMINI.md` (when Antigravity/Gemini is selected), syncs `.agents/hooks.json`
+with the configured Python interpreter, and prunes legacy v1/adapter files automatically.
 """
 from __future__ import annotations
 
@@ -19,13 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _live_process import enable_line_buffered_stdio  # noqa: E402
 from _repo_files import ensure_local_git_privacy  # noqa: E402
 from harness_shared.commands import configured_python_command  # noqa: E402
-from policy_vocab import (  # noqa: E402
-    ANTIGRAVITY_REVIEWER_TOOLS,
-    ANTIGRAVITY_SCOUT_TOOLS,
-    CORE_ROUTED_REVIEWERS,
-    CORE_UTILITY_AGENTS,
-    ON_DEMAND_SPECIALIST_AGENTS,
-)
 
 
 AGENTS_DIR = Path(__file__).resolve().parent.parent
@@ -307,145 +299,10 @@ def find_repo(explicit: str | None) -> Path:
     raise SystemExit("Pass --repo <android-checkout> (this script is not inside an app .agents folder).")
 
 
-def subagents_dir(repo: Path) -> Path:
-    local = repo / ".agents" / "subagents"
-    if local.is_dir():
-        return local
-    kit = AGENTS_DIR / "subagents"
-    if kit.is_dir():
-        return kit
-    raise SystemExit("No .agents/subagents (or kit agents/subagents) found.")
-
-
-def antigravity_agent_markdown(data: dict, *, model: str | None = None) -> str:
-    name = str(data.get("name") or "").strip()
-    if not name:
-        raise ValueError("Custom agent name cannot be empty.")
-    description = str(data.get("description") or name).strip()
-    prompt = str(data.get("system_prompt") or "").strip()
-    if not prompt:
-        raise ValueError(f"Custom agent '{name}' system_prompt cannot be empty.")
-
-    name_yaml = json.dumps(name, ensure_ascii=False)
-    description_yaml = json.dumps(description, ensure_ascii=False)
-    tools_block = "\n".join(f"  - {t}" for t in ANTIGRAVITY_REVIEWER_TOOLS)
-    _ = model
-    return (
-        f"---\n"
-        f"name: {name_yaml}\n"
-        f"description: {description_yaml}\n"
-        f"mainAgent: false\n"
-        f"subagent: true\n"
-        f"tools:\n"
-        f"{tools_block}\n"
-        f"---\n\n"
-        f"{prompt}\n"
-        "\nReviewer fast-execution contract: Blast-radius topology and callers are pre-computed in your review brief/package. "
-        "Use at most ONE batched parallel `read_file` turn (4-8 files/ranges, max 2 hops) only when needed to verify a concrete claim, "
-        "then emit `HARNESS_REVIEW_RESULT_V2` immediately. Never run shell commands, builds, tests, writes, or sequential single-file reads.\n"
-    )
-
-
-def specialist_agent_markdown(role: str, data: dict, *, model: str | None = None) -> str:
-    """Render canonical Antigravity specialist subagent Markdown (omits explicit model for #200144 CLI compatibility)."""
-    _ = model
-    sp_name = json.dumps(role, ensure_ascii=False)
-    sp_desc = json.dumps(str(data.get("description") or role).strip(), ensure_ascii=False)
-    sp_tools = "\n".join(f"  - {t}" for t in ANTIGRAVITY_SCOUT_TOOLS)
-    sp_prompt = str(data.get("system_prompt") or "").strip()
-    return (
-        f"---\nname: {sp_name}\ndescription: {sp_desc}\nmainAgent: false\nsubagent: true\n"
-        f"tools:\n{sp_tools}\n---\n\n{sp_prompt}\n"
-    )
-
-
-def generate_antigravity_agents(repo: Path, *, dry_run: bool) -> list[str]:
-    logs: list[str] = []
-    src = subagents_dir(repo)
-    for role in CORE_ROUTED_REVIEWERS:
-        json_path = src / f"{role}.json"
-        if not json_path.is_file():
-            raise RuntimeError(f"Missing core subagent source definition: {json_path}")
-        try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            raise RuntimeError(f"Malformed subagent source JSON at {json_path}: {exc}")
-        source_name = str(data.get("name") or "").strip()
-        if source_name != role:
-            raise RuntimeError(f"Subagent source name mismatch in {json_path}: expected '{role}', got '{source_name}'")
-        dest = repo / ".agents" / "agents" / role / "agent.md"
-        configured_model = None
-        try:
-            from review_models import compute_task_complexity_tier, frozen_models, load_policy, resolve_antigravity_model
-            from reviewer_host import active_reviews
-            from workflow import state_root
-            from _vnext_common import read_json
-            found_active_run = False
-            for run, _ in active_reviews(repo):
-                if run.get("review_host") == "antigravity":
-                    sel = frozen_models(run).get(role, {})
-                    if sel:
-                        found_active_run = True
-                        fm = sel.get("agent_frontmatter_model") or sel.get("resolved_model")
-                        if fm and fm != "inherit":
-                            configured_model = fm
-                        break
-            if not found_active_run and configured_model is None:
-                active_f = state_root(repo) / "active-task.json"
-                active_tid = None
-                if active_f.is_file():
-                    active_tid = str(read_json(active_f).get("task_id") or "").strip() or None
-                pol, src_scope = load_policy(repo, active_tid)
-                if src_scope != "default":
-                    req_m = pol.get("overrides", {}).get(role, pol.get("default", "inherit"))
-                    if req_m and req_m != "inherit":
-                        c_tier = compute_task_complexity_tier(repo, active_tid) if active_tid else "SIMPLE"
-                        eff = "NORMAL" if req_m in ("hydrogen-argon-hybrid", "safe-cache-hybrid", "hydrogen-dynamic", "flash-argon-hybrid") else ("DEEP" if role == "security-perf-reviewer-agent" else "NORMAL")
-                        configured_model, _ = resolve_antigravity_model(req_m, role, eff, complexity_tier=c_tier)
-        except Exception:
-            configured_model = None
-        logs.append(
-            write_file(
-                dest,
-                antigravity_agent_markdown(data, model=configured_model),
-                dry_run=dry_run,
-                repo=repo,
-                merge_existing=False,
-            )
-        )
-    for sp_role in ON_DEMAND_SPECIALIST_AGENTS:
-        sp_json = src / f"{sp_role}.json"
-        if sp_json.is_file():
-            sp_data = json.loads(sp_json.read_text(encoding="utf-8"))
-            logs.append(write_file(repo / ".agents" / "agents" / sp_role / "agent.md", specialist_agent_markdown(sp_role, sp_data), dry_run=dry_run, repo=repo, merge_existing=False))
-    from delegation_policy import SCOUT_AGENT, render_utility_agent_markdown, resolve_utility_scout_model
-    for u_role in CORE_UTILITY_AGENTS:
-        u_dest = repo / ".agents" / "agents" / u_role / "agent.md"
-        u_model = None
-        try:
-            if u_role == SCOUT_AGENT:
-                u_model = resolve_utility_scout_model(repo)
-        except (ImportError, OSError, ValueError, RuntimeError, KeyError, TypeError):
-            u_model = None
-        logs.append(
-            write_file(
-                u_dest,
-                render_utility_agent_markdown(u_role, model=u_model),
-                dry_run=dry_run,
-                repo=repo,
-                merge_existing=False,
-            )
-        )
-    return logs
-
-
 def keep_set(selected: set[str]) -> set[str]:
     keep = {"AGENTS.md"}
     for tool in selected:
         keep.update(TOOL_FILES.get(tool, ()))
-    if {"antigravity", "gemini"} & set(selected):
-        for r in (*CORE_ROUTED_REVIEWERS, *ON_DEMAND_SPECIALIST_AGENTS, *CORE_UTILITY_AGENTS):
-            keep.add(f".agents/agents/{r}/agent.md")
     return keep
 
 
@@ -541,17 +398,11 @@ def prune_unselected(repo: Path, keep: set[str], selected: set[str], *, dry_run:
     claude_msg = _prune_legacy_claude_settings(repo, dry_run=dry_run)
     if claude_msg:
         logs.append(claude_msg)
+    _ = selected
     ag_agents_dir = repo / ".agents" / "agents"
-    if not ({"antigravity", "gemini"} & set(selected)):
-        for r in (*CORE_ROUTED_REVIEWERS, *ON_DEMAND_SPECIALIST_AGENTS, *CORE_UTILITY_AGENTS):
-            msg = _strip_or_delete_managed_file(ag_agents_dir / r / "agent.md", repo, dry_run=dry_run)
-            if msg:
-                logs.append(msg)
     if ag_agents_dir.is_dir():
         for child in sorted(ag_agents_dir.iterdir()):
             if not child.is_dir():
-                continue
-            if ({"antigravity", "gemini"} & set(selected)) and child.name in (*CORE_ROUTED_REVIEWERS, *ON_DEMAND_SPECIALIST_AGENTS, *CORE_UTILITY_AGENTS):
                 continue
             msg = _strip_or_delete_managed_file(child / "agent.md", repo, dry_run=dry_run)
             if msg:
@@ -748,7 +599,6 @@ def install(args: argparse.Namespace) -> list[str]:
                 repo=repo,
             )
         )
-        logs.extend(generate_antigravity_agents(repo, dry_run=args.dry_run))
     logs.extend(cleanup_legacy_git_gate(repo, dry_run=args.dry_run))
     logs.append(f"tools: {', '.join(sorted(selected))}")
     return logs

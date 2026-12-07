@@ -353,21 +353,6 @@ def _authorize_symbol_write(repo: Path, target_file: Path) -> str:
     safety = check_write_safety(repo, rel, tool_name="symbol_edit")
     if safety.get("decision") != "ALLOW":
         raise ValidationError(f"PROTECTED_PATH: {safety.get('reason')}")
-
-    from mutation_guard import file_mutation_allowed
-    allowed, reason, code = file_mutation_allowed(repo, targets=[rel])
-    if not allowed:
-        raise ValidationError(f"{code}: {reason}")
-
-    conv = os.environ.get("HARNESS_CONVERSATION_ID", "").strip()
-    if conv or os.environ.get("HARNESS_UTILITY_AGENT"):
-        try:
-            from delegation_policy import SCOUT_AGENT, utility_subagent_context
-            uctx = utility_subagent_context(repo, conv, bind=False)
-        except (ImportError, OSError, ValueError, KeyError):
-            uctx = None
-        if uctx is not None and (str(uctx.get("agent_type") or "") == SCOUT_AGENT or bool(uctx.get("read_only_specialist"))):
-            raise ValidationError("SCOUT_READ_ONLY_BOUNDARY: Read-only utility/specialist subagents cannot execute symbol write commands.")
     return rel
 
 

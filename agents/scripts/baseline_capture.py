@@ -30,10 +30,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _gate_results import current_head_sha  # noqa: E402
+import subprocess
 from _env_codes import EXIT_ENV  # noqa: E402
 from _live_process import enable_line_buffered_stdio, live_print  # noqa: E402
 from _repo_files import REPO, has_non_doc_code_changes, repo_glob  # noqa: E402
+
+
+def _current_head_sha(repo: Path | None = None) -> str:
+    proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(repo or REPO),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (proc.stdout or "").strip() if proc.returncode == 0 else ""
 
 BASELINE_SCHEMA = 1
 
@@ -222,7 +233,7 @@ def main(argv=None) -> int:
             live_print("[REFUSED] Gradle failed without fresh parsed test failures; baseline not captured.", err=True)
             return code
 
-    head = current_head_sha()
+    head = _current_head_sha()
     entries = collect_failures(REPO)
     reports = find_test_reports(REPO)
     baseline = {

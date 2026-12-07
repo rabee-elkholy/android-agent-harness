@@ -9,8 +9,6 @@ from pathlib import Path
 
 def product_values(repo: Path, answers: dict) -> dict:
     """The values `_product.py` is rendered from; an update regenerates the file from these."""
-    from _enforcement import detect
-    from review_sources import primary_host_from_tools
     product_name = answers.get("product") or repo.name
     application_id = answers.get("application_id")
     if not application_id:
@@ -55,11 +53,11 @@ def product_values(repo: Path, answers: dict) -> dict:
     if "assemble" not in assemble_task or assemble_task.endswith(":assemble"):
         mod_prefix = raw_module if raw_module and raw_module != ":" else ":app"
         unit_test_task = answers.get("unit_test_task") or f"{mod_prefix}:testDebugUnitTest"
-    tracker_language = answers.get("zoho_language") or answers.get("tracker_language") or "en_titles_ar_comments"
     tools = answers.get("tools", ["antigravity"])
     if tools is None:
         tools = []
-    enforcement = detect(repo, tools if isinstance(tools, list) else str(tools).split(","))
+    tool_list = list(tools) if isinstance(tools, list) else [part.strip() for part in str(tools).split(",") if part.strip()]
+    primary_host = "antigravity" if ("antigravity" in tool_list or not tool_list) else tool_list[0]
     configured_src = answers.get("android_src")
     if not isinstance(configured_src, (list, tuple)) or not configured_src:
         module = str(answers.get("module") or assemble_task.split(":assemble", 1)[0] or ":app")
@@ -92,40 +90,23 @@ def product_values(repo: Path, answers: dict) -> dict:
         "ASSEMBLE_TASKS": answers.get("assemble_tasks") or {},
         "APK_RELATIVES": answers.get("apk_relatives") or {},
         "CHAT_LANGUAGE": answers.get("chat_language") or "mirror",
-        "TRACKER_LANGUAGE": tracker_language,
-        "ZOHO_LANGUAGE": tracker_language,
         "ALLOW_EMULATOR": answers.get("device_policy") != "physical-only",
         "DEVICE_TARGET_POLICY": answers.get("device_policy") or "allow",
         "GIT_POLICY": answers.get("git_policy") or "never",
         "INSTALL_CONFIRM": answers.get("install_confirm") or "confirm",
-        "PM_PROVIDER": answers.get("pm_provider") or "zoho_sprints",
         "DI_FRAMEWORK": answers.get("di_framework") or "hilt",
         "UI_FRAMEWORK": answers.get("ui_framework") or "compose",
         "SUPPORTED_LOCALES": answers.get("supported_locales") or ["en", "ar"],
         "PROJECT_STRUCTURE": answers.get("project_structure") or "single_module",
         "DEVICE_VERIFICATION_MODE": answers.get("device_verification") or "manual_only",
-        "ENFORCEMENT_TIER": enforcement["overall"],
-        "ENFORCEMENT_BY_HOST": enforcement["by_host"],
-        "SELECTED_AI_TOOLS": list(tools) if isinstance(tools, list) else [part.strip() for part in str(tools).split(",") if part.strip()],
-        "PRIMARY_AI_HOST": primary_host_from_tools(tools),
-        # 12 is the floor: a sign-in or payment change takes six reviewers per round, so a lower cap
-        # stopped a real task after one finding (an older install had 10).
-        "MODEL_CALL_BUDGET": max(12, int(answers.get("model_call_budget") or 20)),
-        # Installs whose answers predate this key keep single-task unit-test targeting.
-        "UNIT_TEST_SCOPE": answers.get("unit_test_scope") or "legacy",
-        # Installs whose answers predate this key accept a draft without --expected-files.
-        "PLAN_SCOPE": answers.get("plan_scope") or "legacy",
-        "REVIEW_PROFILE": (
-            "standard"
-            if str(answers.get("review_profile") or "").strip().lower() == "standard"
-            else "lean"
-        ),
+        "SELECTED_AI_TOOLS": tool_list,
+        "PRIMARY_AI_HOST": primary_host,
     }
     return values
 
 
 def render_product_py(values: dict) -> str:
-    lines = ['"""Generated project identity and vNext policy configuration."""', "from __future__ import annotations", ""]
+    lines = ['"""Generated project identity and v2 configuration."""', "from __future__ import annotations", ""]
     lines.extend(f"{key} = {value!r}" for key, value in values.items())
     return "\n".join(lines) + "\n"
 
@@ -133,7 +114,7 @@ def render_product_py(values: dict) -> str:
 def generate_product_py(repo: Path, answers: dict) -> Path:
     target = repo / ".agents" / "scripts" / "_product.py"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_product_py(product_values(repo, answers)), encoding="utf-8")
+    target.write_text(render_product_py(product_values(repo, answers)), encoding="utf-8", newline="\n")
     return target
 
 
@@ -154,14 +135,10 @@ def configure_adapters_and_mcp(repo: Path, answers: dict) -> None:
             "--assemble", str(answers.get("assemble") or ":app:assembleDebug"),
             "--device-policy", str(answers.get("device_policy") or "allow"),
             "--git-policy", str(answers.get("git_policy") or "never"),
-            "--pm-provider", str(answers.get("pm_provider") or "zoho_sprints"),
-            "--tracker-language", str(answers.get("zoho_language") or "en_titles_ar_comments"),
             "--tools", tools_arg or "antigravity",
         ]
         proc = subprocess.run(command, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout or "adapter generation failed").strip())
 
-    # Adapter generation determines which hosts really have executable hooks.
-    # Re-emit product configuration from detected capabilities, never answers.
     generate_product_py(repo, answers)

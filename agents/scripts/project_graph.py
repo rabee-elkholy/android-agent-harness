@@ -376,27 +376,6 @@ def main(argv: list[str] | None = None) -> int:
         query_val = "dag"
         mode = "ARCHITECTURAL_GRAPH"
 
-    if query_kind:
-        res_modules = sorted({n.module for n in graph_to_render.nodes.values() if getattr(n, "module", None)})
-        res_paths = sorted({str(n.file_path) for n in graph_to_render.nodes.values() if getattr(n, "file_path", None)})
-        res_symbols = sorted({n.name for n in graph_to_render.nodes.values() if getattr(n, "type", None) != EntityType.MODULE.value})
-        graph_fp = str(sync_res.get("graph_fingerprint") or getattr(engine, "graph_fingerprint", "") or "")
-        try:
-            from discovery_receipt import create_discovery_receipt, save_discovery_receipt
-            receipt = create_discovery_receipt(
-                mode=mode,
-                query_kind=query_kind,
-                query_value=query_val,
-                graph_fingerprint=graph_fp,
-                resolved_modules=res_modules,
-                resolved_paths=res_paths,
-                resolved_symbols=res_symbols,
-            )
-            save_discovery_receipt(repo_root, receipt)
-        except Exception as exc:
-            if not is_json:
-                live_print(f"[!] Discovery receipt generation failed: {exc}", err=True)
-
     # Format output
     notes_info = {}
     matched_dev_instructions: list[dict] = []
@@ -405,14 +384,38 @@ def main(argv: list[str] | None = None) -> int:
         notes_info = load_code_relevant_project_notes(repo_root, include_pm=False)
         active_insts = load_developer_instructions_cached(repo_root, active_only=True)
         if active_insts:
-            from task_context import _instruction_matches_node, _source_set
+            def _source_set(file_path: str | None) -> str:
+                low = str(file_path or "").replace("\\", "/").lower()
+                if "/src/" in low:
+                    return low.split("/src/", 1)[1].split("/", 1)[0]
+                return ""
+
+            def _instruction_matches_node(inst: dict, node: Any, source_set: str) -> bool:
+                scope = inst.get("scope") if isinstance(inst.get("scope"), dict) else {}
+                kind = str(scope.get("kind") or "GLOBAL").upper()
+                val = str(scope.get("value") or "").strip().lower()
+                if kind == "GLOBAL" or val in ("", "*"):
+                    return True
+                node_mod = str(getattr(node, "module", "") or "").lower()
+                node_pkg = str(getattr(node, "package", "") or "").lower()
+                node_fp = str(getattr(node, "file_path", "") or "").replace("\\", "/").lower()
+                if kind == "MODULE":
+                    return val == node_mod
+                if kind == "PACKAGE":
+                    return node_pkg.startswith(val)
+                if kind == "PATH":
+                    return val in node_fp
+                if kind == "FEATURE":
+                    return val in node_fp or val in node_mod or val in source_set
+                return False
+
             graph_nodes = list(graph_to_render.nodes.values())
             for inst in active_insts:
                 scope = inst.get("scope") if isinstance(inst.get("scope"), dict) else {"kind": "GLOBAL", "value": "*"}
                 s_kind = str(scope.get("kind") or "GLOBAL").upper()
                 s_val = str(scope.get("value") or "").strip()
                 if s_kind == "GLOBAL" or s_val in ("", "*") or any(
-                    _instruction_matches_node(inst, node, _source_set(node.file_path), [])
+                    _instruction_matches_node(inst, node, _source_set(getattr(node, "file_path", "")))
                     for node in graph_nodes
                 ):
                     matched_dev_instructions.append({

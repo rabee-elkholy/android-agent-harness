@@ -602,7 +602,6 @@ def _build_instruction_record(
 def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
     import time
     from _vnext_common import atomic_write_json
-    from evidence_store import StateLock
 
     repo = Path(args.repo).resolve()
     context_dir = repo / ".agents" / "project-context"
@@ -676,65 +675,64 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
             "alternatives_rejected": str(getattr(args, "alternatives_rejected", None) or "").strip(),
         }
 
-    with StateLock(context_dir / "developer-instructions"):
-        existing_store: dict[str, Any] = {"schema_version": 1, "instructions": []}
-        if inst_file.is_file():
-            try:
-                loaded = json.loads(inst_file.read_text(encoding="utf-8-sig"))
-                if isinstance(loaded, dict) and isinstance(loaded.get("instructions"), list):
-                    existing_store = loaded
-            except (OSError, ValueError):
-                pass
+    existing_store: dict[str, Any] = {"schema_version": 1, "instructions": []}
+    if inst_file.is_file():
+        try:
+            loaded = json.loads(inst_file.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("instructions"), list):
+                existing_store = loaded
+        except (OSError, ValueError):
+            pass
 
-        if remove_id:
-            found = None
-            for old_inst in existing_store["instructions"]:
-                if old_inst.get("id") == remove_id or (len(remove_id) >= 8 and remove_id.lower() in str(old_inst.get("text") or "").lower()):
-                    old_inst["status"] = "REMOVED"
-                    old_inst["removed_at"] = time.time()
-                    old_inst["removed_source"] = source
-                    old_inst["removed_proof_reference"] = str(proof_ref)
-                    found = old_inst.get("id")
-            if not found:
-                print(f"[ERROR] Instruction '{remove_id}' not found in {inst_file}", file=sys.stderr)
-                return 1
-            atomic_write_json(inst_file, existing_store)
-            ret_payload = {"status": "PASS", "action": "REMOVED", "id": found, "path": str(inst_file)}
-            if getattr(args, "json", False):
-                print(json.dumps(ret_payload, ensure_ascii=False))
-            else:
-                print(f"[INSTRUCT] Removed persistent instruction '{found}'")
-            return ret_payload
-
-        specs_to_write = batch_specs if batch_specs is not None else ([single_spec] if single_spec else [])
-        now_ts = time.time()
-        recorded: list[dict[str, Any]] = []
-        instructions = list(existing_store["instructions"])
-        for spec in specs_to_write:
-            supersedes_id = spec.get("supersedes")
-            if supersedes_id:
-                for old_inst in instructions:
-                    if old_inst.get("id") == supersedes_id:
-                        old_inst["status"] = "SUPERSEDED"
-            new_inst = _build_instruction_record(
-                text=spec["text"],
-                scope_kind=spec["scope_kind"],
-                scope_val=spec["scope_val"],
-                strength=spec["strength"],
-                applies_to=spec["applies_to"],
-                source=source,
-                proof_ref=str(proof_ref),
-                created_at=now_ts,
-                rationale=spec.get("rationale", ""),
-                alternatives_rejected=spec.get("alternatives_rejected", ""),
-            )
-            inst_id = new_inst["id"]
-            instructions = [i for i in instructions if i.get("id") != inst_id]
-            instructions.append(new_inst)
-            recorded.append(new_inst)
-
-        existing_store["instructions"] = instructions
+    if remove_id:
+        found = None
+        for old_inst in existing_store["instructions"]:
+            if old_inst.get("id") == remove_id or (len(remove_id) >= 8 and remove_id.lower() in str(old_inst.get("text") or "").lower()):
+                old_inst["status"] = "REMOVED"
+                old_inst["removed_at"] = time.time()
+                old_inst["removed_source"] = source
+                old_inst["removed_proof_reference"] = str(proof_ref)
+                found = old_inst.get("id")
+        if not found:
+            print(f"[ERROR] Instruction '{remove_id}' not found in {inst_file}", file=sys.stderr)
+            return 1
         atomic_write_json(inst_file, existing_store)
+        ret_payload = {"status": "PASS", "action": "REMOVED", "id": found, "path": str(inst_file)}
+        if getattr(args, "json", False):
+            print(json.dumps(ret_payload, ensure_ascii=False))
+        else:
+            print(f"[INSTRUCT] Removed persistent instruction '{found}'")
+        return ret_payload
+
+    specs_to_write = batch_specs if batch_specs is not None else ([single_spec] if single_spec else [])
+    now_ts = time.time()
+    recorded: list[dict[str, Any]] = []
+    instructions = list(existing_store["instructions"])
+    for spec in specs_to_write:
+        supersedes_id = spec.get("supersedes")
+        if supersedes_id:
+            for old_inst in instructions:
+                if old_inst.get("id") == supersedes_id:
+                    old_inst["status"] = "SUPERSEDED"
+        new_inst = _build_instruction_record(
+            text=spec["text"],
+            scope_kind=spec["scope_kind"],
+            scope_val=spec["scope_val"],
+            strength=spec["strength"],
+            applies_to=spec["applies_to"],
+            source=source,
+            proof_ref=str(proof_ref),
+            created_at=now_ts,
+            rationale=spec.get("rationale", ""),
+            alternatives_rejected=spec.get("alternatives_rejected", ""),
+        )
+        inst_id = new_inst["id"]
+        instructions = [i for i in instructions if i.get("id") != inst_id]
+        instructions.append(new_inst)
+        recorded.append(new_inst)
+
+    existing_store["instructions"] = instructions
+    atomic_write_json(inst_file, existing_store)
 
     if batch_specs is not None:
         ids = [r["id"] for r in recorded]

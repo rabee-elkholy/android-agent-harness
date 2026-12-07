@@ -12,15 +12,13 @@ version and any mismatch fails closed with remediation instructions.
 Usage:
     android-harness init  [--repo PATH] [--lang en|ar] [--kit PATH]
     android-harness update [--repo PATH] [--kit PATH] [--discard-local-edits]
-    android-harness explain [--last N] [--repo PATH] [--kit PATH]
-    android-harness verify --task TASK_ID [--repo PATH] [--kit PATH]
     android-harness doctor [--repo PATH] [--json] [--device] [--kit PATH]
     android-harness repair [--repo PATH] [--kit PATH] [--force] [--json]
-    android-harness preflight [--repo PATH] [--kit PATH]
+    android-harness check [--repo PATH] [--kit PATH] [--staged | --all]
     android-harness test [ARGS...] [--repo PATH] [--kit PATH]
     android-harness assemble [TASK...] [--repo PATH] [--kit PATH]
-    android-harness review [ARGS...] [--repo PATH] [--kit PATH]
     android-harness device [COMMAND...] [--repo PATH] [--kit PATH]
+    android-harness pre-commit [--install | --uninstall | --status] [--repo PATH]
     android-harness selftest [--kit PATH]
     android-harness version [--kit PATH]
 
@@ -62,7 +60,6 @@ from pathlib import Path
 # kit. Avoid the generic "agents" namespace used by unrelated Python packages.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agents"))
 from harness_shared.integrity import KitIntegrityError, verify_kit
-from harness_shared.commands import review_command
 from harness_shared.paths import assert_kit_outside_repo as _shared_assert_kit_outside_repo
 from harness_shared.paths import is_within as _is_within, find_nested_kit_checkouts as _find_nested_kit_checkouts
 
@@ -732,30 +729,6 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return run_engine_script(kit, "lifecycle.py", command)
 
 
-def cmd_task(args: argparse.Namespace) -> int:
-    kit = resolve_kit(args.kit)
-    task_args = list(args.task_args)
-    if task_args and task_args[0] == "--":
-        task_args = task_args[1:]
-    repo_value = None
-    for index, value in enumerate(task_args):
-        if value == "--repo" and index + 1 < len(task_args):
-            repo_value = task_args[index + 1]
-            break
-        if value.startswith("--repo=") and value.split("=", 1)[1]:
-            repo_value = value.split("=", 1)[1]
-            break
-    repo = Path(repo_value).expanduser().resolve() if repo_value else Path.cwd().resolve()
-    installed = repo / ".agents" / "scripts" / "workflow.py"
-    forwarded = list(task_args)
-    if repo_value is None and forwarded:
-        action = forwarded[0]
-        forwarded = [action, "--repo", str(repo), *forwarded[1:]]
-    if installed.is_file():
-        return subprocess.run([sys.executable, str(installed), *forwarded], cwd=str(repo), check=False).returncode
-    return run_engine_script(kit, "workflow.py", forwarded)
-
-
 def cmd_context(args: argparse.Namespace) -> int:
     kit = ensure_kit(args.kit)
     repo = find_repo(args.repo) if args.repo else Path.cwd().resolve()
@@ -801,51 +774,6 @@ def cmd_context(args: argparse.Namespace) -> int:
         if getattr(args, "alternatives_rejected", None):
             cli_args.extend(["--alternatives-rejected", args.alternatives_rejected])
     return run_engine_script(kit, "generate_project_context.py", cli_args, capture=getattr(args, "json", False))
-
-
-def cmd_task_context(args: argparse.Namespace) -> int:
-    """Resolve a bounded, read-only architectural slice for a file or symbol."""
-    kit = ensure_kit(args.kit)
-    repo = find_repo(args.repo) if args.repo else Path.cwd().resolve()
-    cli_args = ["--repo", str(repo)]
-    for target in args.file or []:
-        cli_args.extend(["--file", target])
-    for target in args.symbol or []:
-        cli_args.extend(["--symbol", target])
-    if args.module:
-        cli_args.extend(["--module", args.module])
-    if args.source_set:
-        cli_args.extend(["--source-set", args.source_set])
-    cli_args.extend(["--limit", str(args.limit)])
-    if getattr(args, "since", None):
-        cli_args.extend(["--since", args.since])
-    if getattr(args, "full", False):
-        cli_args.append("--full")
-    if args.json:
-        cli_args.append("--json")
-    return run_engine_script(kit, "task_context.py", cli_args, capture=args.json)
-
-
-def cmd_verification_steps(args: argparse.Namespace) -> int:
-    arguments = ["--task-id", args.task_id]
-    if args.host:
-        arguments.extend(["--host", args.host])
-    return _dispatch_pipeline_script(args, "verification_steps.py", arguments)
-
-
-def cmd_policy(args: argparse.Namespace) -> int:
-    arguments = ["--json"] if args.json else []
-    if args.task_id:
-        arguments.extend(["--task-id", args.task_id])
-    return _dispatch_pipeline_script(args, "review_policy.py", arguments)
-
-
-
-def cmd_delegate_plan(args: argparse.Namespace) -> int:
-    arguments = ["--json"] if args.json else []
-    if args.task_id:
-        arguments.extend(["--task-id", args.task_id])
-    return _dispatch_pipeline_script(args, "delegation_policy.py", arguments)
 
 
 def cmd_passthrough_script(args: argparse.Namespace) -> int:
@@ -905,12 +833,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         cli_args.append("--device")
     if getattr(args, "install_check", False):
         cli_args.append("--install-check")
-    if getattr(args, "quirks", False):
-        cli_args.append("--quirks")
-    for name in ("inspect_file", "inspection_reason", "reference", "inspect_start_line", "inspect_lines"):
-        value = getattr(args, name, None)
-        if value is not None:
-            cli_args.extend(["--" + name.replace("_", "-"), str(value)])
     env_marker = os.environ.get("_IN_HOOK_SELFTEST")
     if env_marker != "1":
         os.environ["_IN_HOOK_SELFTEST"] = "0"
@@ -970,13 +892,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
-    """Run the preflight gate against the client checkout.
-
-    Prefer the checkout's own `.agents/scripts/preflight_check.py` (its REPO
-    resolves correctly by location). Only when the checkout has no installed
-    harness, run the kit's script with HARNESS_REPO pointing at the checkout.
-    With no --repo, a kit checkout cwd runs the kit's own preflight (self-check).
-    """
+    """Run the stateless preflight gate (`check` / `preflight`) against the target checkout."""
     kit = ensure_kit(args.kit)
     if args.repo:
         repo = find_repo(args.repo)
@@ -994,15 +910,12 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     prev_cwd = Path.cwd()
     os.chdir(repo)
     try:
-        task_id = getattr(args, "task_id", None) or getattr(args, "task", None)
-        forward_args = ["--task-id", task_id] if task_id else []
         extra_pf = list(getattr(args, "preflight_args", None) or [])
         if extra_pf[:1] == ["--"]:
             extra_pf = extra_pf[1:]
-        forward_args.extend(extra_pf)
         if client_script.is_file():
             proc = subprocess.run(
-                [sys.executable, str(client_script), *forward_args],
+                [sys.executable, str(client_script), *extra_pf],
                 check=False,
                 text=True,
                 encoding="utf-8",
@@ -1011,7 +924,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             return proc.returncode
         env = os.environ.copy()
         env["HARNESS_REPO"] = str(repo)
-        return run_engine_script(kit, "preflight_check.py", forward_args, env=env)
+        return run_engine_script(kit, "preflight_check.py", extra_pf, env=env)
     finally:
         os.chdir(prev_cwd)
 
@@ -1085,12 +998,6 @@ def cmd_compile(args: argparse.Namespace) -> int:
     return _dispatch_pipeline_script(args, "run_gradle_task.py", forward)
 
 
-def cmd_review(args: argparse.Namespace) -> int:
-    """Dispatch review commands using the same contract as the installed launcher."""
-    script, forward = review_command(list(args.review_args))
-    return _dispatch_pipeline_script(args, script, forward)
-
-
 def cmd_commands(args: argparse.Namespace) -> int:
     """Output machine-readable catalog of public harness commands."""
     kit = ensure_kit(getattr(args, "kit", None))
@@ -1116,11 +1023,22 @@ def cmd_update_info(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_journey(args: argparse.Namespace) -> int:
-    forward = list(args.journey_args)
-    if forward[:1] == ["--"]:
-        forward = forward[1:]
-    return _dispatch_pipeline_script(args, "journey_runner.py", forward)
+def cmd_pre_commit(args: argparse.Namespace) -> int:
+    """Install, uninstall, or check the optional Git pre-commit hook."""
+    kit = resolve_kit(args.kit)
+    repo = find_repo(args.repo) if getattr(args, "repo", None) else Path.cwd().resolve()
+    cli_args = ["pre-commit", "--repo", str(repo)]
+    if getattr(args, "install", False):
+        cli_args.append("--install")
+    elif getattr(args, "uninstall", False):
+        cli_args.append("--uninstall")
+    else:
+        cli_args.append("--status")
+    if getattr(args, "force", False):
+        cli_args.append("--force")
+    if getattr(args, "json", False):
+        cli_args.append("--json")
+    return run_engine_script(kit, "lifecycle.py", cli_args, capture=getattr(args, "json", False))
 
 
 def cmd_device(args: argparse.Namespace) -> int:
@@ -1134,7 +1052,10 @@ def cmd_device(args: argparse.Namespace) -> int:
 
 
 def cmd_debug(args: argparse.Namespace) -> int:
-    return _dispatch_pipeline_script(args, "debug_instrumentation.py", args.debug_args)
+    forward = list(args.debug_args)
+    if forward[:1] == ["--"]:
+        forward = forward[1:]
+    return _dispatch_pipeline_script(args, "debug_device.py", forward)
 
 
 def cmd_android_inspect(args: argparse.Namespace) -> int:
@@ -1142,8 +1063,6 @@ def cmd_android_inspect(args: argparse.Namespace) -> int:
     if forward[:1] == ["--"]:
         forward = forward[1:]
     repo = find_repo(args.repo) if args.repo else Path.cwd().resolve()
-    # Pin the public caller's project even with an inherited HARNESS_REPO or
-    # a conflicting forwarded --repo, matching the installed facade contract.
     forward.extend(["--repo", str(repo)])
     return _dispatch_pipeline_script(args, "android_inspect.py", forward)
 
@@ -1155,74 +1074,19 @@ def cmd_android_ui(args: argparse.Namespace) -> int:
     return _dispatch_pipeline_script(args, "android_ui.py", forward)
 
 
-def cmd_phase_review(args: argparse.Namespace) -> int:
-    """Build, dispatch, complete, or finalize scoped phase reviews."""
-    forward = list(args.phase_review_args)
-    if forward and forward[0] == "--":
-        forward = forward[1:]
-    return _dispatch_pipeline_script(args, "phase_review.py", forward)
-
-
 FULL_SELFTEST_SUITES = (
-    "_efficiency_selftest.py",
-    "_android_ui_selftest.py",
-    "_debug_instrumentation_selftest.py",
-    "_android_inspect_selftest.py",
-    "_change_decision_selftest.py",
-    "_review_models_selftest.py",
-    "_portability_selftest.py",
-    "_host_continuation_selftest.py",
-    "_vnext_selftest.py",
     "_hook_selftest.py",
-    "_security_selftest.py",
-    "_pm_selftest.py",
-    "_baseline_selftest.py",
-    "_graph_selftest.py",
-    "_adb_core_selftest.py",
-    "_env_codes_selftest.py",
+    "_static_gates_selftest.py",
+    "_gradle_device_selftest.py",
+    "_graph_and_context_selftest.py",
+    "_lifecycle_cli_selftest.py",
     "_performance_selftest.py",
-    "_android_scenarios_selftest.py",
-    "_release_safety_selftest.py",
-    "_critical_safety_selftest.py",
-    "_architecture_selftest.py",
-    "_daily_workflow_selftest.py",
-    "_stabilization_v41_selftest.py",
-    "_stabilization_v42_selftest.py",
-    "_public_cli_selftest.py",
-    "_project_intelligence_selftest.py",
-    "_graph_discovery_selftest.py",
-    "_antigravity_stability_selftest.py",
-    "_phase_review_v2_selftest.py",
-    "_worktree_handoff_selftest.py",
-    "_verification_value_selftest.py",
-    "_delivery_equivalence_selftest.py",
-    "_workflow_insight_selftest.py",
-    "_task_isolation_selftest.py",
-    "_external_write_policy_selftest.py",
-    "_ecosystem_upgrades_selftest.py",
-    "_web_relay_selftest.py",
-    "_execution_mode_selftest.py",
 )
 
 QUICK_SELFTEST_SUITES = (
-    "_efficiency_selftest.py",
-    "_review_models_selftest.py",
-    "_portability_selftest.py",
-    "_host_continuation_selftest.py",
-    "_workflow_insight_selftest.py",
     "_hook_selftest.py",
-    "_external_write_policy_selftest.py",
-    "_security_selftest.py",
-    "_critical_safety_selftest.py",
-    "_change_decision_selftest.py",
-    "_delivery_equivalence_selftest.py",
-    "_public_cli_selftest.py",
-    "_graph_discovery_selftest.py",
-    "_antigravity_stability_selftest.py",
-    "_verification_value_selftest.py",
-    "_ecosystem_upgrades_selftest.py",
-    "_web_relay_selftest.py",
-    "_execution_mode_selftest.py",
+    "_static_gates_selftest.py",
+    "_lifecycle_cli_selftest.py",
 )
 
 assert set(QUICK_SELFTEST_SUITES) < set(FULL_SELFTEST_SUITES)
@@ -1231,43 +1095,14 @@ assert set(QUICK_SELFTEST_SUITES) < set(FULL_SELFTEST_SUITES)
 SELFTEST_PASS_MARKER = "harness-selftest-pass.json"
 SELFTEST_MAX_AUTO_JOBS = 16
 SELFTEST_PROGRESS_SECONDS = 30
-# Suites long enough to dominate a parallel run are split into contiguous shards (parallel mode only).
-SELFTEST_SHARDS = {
-    "_daily_workflow_selftest.py": 12,
-    "_antigravity_stability_selftest.py": 8,
-    "_ecosystem_upgrades_selftest.py": 5,
-    "_vnext_selftest.py": 4,
-    "_phase_review_v2_selftest.py": 4,
-    "_web_relay_selftest.py": 4,
-    "_worktree_handoff_selftest.py": 2,
-    "_stabilization_v41_selftest.py": 2,
-    "_android_scenarios_selftest.py": 2,
-    "_public_cli_selftest.py": 2,
-    "_task_isolation_selftest.py": 2,
-    "_host_continuation_selftest.py": 2,
-}
-# Measured full-suite seconds; only the start order uses them (expected / shards, longest first),
-# so heavy suites and singleton tests never begin near the end. Unlisted suites count as short.
+SELFTEST_SHARDS: dict[str, int] = {}
 SELFTEST_EXPECTED_SECONDS = {
-    "_daily_workflow_selftest.py": 1420,
-    "_antigravity_stability_selftest.py": 2000,
-    "_ecosystem_upgrades_selftest.py": 1400,
-    "_vnext_selftest.py": 455,
-    "_web_relay_selftest.py": 440,
-    "_phase_review_v2_selftest.py": 380,
-    "_task_isolation_selftest.py": 205,
-    "_host_continuation_selftest.py": 200,
-    "_worktree_handoff_selftest.py": 160,
-    "_review_models_selftest.py": 150,
-    "_stabilization_v41_selftest.py": 140,
-    "_verification_value_selftest.py": 130,
-    "_android_scenarios_selftest.py": 125,
-    "_change_decision_selftest.py": 115,
-    "_public_cli_selftest.py": 100,
-    "_security_selftest.py": 80,
-    "_hook_selftest.py": 60,
-    "_performance_selftest.py": 45,
-    "_stabilization_v42_selftest.py": 45,
+    "_hook_selftest.py": 15,
+    "_static_gates_selftest.py": 15,
+    "_gradle_device_selftest.py": 15,
+    "_graph_and_context_selftest.py": 15,
+    "_lifecycle_cli_selftest.py": 25,
+    "_performance_selftest.py": 20,
 }
 
 
@@ -1404,19 +1239,17 @@ def resolve_affected_selftest_suites(kit: Path, changed_paths: list[str]) -> tup
         "harness_cli.py",
         "agents/harness.py",
         "agents/scripts/_vnext_common.py",
-        "agents/scripts/policy_vocab.py",
     }
     matched: set[str] = set()
     if any(p in core_broad_triggers for p in meaningful):
         matched.update(QUICK_SELFTEST_SUITES)
-        matched.add("_public_cli_selftest.py")
 
     if any(
         p in {"README.md", "SECURITY.md", "pyproject.toml", "agents/VERSION"}
         or p.startswith(("scripts_dev/", "docs/", ".github/"))
         for p in meaningful
     ):
-        matched.add("_release_safety_selftest.py")
+        matched.add("_lifecycle_cli_selftest.py")
 
     sroot = _script_root(kit)
     all_py = sorted(sroot.rglob("*.py"))
@@ -1759,101 +1592,21 @@ def cmd_chat_steps(args: argparse.Namespace) -> int:
     if not steps_file.is_file():
         print(f"[FAIL] {steps_file} is missing; the kit is incomplete.", file=sys.stderr)
         return 1
-    mode = "UPDATE" if (repo / ".harness-setup" / "ownership-v1.json").is_file() else "INSTALL"
+    is_update = (
+        (repo / ".harness-setup" / "ownership-v2.json").is_file()
+        or (repo / ".harness-setup" / "ownership-v1.json").is_file()
+    )
+    mode = "UPDATE" if is_update else "INSTALL"
     text = steps_file.read_text(encoding="utf-8").replace("<kit-dir>", str(kit)).replace("<app-root>", str(repo))
     print(f"Mode: {mode}. Kit v{_read_version_file(kit)} at {kit}. App: {repo}.")
     print(text)
     return 0
 
 
-def _resolve_audit_path(repo: Path | None, kit: Path) -> Path:
-    """Audit log of the checkout whose hooks actually ran.
-
-    Priority: an explicit --repo checkout, then the HARNESS_HOOK_STATE
-    override, then cwd discovery, then the kit's own state dir.
-    """
-    if repo is not None:
-        for rel in (".agents/state/audit_log.jsonl", "agents/state/audit_log.jsonl"):
-            candidate = (repo / rel).resolve()
-            if candidate.is_file():
-                return candidate
-    override = os.environ.get("HARNESS_HOOK_STATE", "").strip()
-    if override:
-        return Path(override).with_name("audit_log.jsonl")
-    for rel in (".agents/state/audit_log.jsonl", "agents/state/audit_log.jsonl"):
-        candidate = (Path.cwd() / rel).resolve()
-        if candidate.is_file():
-            return candidate
-    return _script_root(kit).parent / "state" / "audit_log.jsonl"
-
-
-def cmd_explain(args: argparse.Namespace) -> int:
-    kit = resolve_kit(args.kit)
-    repo = Path(args.repo).expanduser().resolve() if getattr(args, "repo", None) else None
-    audit_path = _resolve_audit_path(repo, kit)
-    if not audit_path.is_file():
-        print(f"[i] No audit log yet at {audit_path}")
-        return 0
-    records: list[dict] = []
-    with open(audit_path, "r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(item, dict):
-                records.append(item)
-    last_n = max(1, args.last)
-    for rec in records[-last_n:]:
-        code = str(rec.get("reason_code") or "")
-        label = code or "UNSPECIFIED"
-        ts = rec.get("ts") or 0
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ts))) if ts else "?"
-        decision = str(rec.get("decision") or "?").upper()
-        tool = str(rec.get("tool") or "-")
-        short = str(rec.get("reason_short") or "").replace("\n", " ")
-        cmd_hash = str(rec.get("cmd_sha256_12") or "-")
-        conv = str(rec.get("conv_hint") or "-")
-        print(f"{stamp}  {decision:<5} {tool:<16} {cmd_hash}  [{code}] {label}")
-        print(f"            conv={conv} :: {short}")
-    print(f"[i] showed {min(last_n, len(records))} of {len(records)} record(s) from {audit_path}")
-    return 0
-
-
-
-def cmd_verify(args: argparse.Namespace) -> int:
-    """Run the read-only vNext final verifier for one active task."""
-    kit = resolve_kit(args.kit)
-    repo = find_repo(args.repo) if args.repo else find_repo(None)
-    task_id = getattr(args, "task", "") or getattr(args, "task_id", "")
-    if not task_id:
-        sys.path.insert(0, str(_script_root(kit)))
-        try:
-            from mutation_guard import active_plan
-            plan = active_plan(repo)
-            task_id = str(plan.get("task_id") or "")
-        except (OSError, ValueError, ImportError):
-            pass
-    if not task_id:
-        print("[FAIL] No active task found in repository; pass --task-id <id>", file=sys.stderr)
-        return 1
-    client_workflow = repo / ".agents" / "scripts" / "workflow.py"
-    if client_workflow.is_file():
-        proc = subprocess.run(
-            [sys.executable, str(client_workflow), "verify", "--repo", str(repo), "--task-id", task_id],
-            cwd=str(repo), check=False,
-        )
-        return proc.returncode
-    return run_engine_script(kit, "workflow.py", ["verify", "--repo", str(repo), "--task-id", task_id])
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="android-harness",
-        description="Android Agent Harness Kit control CLI (zero dependencies).",
+        description="Android Agent Harness Kit v2 control CLI (zero dependencies).",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -1862,7 +1615,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--lang", choices=("en", "ar"), default=None, help="Wizard language.")
     sp.add_argument("--kit", help="Kit checkout to use (default: auto-discover or clone).")
     sp.add_argument("--answers-json", help="Path to validated answers JSON for non-interactive setup.")
-    sp.add_argument("--replace-legacy", action="store_true", help="Atomically replace a pre-v1 .agents installation.")
+    sp.add_argument("--replace-legacy", action="store_true", help="Atomically replace a pre-v2 .agents installation.")
     sp.set_defaults(func=cmd_init)
 
     sp = sub.add_parser("update", help="Refresh the local kit engine and print upgrade steps.")
@@ -1871,8 +1624,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true", help="Force remote release check.")
     sp.add_argument("--no-refresh", action="store_true", help="Use the already verified pinned kit without network refresh.")
     sp.add_argument("--answers-json", help="Optional new wizard answers collected by chat.")
-    sp.add_argument("--preserve-active-task", metavar="TASK_ID", help="Temporarily reserve a stopped approved task and preserve its state exactly.")
-    sp.add_argument("--source-stopped", action="store_true", help="Confirm the active executor has stopped writing before update.")
+    sp.add_argument("--preserve-active-task", metavar="TASK_ID", help="Accepted for CLI compatibility (no-op in v2).")
+    sp.add_argument("--source-stopped", action="store_true", help="Accepted for CLI compatibility (no-op in v2).")
     sp.add_argument(
         "--discard-local-edits",
         action="store_true",
@@ -1888,40 +1641,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--legacy", action="store_true", help="Remove a legacy installation after backing it up.")
     sp.set_defaults(func=cmd_uninstall)
 
-    sp = sub.add_parser("task", help="Run the vNext plan/approval/verification lifecycle.")
-    sp.add_argument("--kit", help="Kit checkout providing the workflow engine.")
-    sp.add_argument("task_args", nargs=argparse.REMAINDER, help="Arguments passed to workflow.py")
-    sp.set_defaults(func=cmd_task)
-
-    sp = sub.add_parser("doctor", help="13-dimension diagnostic for an Android checkout.")
+    sp = sub.add_parser("doctor", help="Diagnostic checks for an Android/KMP or kit checkout.")
     sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
     sp.add_argument("--json", action="store_true", help="Machine-readable JSON report.")
     sp.add_argument("--device", action="store_true", help="Include ADB device diagnostics.")
     sp.add_argument("--install-check", action="store_true", help="Fast post-install structural validation.")
-    sp.add_argument("--quirks", action="store_true", help="List isolated Antigravity/Windows platform quirks and their active/disabled status.")
-    sp.add_argument("--inspect-file", help="Inspect one exact engine Python file for a documented diagnostic exception.")
-    sp.add_argument("--inspection-reason", choices=("unexpected_failure", "contract_violation", "doctor_issue", "developer_request"))
-    sp.add_argument("--reference", help="Concrete diagnostic output or developer request.")
-    sp.add_argument("--inspect-start-line", type=int)
-    sp.add_argument("--inspect-lines", type=int)
     sp.add_argument("--kit", help="Kit checkout providing the engine.")
     sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("repair", help="Deterministic restore of managed harness files from pinned kit.")
     sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
     sp.add_argument("--kit", help="Kit checkout providing the engine.")
-    sp.add_argument("--force", action="store_true", help="Force repair even if an active task exists.")
+    sp.add_argument("--force", action="store_true", help="Force repair even if local state exists.")
     sp.add_argument("--json", action="store_true", help="Output machine-readable JSON report.")
     sp.set_defaults(func=cmd_repair)
 
-    sp = sub.add_parser("preflight", help="String parity + Room gate + fast Kotlin lint.")
+    sp = sub.add_parser("check", aliases=["preflight"], help="Stateless Android/KMP static, lint, strings, and architecture gate.")
     sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
-    sp.add_argument("--task-id", "--task", dest="task_id", default="", help="Task ID for preflight validation.")
     sp.add_argument("--kit", help="Kit checkout providing the engine.")
-    sp.add_argument("preflight_args", nargs=argparse.REMAINDER, help="Extra arguments forwarded to preflight_check.py")
+    sp.add_argument("preflight_args", nargs=argparse.REMAINDER, help="Extra arguments forwarded to preflight_check.py (--staged, --all, --files, --no-cache, --json)")
     sp.set_defaults(func=cmd_preflight)
 
-    sp = sub.add_parser("test", help="Run test gates (unit/instrumented) via run_tests_gate.py.")
+    sp = sub.add_parser("test", help="Run test gates via run_tests_gate.py.")
     sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
     sp.add_argument("--kit", help="Kit checkout providing the engine.")
     sp.add_argument("test_args", nargs=argparse.REMAINDER, help="Arguments passed to run_tests_gate.py")
@@ -1939,19 +1680,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("gradle_args", nargs=argparse.REMAINDER)
     sp.set_defaults(func=cmd_compile)
 
-    sp = sub.add_parser("review", help="Record reviewer results via record_review.py.")
-    sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
-    sp.add_argument("--kit", help="Kit checkout providing the engine.")
-    sp.add_argument("review_args", nargs=argparse.REMAINDER, help="Arguments passed to record_review.py")
-    sp.set_defaults(func=cmd_review)
-
-    sp = sub.add_parser("journey", help="Validate or explicitly replay an approved UI journey.")
-    sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
-    sp.add_argument("--kit", help="Kit checkout providing the engine.")
-    sp.add_argument("journey_args", nargs=argparse.REMAINDER)
-    sp.set_defaults(func=cmd_journey)
-
-    sp = sub.add_parser("debug", help="Task-scoped debug instrumentation and device diagnostics.")
+    sp = sub.add_parser("debug", help="Stateless ADB logcat, crash capture, and live debugging tools.")
     sp.add_argument("--repo", help="Project root.")
     sp.add_argument("--kit", help="Kit checkout.")
     sp.add_argument("debug_args", nargs=argparse.REMAINDER)
@@ -1975,11 +1704,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("device_args", nargs=argparse.REMAINDER, help="Device arguments (default: install-start)")
     sp.set_defaults(func=cmd_device)
 
-    sp = sub.add_parser("phase-review", help="Build, dispatch, complete, or finalize scoped phase delta reviews.")
+    sp = sub.add_parser("pre-commit", help="Install, uninstall, or inspect the optional Git pre-commit hook.")
     sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
     sp.add_argument("--kit", help="Kit checkout providing the engine.")
-    sp.add_argument("phase_review_args", nargs=argparse.REMAINDER, help="Arguments passed to phase_review.py")
-    sp.set_defaults(func=cmd_phase_review)
+    pc_mode = sp.add_mutually_exclusive_group()
+    pc_mode.add_argument("--install", action="store_true", help="Install managed pre-commit hook.")
+    pc_mode.add_argument("--uninstall", action="store_true", help="Remove managed pre-commit hook.")
+    pc_mode.add_argument("--status", action="store_true", help="Show pre-commit hook status (default).")
+    sp.add_argument("--force", action="store_true", help="Overwrite an existing custom pre-commit hook on --install.")
+    sp.add_argument("--json", action="store_true", help="Format output as JSON.")
+    sp.set_defaults(func=cmd_pre_commit)
 
     sp = sub.add_parser("context", help="Inspect, preview, refresh, or add/edit/remove notes/instructions in derived project context.")
     sp.add_argument("subaction", choices=("preview", "generate", "status", "refresh", "note", "instruct", "drift-report"), help="Context action.")
@@ -2005,72 +1739,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--full", action="store_true", help="For context preview, print the complete diagnostic payload.")
     sp.set_defaults(func=cmd_context)
 
-    sp = sub.add_parser("verify-steps", help="Run routed deterministic verification steps; stop at the next review, failure or human boundary.")
-    sp.add_argument("--repo", help="Android project root.")
-    sp.add_argument("--kit", help="Kit checkout to use.")
-    sp.add_argument("--task-id", required=True, help="Focused approved task whose implementation is finished.")
-    sp.add_argument("--host", help="Actual execution host, matching the task session.")
-    sp.set_defaults(func=cmd_verification_steps)
-
-    sp = sub.add_parser("policy", help="Inspect classified surfaces, risk, gates and reviewers in one read-only request.")
-    sp.add_argument("--repo", help="Android project root.")
-    sp.add_argument("--kit", help="Kit checkout to use.")
-    sp.add_argument("--task-id", help="Optional task scope.")
-    sp.add_argument("--json", action="store_true", help="Print policy JSON.")
-    sp.set_defaults(func=cmd_policy)
-
-    sp = sub.add_parser("delegate-plan", help="Inspect Option 4 risk-gated Flash subagent delegation and quota rotation strategy.")
-    sp.add_argument("--repo", help="Android project root.")
-    sp.add_argument("--kit", help="Kit checkout to use.")
-    sp.add_argument("--task-id", help="Optional task scope.")
-    sp.add_argument("--json", action="store_true", help="Print delegation strategy JSON.")
-    sp.set_defaults(func=cmd_delegate_plan)
-
     for sub_name, script_file, help_txt in (
         ("symbol", "symbol_edit.py", "Semantic symbol outline, read, replace-body, and insert-after surgery."),
-        ("file", "safe_file_ops.py", "Safely delete approved-scope repository files during IMPLEMENTING."),
         ("dep-inspect", "dep_inspect.py", "Inspect third-party library Kotlin/Java sources (-sources.jar auto-fetch) or clean public signatures."),
-        ("health", "static_health_bridge.py", "Task-scoped SARIF, Gradle BuildHealth, and LeakCanary inspection."),
+        ("health", "static_health_bridge.py", "Stateless SARIF, Gradle BuildHealth, and LeakCanary inspection."),
         ("roborazzi", "roborazzi_gate.py", "Roborazzi headless JVM UI verification and .uitree.json bounds audit."),
         ("maestro", "maestro_bridge.py", "Physical-device Maestro YAML execution and phone_e2e YAML exporter."),
-        ("diagnose-session", "session_forensics.py", "Session hook-streak and token forensics with Zero-PII bundle export."),
-        ("web-relay", "web_relay.py", "Optional Manual Web-Relay Bridge (`pack`, `apply`, `status`)."),
-        ("execution-mode", "execution_mode.py", "Interactive execution mode selector (`show`, `set`: normal vs web)."),
-        ("pm", "pm_discovery.py", "Project management tracker discovery and read-only lookups."),
-        ("zoho", "pm_sync.py", "PM / Zoho Sprints report preparation, authorization, and sync recording."),
         ("e2e", "phone_e2e.py", "Physical/emulator end-to-end Android UI flow runner."),
-        ("report-issue", "incident_reporter.py", "Inspect or submit sanitized harness incident reports."),
+        ("workspace", "companion_workspaces.py", "Companion workspace path matching and git safety checks."),
+        ("baseline", "baseline_capture.py", "Capture build, test, or visual baselines."),
     ):
         sp_ext = sub.add_parser(sub_name, help=help_txt)
         sp_ext.add_argument("--repo", help="Android project root.")
         sp_ext.add_argument("--kit", help="Kit checkout to use.")
         sp_ext.add_argument("extra_args", nargs=argparse.REMAINDER, help="Arguments forwarded to engine module.")
         sp_ext.set_defaults(func=cmd_passthrough_script, _target_script=script_file)
-
-    for alias_name, sub_op, alias_help in (
-        ("web-pack", "pack", "Build an AST-scoped, secret-scrubbed Context Pack for an external AI chat and copy to Clipboard."),
-        ("web-apply", "apply", "Apply a `HARNESS_WEB_MERGE_V1` payload from Clipboard, Downloads, or `--file` safely."),
-    ):
-        sp_alias = sub.add_parser(alias_name, help=alias_help)
-        sp_alias.add_argument("--repo", help="Android project root.")
-        sp_alias.add_argument("--kit", help="Kit checkout to use.")
-        sp_alias.add_argument("extra_args", nargs=argparse.REMAINDER, help="Arguments forwarded to web_relay.py.")
-        sp_alias.set_defaults(func=cmd_passthrough_script, _target_script="web_relay.py", _prefix_args=[sub_op])
-
-    sp = sub.add_parser("task-context", help="Resolve bounded read-only context for one file or a batch of up to 8 targets.")
-    target = sp.add_mutually_exclusive_group(required=True)
-    target.add_argument("--file", action="append", help="Source file path; repeat for up to 8 targets sharing one graph sync.")
-    target.add_argument("--symbol", action="append", help="Short or qualified symbol; repeat for up to 8 targets.")
-    sp.add_argument("--module", help="Optional module qualifier for ambiguous symbols.")
-    sp.add_argument("--source-set", help="Optional source-set qualifier for ambiguous symbols.")
-    sp.add_argument("--limit", type=int, default=20, help="Maximum related items to return (1-100).")
-    sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
-    sp.add_argument("--kit", help="Kit checkout to use (default: auto-discover or clone).")
-    sp.add_argument("--json", action="store_true", help="Format output as JSON.")
-    presentation = sp.add_mutually_exclusive_group()
-    presentation.add_argument("--since", help="Previously received context digest.")
-    presentation.add_argument("--full", action="store_true")
-    sp.set_defaults(func=cmd_task_context)
 
     sp = sub.add_parser("graph", help="Query the Universal Android Code & Architecture Graph.")
     sp.add_argument("--feature", help="Analyze and display architecture slice for a feature.")
@@ -2092,7 +1775,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("graph_args", nargs=argparse.REMAINDER, help="Additional arguments passed to project_graph.py")
     sp.set_defaults(func=cmd_graph)
 
-    sp = sub.add_parser("selftest", help="Run the kit hook selftest suite in the kit checkout.")
+    sp = sub.add_parser("selftest", help="Run the kit selftest suite in the kit checkout.")
     sp.add_argument("--kit", help="Kit checkout (default: auto-discover).")
     sp.add_argument(
         "--quick",
@@ -2102,7 +1785,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--changed",
         action="store_true",
-        help="Run only selftest suites affected by uncommitted or --base diff changes (<30s iterative loop).",
+        help="Run only selftest suites affected by uncommitted or --base diff changes.",
     )
     sp.add_argument(
         "--base",
@@ -2113,13 +1796,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--suite",
         action="append",
         default=[],
-        help="Run specific selftest suite(s) by name or comma-separated list (e.g. --suite hook,web_relay).",
+        help="Run specific selftest suite(s) by name or comma-separated list (e.g. --suite hook,static_gates).",
     )
     sp.add_argument(
         "--jobs",
         type=int,
         default=None,
-        help="Suites to run in parallel (default: HARNESS_SELFTEST_JOBS or min(8, CPUs); 1 streams output).",
+        help="Suites to run in parallel (default: HARNESS_SELFTEST_JOBS or min(16, CPUs); 1 streams output).",
     )
     sp.set_defaults(func=cmd_selftest)
 
@@ -2136,27 +1819,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("version", help="Print the active kit engine version.")
     sp.add_argument("--kit", help="Kit checkout (default: auto-discover).")
     sp.set_defaults(func=cmd_version)
-
-    sp = sub.add_parser(
-        "explain",
-        help="Print recent safety-hook decisions from the append-only audit log.",
-    )
-    sp.add_argument("--last", type=int, default=20, metavar="N", help="How many records to show.")
-    sp.add_argument(
-        "--repo",
-        help="Checkout whose audit log to read (default: cwd, falling back to the kit's own log).",
-    )
-    sp.add_argument("--kit", help="Kit checkout (default: auto-discover).")
-    sp.set_defaults(func=cmd_explain)
-
-    sp = sub.add_parser(
-        "verify",
-        help="Run the read-only final verifier for an active vNext task.",
-    )
-    sp.add_argument("--repo", help="Android/KMP project root (default: cwd).")
-    sp.add_argument("--task", "--task-id", dest="task", default="", help="Approved task id to verify (defaults to active task).")
-    sp.add_argument("--kit", help="Kit checkout (default: auto-discover).")
-    sp.set_defaults(func=cmd_verify)
 
     sp = sub.add_parser(
         "update-info",

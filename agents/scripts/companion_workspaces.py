@@ -35,7 +35,6 @@ from _vnext_common import (  # noqa: E402
     state_root,
     utc_now,
 )
-from evidence_store import StateLock  # noqa: E402
 
 SCHEMA_VERSION = 1
 
@@ -551,40 +550,38 @@ def add_companion_workspace(
         )
 
     resolved = _validate_companion_candidate(repo, target_path)
-    lock_path = state_root(repo) / "locks" / "companion-workspaces.lock"
-    with StateLock(lock_path, timeout_seconds=30.0):
-        existing = load_companion_workspaces(repo, strict=False)
-        key = _norm_path_key(resolved)
-        updated: list[dict[str, Any]] = []
-        already = False
-        for item in existing:
-            if _norm_path_key(Path(item["path"])) == key:
-                already = True
-                updated.append({
-                    **item,
-                    "label": str(label or item.get("label") or resolved.name).strip() or resolved.name,
-                    "updated_at": utc_now(),
-                    "source": norm_source,
-                    "proof_reference": norm_proof[:240],
-                })
-            else:
-                updated.append(item)
-        if not already:
+    existing = load_companion_workspaces(repo, strict=False)
+    key = _norm_path_key(resolved)
+    updated: list[dict[str, Any]] = []
+    already = False
+    for item in existing:
+        if _norm_path_key(Path(item["path"])) == key:
+            already = True
             updated.append({
-                "path": str(resolved),
-                "label": str(label or resolved.name).strip() or resolved.name,
-                "added_at": utc_now(),
+                **item,
+                "label": str(label or item.get("label") or resolved.name).strip() or resolved.name,
+                "updated_at": utc_now(),
                 "source": norm_source,
                 "proof_reference": norm_proof[:240],
             })
-        payload = _sign_record({
-            "schema_version": SCHEMA_VERSION,
-            "updated_at": utc_now(),
-            "workspaces": updated,
+        else:
+            updated.append(item)
+    if not already:
+        updated.append({
+            "path": str(resolved),
+            "label": str(label or resolved.name).strip() or resolved.name,
+            "added_at": utc_now(),
+            "source": norm_source,
+            "proof_reference": norm_proof[:240],
         })
-        out_path = companion_workspaces_file(repo)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(out_path, payload)
+    payload = _sign_record({
+        "schema_version": SCHEMA_VERSION,
+        "updated_at": utc_now(),
+        "workspaces": updated,
+    })
+    out_path = companion_workspaces_file(repo)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(out_path, payload)
     return {
         "status": "COMPANION_WORKSPACE_UPDATED" if already else "COMPANION_WORKSPACE_ADDED",
         "path": str(resolved),
@@ -616,38 +613,36 @@ def remove_companion_workspace(
             "DEVELOPER_AUTHORITY_REQUIRED: `--proof-reference` appears to be an unanswered developer question."
         )
 
-    lock_path = state_root(repo) / "locks" / "companion-workspaces.lock"
-    with StateLock(lock_path, timeout_seconds=30.0):
-        existing = load_companion_workspaces(repo, strict=False)
-        if clear_all:
-            remaining: list[dict[str, Any]] = []
-            removed = list(existing)
-        else:
-            raw_s = str(target_path or "").strip().strip("\"'")
-            if not raw_s:
-                raise ValidationError("Pass a companion workspace path/label to remove, or `--all`.")
-            cand = Path(raw_s).expanduser()
-            target_key = _norm_path_key(cand) if cand.is_absolute() else ""
-            raw_low = raw_s.lower()
-            remaining = []
-            removed = []
-            for item in existing:
-                item_key = _norm_path_key(Path(item["path"]))
-                if (target_key and item_key == target_key) or str(item.get("label") or "").lower() == raw_low:
-                    removed.append(item)
-                else:
-                    remaining.append(item)
-        out_path = companion_workspaces_file(repo)
-        if remaining:
-            payload = _sign_record({
-                "schema_version": SCHEMA_VERSION,
-                "updated_at": utc_now(),
-                "workspaces": remaining,
-            })
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(out_path, payload)
-        else:
-            out_path.unlink(missing_ok=True)
+    existing = load_companion_workspaces(repo, strict=False)
+    if clear_all:
+        remaining: list[dict[str, Any]] = []
+        removed = list(existing)
+    else:
+        raw_s = str(target_path or "").strip().strip("\"'")
+        if not raw_s:
+            raise ValidationError("Pass a companion workspace path/label to remove, or `--all`.")
+        cand = Path(raw_s).expanduser()
+        target_key = _norm_path_key(cand) if cand.is_absolute() else ""
+        raw_low = raw_s.lower()
+        remaining = []
+        removed = []
+        for item in existing:
+            item_key = _norm_path_key(Path(item["path"]))
+            if (target_key and item_key == target_key) or str(item.get("label") or "").lower() == raw_low:
+                removed.append(item)
+            else:
+                remaining.append(item)
+    out_path = companion_workspaces_file(repo)
+    if remaining:
+        payload = _sign_record({
+            "schema_version": SCHEMA_VERSION,
+            "updated_at": utc_now(),
+            "workspaces": remaining,
+        })
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(out_path, payload)
+    else:
+        out_path.unlink(missing_ok=True)
     return {
         "status": "COMPANION_WORKSPACE_REMOVED",
         "removed_count": len(removed),

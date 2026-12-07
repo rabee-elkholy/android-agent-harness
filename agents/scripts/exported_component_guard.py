@@ -124,14 +124,8 @@ def record_acceptance(task_directory: Path, names: list[str], *, source: str, pr
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def _active_task_directory(repo: Path) -> Path | None:
-    try:
-        from mutation_guard import active_plan
-        from workflow import task_dir
-        task_id = str(active_plan(repo).get("task_id") or "")
-        return task_dir(repo, task_id) if task_id else None
-    except Exception:
-        return None
+def _active_task_directory(repo: Path) -> Path:
+    return Path(repo).resolve() / ".agents" / "project-context"
 
 
 def _foreground_service_issues(now_text: str, before_text: str) -> list[str]:

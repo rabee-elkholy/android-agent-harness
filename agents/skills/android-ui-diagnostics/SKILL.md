@@ -1,17 +1,17 @@
 ---
 name: android-ui-diagnostics
-description: Runs optional Compose preview discovery/rendering (`android-ui`), live Android Studio symbol/docs inspection (`android-inspect`), and headless JVM Roborazzi bounds checks. Don't use as a substitute for required unit-test, review, or device gates.
-version: 1.6.0
-kernel-major: 1
+description: Runs optional Compose preview discovery/rendering (`android-ui`), live Android Studio symbol/docs inspection (`android-inspect`), and headless JVM Roborazzi bounds checks. Don't use as a substitute for unit-test or device verification.
+version: 2.0.0
+kernel-major: 2
 disable-slash-command: true
 ---
 
 # Android UI, Studio Inspection & Roborazzi Diagnostics
 
-Self-contained zero-hop guide for optional Antigravity `android-cli-plugin` and headless JVM layout verification. Never auto-install SDK tools, start emulators, or bypass routed delivery gates.
+Self-contained zero-hop guide for optional Antigravity `android-cli-plugin` and headless JVM layout verification. Never auto-install SDK tools or start emulators without explicit request.
 
 ## 1. Compose Preview Loop (`android-ui`)
-1. Probe once after task approval: `python .agents/harness.py android-ui capabilities --json`.
+1. Probe once when inspecting UI: `python .agents/harness.py android-ui capabilities --json`.
 2. Discover module previews: `python .agents/harness.py android-ui list --reference :<module> [--filter ScreenName]`.
 3. Render bounded representative states (loading/content/error, RTL `ar`, dark/light, font scale): `python .agents/harness.py android-ui render --fqn <PreviewFqn>` and inspect rendered PNGs.
 

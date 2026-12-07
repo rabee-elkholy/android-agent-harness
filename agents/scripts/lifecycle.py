@@ -37,8 +37,37 @@ from _vnext_common import (  # noqa: E402
 
 
 SCHEMA_VERSION = 1
-ARCHITECTURE_MAJOR = 1
-OWNERSHIP_RELATIVE = Path(".harness-setup") / "ownership-v1.json"
+ARCHITECTURE_MAJOR = 2
+OWNERSHIP_RELATIVE = Path(".harness-setup") / "ownership-v2.json"
+
+
+class _LifecycleLock:
+    """Zero-sleep single-attempt atomic directory/lockfile guard."""
+
+    def __init__(self, target: Path) -> None:
+        self._lock_file = Path(str(target) + ".lock")
+        self._fd: int | None = None
+
+    def __enter__(self) -> "_LifecycleLock":
+        self._lock_file.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
+        try:
+            self._fd = os.open(str(self._lock_file), flags, 0o600)
+        except FileExistsError as exc:
+            raise ValidationError(f"concurrent harness lifecycle operation in progress ({self._lock_file.name})") from exc
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+        try:
+            self._lock_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 EXCLUDE_BEGIN = "# BEGIN ANDROID AGENT HARNESS MANAGED BLOCK"
 EXCLUDE_END = "# END ANDROID AGENT HARNESS MANAGED BLOCK"
 INTERNAL_EXCLUDE_PATTERNS = (
@@ -224,64 +253,6 @@ DISCARDABLE_PREFIX = ".agents/"
 
 
 
-def _antigravity_agent_matches_policy(repo: Path, rel: str) -> bool:
-    """Allow .agents/agents/<role>/agent.md rendered by review_models for a valid Antigravity model."""
-    try:
-        parts = Path(rel).parts
-        if len(parts) != 4 or parts[0] != ".agents" or parts[1] != "agents" or parts[3] != "agent.md":
-            return False
-        role = parts[2]
-        agent_file = repo / rel
-        if not agent_file.is_file():
-            return False
-        content = agent_file.read_text(encoding="utf-8")
-        from install_tool_adapters import antigravity_agent_markdown, with_managed_marker
-        from review_models import ANTIGRAVITY_META_PRESETS, ANTIGRAVITY_MODEL_CHOICES, _antigravity_frontmatter_model
-        from policy_vocab import ANTIGRAVITY_SCOUT_TOOLS, CORE_UTILITY_AGENTS, ON_DEMAND_SPECIALIST_AGENTS
-        if role in CORE_UTILITY_AGENTS:
-            from delegation_policy import render_utility_agent_markdown, resolve_utility_scout_model
-            fm_model = _antigravity_frontmatter_model(repo, role)
-            if fm_model is not None:
-                return False
-            import re as _re
-            m_comment = _re.search(r"<!--\s*harness-target-model:\s*([A-Za-z0-9_.-]+)\s*-->", content)
-            target_m = m_comment.group(1).strip() if m_comment else resolve_utility_scout_model(repo)
-            u_rendered = render_utility_agent_markdown(role, model=target_m)
-            return content in (u_rendered, with_managed_marker(u_rendered))
-        if role in ON_DEMAND_SPECIALIST_AGENTS:
-            import json as _json
-            src_sp = repo / ".agents" / "subagents" / f"{role}.json"
-            if not src_sp.is_file():
-                src_sp = repo / "agents" / "subagents" / f"{role}.json"
-            if not src_sp.is_file():
-                return False
-            sp_data = _json.loads(src_sp.read_text(encoding="utf-8"))
-            fm_model = _antigravity_frontmatter_model(repo, role)
-            if fm_model is not None and (fm_model not in ANTIGRAVITY_MODEL_CHOICES or fm_model in ANTIGRAVITY_META_PRESETS):
-                return False
-            sp_name = _json.dumps(role, ensure_ascii=False)
-            sp_desc = _json.dumps(str(sp_data.get("description") or role).strip(), ensure_ascii=False)
-            sp_tools = "\n".join(f"  - {t}" for t in ANTIGRAVITY_SCOUT_TOOLS)
-            sp_prompt = str(sp_data.get("system_prompt") or "").strip()
-            sp_model_line = f"model: {_json.dumps(fm_model, ensure_ascii=False)}\n" if fm_model else ""
-            sp_md = f"---\nname: {sp_name}\ndescription: {sp_desc}\nmainAgent: false\nsubagent: true\n{sp_model_line}tools:\n{sp_tools}\n---\n\n{sp_prompt}\n"
-            return content in (sp_md, with_managed_marker(sp_md))
-        src = (repo / ".agents" / "subagents" / f"{role}.json")
-        if not src.is_file():
-            src = (repo / "agents" / "subagents" / f"{role}.json")
-        if not src.is_file():
-            return False
-        import json as _json
-        data = _json.loads(src.read_text(encoding="utf-8"))
-        fm_model = _antigravity_frontmatter_model(repo, role)
-        if fm_model is not None and (fm_model not in ANTIGRAVITY_MODEL_CHOICES or fm_model in ANTIGRAVITY_META_PRESETS):
-            return False
-        rendered = antigravity_agent_markdown(data, model=fm_model)
-        return content in (rendered, with_managed_marker(rendered))
-    except Exception:
-        return False
-
-
 def managed_file_conflicts(repo: Path, ownership: dict, answers: dict | None = None) -> list[str]:
     """Managed paths whose bytes differ from the last install or update record. Read-only.
 
@@ -299,8 +270,6 @@ def managed_file_conflicts(repo: Path, ownership: dict, answers: dict | None = N
         if rel.startswith(LEGACY_REFERENCE_PREFIX):
             continue
         if rel == PRODUCT_CONFIG and _product_config_matches_answers(repo, answers or {}):
-            continue
-        if rel.startswith(".agents/agents/") and rel.endswith("/agent.md") and _antigravity_agent_matches_policy(repo, rel):
             continue
         conflicts.append(rel)
     return conflicts
@@ -411,11 +380,6 @@ def _active_adapter_paths(repo: Path) -> list[Path]:
         "AGENTS.md",
         "GEMINI.md",
     ]
-    for path in (Path(__file__).resolve().parents[1] / "subagents").glob("*.json"):
-        candidates.append(f".agents/agents/{path.stem}/agent.md")
-    from policy_vocab import CORE_UTILITY_AGENTS
-    for u_role in CORE_UTILITY_AGENTS:
-        candidates.append(f".agents/agents/{u_role}/agent.md")
     result = [repo / rel for rel in sorted(set(candidates))]
     hooks = repo / ".githooks"
     if hooks.is_dir():
@@ -864,12 +828,25 @@ def _sync_tree_in_place(src: Path, dst: Path, *, keep: frozenset[str] = frozense
 # Top-level `.agents/` entries an in-place engine update never rewrites: the live task state, the
 # rebuilt graph cache, and `.agents/agents/` (Antigravity custom agent definitions generated and
 # updated in-place by `_configure()`, so open sessions never lose directory identity).
-IN_PLACE_KEEP = frozenset({"state", "cache", "agents", "workflows"})
+IN_PLACE_KEEP = frozenset({"state", "cache"})
+
+_RETIRED_HARNESS_WORKFLOWS = (
+    "android-harness.md",
+    "android-triage.md",
+    "brainstorm.md",
+    "deliver.md",
+    "new-feature.md",
+    "plan.md",
+    "review.md",
+    "setup.md",
+    "systematic-debugging.md",
+    "tdd.md",
+    "verify.md",
+)
 
 
 def _prune_retired_workflows_and_settings(repo: Path, ownership: dict | None = None) -> None:
-    """Remove retired Harness-managed `.agents/workflows/*.md` and `.agents/settings.json` while keeping custom developer workflows."""
-    from doctor.models import RETIRED_HARNESS_WORKFLOWS
+    """Remove retired Harness-managed v1 artifacts (`.agents/workflows/*.md`, `.agents/settings.json`, `pm`, `subagents`, `agents`)."""
     from install_tool_adapters import is_managed_file
 
     owned_map: dict[str, dict] = {}
@@ -883,10 +860,15 @@ def _prune_retired_workflows_and_settings(repo: Path, ownership: dict | None = N
         if s_ent is None or _hash_or_none(dead_settings) == s_ent.get("post_install_sha256"):
             dead_settings.unlink(missing_ok=True)
 
+    for legacy_dir_name in ("pm", "subagents", "agents", "command-packs"):
+        legacy_dir = repo / ".agents" / legacy_dir_name
+        if legacy_dir.is_dir() and not legacy_dir.is_symlink():
+            shutil.rmtree(legacy_dir, ignore_errors=True)
+
     wf_dir = repo / ".agents" / "workflows"
     if not wf_dir.is_dir() or wf_dir.is_symlink():
         return
-    retired_names = set(RETIRED_HARNESS_WORKFLOWS)
+    retired_names = set(_RETIRED_HARNESS_WORKFLOWS)
     retired_baks = {f"{name}.bak" for name in retired_names}
     for child in list(wf_dir.iterdir()):
         if not child.is_file() or child.is_symlink():
@@ -1000,12 +982,6 @@ def _warm_project_graph(repo: Path) -> tuple[bool, str | None]:
         engine = GraphEngine(repo)
         engine.sync(force_full=True)
         engine.save_cache()
-        try:
-            from ensure_hook_selftest import seed_cache_for_agents
-            if (repo / ".agents" / "scripts").is_dir():
-                seed_cache_for_agents(repo / ".agents", ok=True)
-        except (OSError, ValueError, ImportError):
-            pass
         return True, None
     except Exception as exc:
         sanitized = (
@@ -1335,57 +1311,16 @@ def install(repo: Path, kit: Path) -> dict:
 
 
 def require_update_idle(repo: Path, *, preserve_active_task: str | None = None, source_stopped: bool = False) -> dict | None:
-    """Retained terminal pointers are history; uncertain or live tasks block update."""
-    root = repo.resolve()
-    state = root / ".agents/state"
-    pointer = state / "active-task.json"
-    from delivery_manifest import live_task_plans
-    live = live_task_plans(root)
-    if len(live) > 1 and preserve_active_task:
-        raise ValidationError("active-task update cannot reserve several live tasks; finish or cancel siblings first")
-    if not pointer.exists() and not pointer.is_symlink():
-        if live:
-            raise ValidationError("live tasks exist without active focus; select a task before updating")
-        if preserve_active_task:
-            raise ValidationError("the requested active task is no longer active; inspect task status before updating")
-        return
-    active = read_json(pointer)
-    task_id = str(active.get("task_id") or "")
-    reference = str(active.get("plan_path") or "")
-    if not task_id or not reference:
-        raise ValidationError("active task identity is incomplete; update refused")
-    path = Path(reference)
-    path = (path if path.is_absolute() else root / path).resolve()
-    if state.resolve() not in path.parents:
-        raise ValidationError("active plan path escapes harness state; update refused")
-    plan = read_json(path)
-    if plan.get("task_id") != task_id:
-        raise ValidationError("active task identity mismatch; update refused")
-    if plan.get("status") not in {"CANCELLED", "DELIVERED"}:
-        if preserve_active_task:
-            from host_continuation import _validate_task
-            if task_id != preserve_active_task:
-                raise ValidationError("active task changed; update refused")
-            if not source_stopped:
-                raise ValidationError("active-task update requires --source-stopped after stopping the executor")
-            if path != (state / "tasks" / task_id / "plan.json").resolve():
-                raise ValidationError("active plan does not match its canonical task path")
-            checked, _ = _validate_task(root, task_id)
-            pending = state / "tasks" / task_id / "host-transition.json"
-            if pending.exists() and read_json(pending).get("status") == "PREPARED":
-                raise ValidationError("recover the interrupted host transfer before updating")
-            return checked
-        raise ValidationError(
-            f"compatible update refused while active task '{task_id}' exists; "
-            f"finish or cancel the task before updating (run: python .agents/scripts/workflow.py cancel --repo . --task-id {task_id})"
-        )
-    if live:
-        raise ValidationError("other live tasks remain; finish or cancel them before updating")
+    """Stateless v2 updates do not lock on v1 active task plans."""
+    _ = (repo, preserve_active_task, source_stopped)
+    return None
 
 
 def _state_snapshot(repo: Path) -> dict[str, str]:
     state = repo / ".agents/state"
     records = {}
+    if not state.is_dir():
+        return records
     ignored = {
         ".write.lock",
         "audit_log.jsonl",
@@ -1413,27 +1348,15 @@ def _state_snapshot(repo: Path) -> dict[str, str]:
 
 def update(repo: Path, kit: Path, answers: dict | None = None, *, discard_local_edits: bool = False,
            preserve_active_task: str | None = None, source_stopped: bool = False) -> dict:
-    """Temporarily reserve execution while a compatible engine update preserves state."""
-    from evidence_store import StateLock
-    from _vnext_common import validate_id
+    """Update installed harness engine in-place with rollback safety."""
+    _ = (preserve_active_task, source_stopped)
     repo = _validate_repo(repo)
     _assert_kit_outside_repo(repo, kit)
-    with ExitStack() as locks:
-        locks.enter_context(StateLock(repo / ".harness-setup/lifecycle", timeout_seconds=0))
+    with _LifecycleLock(repo / ".harness-setup/lifecycle"):
         recover_interrupted_uninstall(repo)
         recover_interrupted_update(repo)
-        if preserve_active_task:
-            task_id = validate_id(preserve_active_task)
-            if answers:
-                raise ValidationError("active-task update cannot change setup answers")
-            locks.enter_context(StateLock(repo / ".agents/state", timeout_seconds=0))
-            locks.enter_context(StateLock(repo / ".agents/state/tasks" / task_id / "execution", timeout_seconds=0))
-            review = repo / ".agents/state/tasks" / task_id / "phases"
-            for directory in sorted(review.glob("*/review")):
-                locks.enter_context(StateLock(directory, timeout_seconds=0))
-        active = require_update_idle(repo, preserve_active_task=preserve_active_task, source_stopped=source_stopped)
-        return _update_locked(repo, kit, answers, discard_local_edits=discard_local_edits,
-                              active_task=active, state_before=_state_snapshot(repo) if active else None)
+        require_update_idle(repo, preserve_active_task=preserve_active_task, source_stopped=source_stopped)
+        return _update_locked(repo, kit, answers, discard_local_edits=discard_local_edits)
 
 
 def _update_locked(repo: Path, kit: Path, answers: dict | None = None, *, discard_local_edits: bool = False,
@@ -1818,6 +1741,7 @@ def uninstall(repo: Path, *, apply: bool = False, legacy: bool = False) -> dict:
             if agents.is_dir():
                 shutil.rmtree(agents)
         _managed_exclude(repo, remove=True)
+        uninstall_pre_commit_hook(repo)
         for key, values in ((ownership or {}).get("git_config") or {}).items():
             if isinstance(values, dict):
                 _restore_git_config(repo, str(key), values.get("before"))
@@ -1841,6 +1765,82 @@ def uninstall(repo: Path, *, apply: bool = False, legacy: bool = False) -> dict:
     return {"status": "PASS", "action": "uninstall", "removed": removed, "preserved": preserved, "backup": None, "recovery": str(recovery) if preserved or legacy else None}
 
 
+def _pre_commit_hook_path(repo: Path) -> Path | None:
+    try:
+        raw = subprocess_git(repo, "rev-parse", "--git-path", "hooks/pre-commit")
+    except Exception:
+        return None
+    if not raw:
+        return None
+    p = Path(raw)
+    return p if p.is_absolute() else (repo / p).resolve()
+
+
+_PRE_COMMIT_MARKER = "# managed-by: android-agent-harness"
+
+
+def pre_commit_status(repo: Path) -> dict:
+    hook = _pre_commit_hook_path(repo.resolve())
+    if hook is None:
+        return {"ok": True, "status": "no_git", "installed": False, "managed": False, "path": None, "message": "not a git repository"}
+    if not hook.exists():
+        return {"ok": True, "status": "missing", "installed": False, "managed": False, "path": str(hook), "message": "pre-commit hook not installed"}
+    content = hook.read_text(encoding="utf-8", errors="replace")
+    managed = _PRE_COMMIT_MARKER in content
+    return {
+        "ok": True,
+        "status": "installed" if managed else "custom",
+        "installed": True,
+        "managed": managed,
+        "path": str(hook),
+        "message": f"managed pre-commit hook at {hook}" if managed else f"custom user pre-commit hook present at {hook}",
+    }
+
+
+def install_pre_commit_hook(repo: Path, *, force: bool = False) -> dict:
+    from harness_shared.commands import configured_python_command
+
+    root = repo.resolve()
+    hook = _pre_commit_hook_path(root)
+    if hook is None:
+        return {"ok": False, "status": "no_git", "path": None, "message": "repository has no .git directory"}
+    if hook.exists():
+        existing = hook.read_text(encoding="utf-8", errors="replace")
+        if _PRE_COMMIT_MARKER not in existing and not force:
+            return {
+                "ok": False,
+                "status": "conflict",
+                "path": str(hook),
+                "message": f"existing custom pre-commit hook at {hook}; pass --force to overwrite",
+            }
+    py_cmd = configured_python_command(None) or "python"
+    body = (
+        "#!/usr/bin/env sh\n"
+        f"{_PRE_COMMIT_MARKER}\n"
+        "set -e\n"
+        f'exec {py_cmd} .agents/harness.py check --staged\n'
+    )
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(hook, body.encode("utf-8"))
+    try:
+        import stat as _stat
+        hook.chmod(hook.stat().st_mode | _stat.S_IXUSR | _stat.S_IXGRP | _stat.S_IXOTH)
+    except OSError:
+        pass
+    return {"ok": True, "status": "installed", "path": str(hook), "message": f"installed managed pre-commit hook at {hook}"}
+
+
+def uninstall_pre_commit_hook(repo: Path) -> dict:
+    hook = _pre_commit_hook_path(repo.resolve())
+    if hook is None or not hook.exists():
+        return {"ok": True, "status": "missing", "path": str(hook) if hook else None, "message": "pre-commit hook not installed"}
+    content = hook.read_text(encoding="utf-8", errors="replace")
+    if _PRE_COMMIT_MARKER not in content:
+        return {"ok": True, "status": "preserved_custom", "path": str(hook), "message": f"preserved non-harness pre-commit hook at {hook}"}
+    hook.unlink(missing_ok=True)
+    return {"ok": True, "status": "uninstalled", "path": str(hook), "message": f"removed managed pre-commit hook at {hook}"}
+
+
 def main(argv: list[str] | None = None) -> int:
     enable_line_buffered_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1850,8 +1850,8 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--repo", required=True)
         command.add_argument("--kit", required=True)
         if name == "update":
-            command.add_argument("--preserve-active-task", metavar="TASK_ID", help="Temporarily reserve a stopped approved task and preserve its state exactly.")
-            command.add_argument("--source-stopped", action="store_true", help="Confirm the active executor has stopped writing.")
+            command.add_argument("--preserve-active-task", metavar="TASK_ID", help="Accepted for CLI compatibility (no-op in v2).")
+            command.add_argument("--source-stopped", action="store_true", help="Accepted for CLI compatibility (no-op in v2).")
             command.add_argument(
                 "--discard-local-edits",
                 action="store_true",
@@ -1863,6 +1863,13 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("--repo", required=True)
     command.add_argument("--apply", action="store_true")
     command.add_argument("--legacy", action="store_true")
+    command = sub.add_parser("pre-commit")
+    command.add_argument("--repo", required=True)
+    mode = command.add_mutually_exclusive_group()
+    mode.add_argument("--install", action="store_true")
+    mode.add_argument("--uninstall", action="store_true")
+    mode.add_argument("--status", action="store_true")
+    command.add_argument("--force", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -1874,9 +1881,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "replace-legacy":
             result = replace_legacy(Path(args.repo), Path(args.kit))
         elif args.action == "recover-interrupted-update":
-            from evidence_store import StateLock
-            with StateLock(Path(args.repo) / ".harness-setup/lifecycle", timeout_seconds=0):
+            with _LifecycleLock(Path(args.repo) / ".harness-setup/lifecycle"):
                 result = recover_interrupted_update(Path(args.repo)) or {"status": "PASS", "action": "recover-interrupted-update", "recovered": False}
+        elif args.action == "pre-commit":
+            if getattr(args, "install", False):
+                res = install_pre_commit_hook(Path(args.repo), force=getattr(args, "force", False))
+            elif getattr(args, "uninstall", False):
+                res = uninstall_pre_commit_hook(Path(args.repo))
+            else:
+                res = pre_commit_status(Path(args.repo))
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(f"[{'+' if res.get('ok', True) else '!'}] {res.get('message', res.get('status'))}")
+            return 0 if res.get("ok", True) else 1
         else:
             result = uninstall(Path(args.repo), apply=args.apply, legacy=args.legacy)
         if args.json:
