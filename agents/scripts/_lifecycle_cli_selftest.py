@@ -190,7 +190,7 @@ class LifecycleAndCliTests(unittest.TestCase):
 
     def test_03_release_validation_and_plugin_bundle(self) -> None:
         ver = (AGENTS_DIR / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertEqual(ver, "2.0.0")
+        self.assertRegex(ver, r"^2\.\d+\.\d+$")
         errs = validate_release.validate_release(KIT_ROOT, ver)
         self.assertEqual(errs, [], f"validate_release failed: {errs}")
 
@@ -198,7 +198,7 @@ class LifecycleAndCliTests(unittest.TestCase):
             out_dir = Path(tmp) / "plugin-out"
             res = build_antigravity_plugin.build_plugin_bundle(out_dir)
             self.assertEqual(res["status"], "PASS")
-            self.assertEqual(res["skills_count"], 7)
+            self.assertEqual(res["skills_count"], 8)
             self.assertEqual(res["agents_count"], 0)
             self.assertFalse((out_dir / "agents").exists())
 

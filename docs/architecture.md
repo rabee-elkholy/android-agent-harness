@@ -10,7 +10,7 @@ Android Agent Harness v2 separates **security and deterministic static/Gradle ve
    - Guarded by `validate_release.py` (`<= 4,000` bytes each, `<= 8,000` bytes combined).
 2. **Domain Context Rules & Skills**:
    - Glob-scoped rules (`compose-context.md`, `gradle-context.md`, `kmp-context.md`)
-   - 7 high-signal Android/KMP domain skills (`android-security-billing`, `android-ui-diagnostics`, `compose-inspector`, `gradle-build-optimizer`, `kotlin-coroutines-expert`, `phone-e2e`, `systematic-debugging`).
+   - 8 high-signal Android/KMP domain skills (`android-code-review`, `android-security-billing`, `android-ui-diagnostics`, `compose-inspector`, `gradle-build-optimizer`, `kotlin-coroutines-expert`, `phone-e2e`, `systematic-debugging`).
 3. **Single Stateless `PreToolUse` Hook (`agents/hooks.json` -> `pre_tool_safety.py`)**:
    - Invoked synchronously on `PreToolUse` with no `Stop` hooks, no mutex lockfiles, and no `time.sleep` pacing.
    - Emits exit `0` protojson (`{"decision": "allow" | "deny" | "ask", "reason": "..."}`) with empty `stderr`, failing closed on unexpected exceptions.

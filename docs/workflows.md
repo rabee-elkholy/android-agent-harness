@@ -31,6 +31,8 @@ In Android Agent Harness v2, planning, task decomposition, subagent delegation, 
    python .agents/harness.py pre-commit --status
    python .agents/harness.py pre-commit --uninstall
    ```
+7. **On-Demand Code Review (PRs / Diffs / Orchestrator Review Pass)**:
+   - Load `.agents/skills/android-code-review/SKILL.md` on demand for the 5 specialist review lenses (`BLOCKER`/`MAJOR` only, zero workflow locks), alongside `python .agents/harness.py graph --blast-radius <file>`.
 
 ## 2. Health, Repair & Upgrades
 
