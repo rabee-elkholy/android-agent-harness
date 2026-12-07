@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.0.2] - 2026-12-07
+
+### Zero-Overhead Parallel Execution, Guard Hardening & Lifecycle/Gate Edge-Case Fixes
+
+- **Zero-Overhead Parallel Execution (`agents/hooks.json`, `agents/rules/harness-rules.md`)**:
+  - Scoped `PreToolUse` strictly to local shell and file-mutation tools (`run_command`, `write_file`, `edit_file`, `apply_patch`, `delete_file`, etc.), leaving MCP calls (`call_mcp_tool`, `mcp_*`), file reads (`read_file`, `view_file`), and browser/URL tools at **0 ms hook overhead** with unrestricted parallel batching for Antigravity Orchestrator and single-model workflows.
+- **Safety Guard & Antigravity CLI Resilience (`agents/scripts/pre_tool_safety.py`, `agents/hooks.json`)**:
+  - Added strict UTF-8 hook startup (`python -X utf8`) and ASCII-safe protojson stdout/stderr encoding (`#2332`).
+  - Anchored installed `.agents/scripts/pre_tool_safety.py` to its owning repo and blocked `#2335` cross-repo `Cwd` / relative `cwd` drift (`CROSS_REPO_CWD_DRIFT`), while supporting `/.gemini/antigravity/brain/` scratch paths and preventing other repositories inside `%TEMP%` from bypassing `OUTSIDE_REPO`.
+  - Closed Antigravity `write_file`/`edit_file` (`Path`/`Content`/`Replacement`/`Edits`) gaps, PowerShell/cmd secret readers & mutators, quote-aware `_split_top_level_shell` inline script checks, `PROTECTED_SHELL_PATH_RE` inside quotes, `--source developer_terminal` self-approval blocks, and lazy imports (~47–48 ms average on Windows).
+- **Lifecycle, Doctor, Repair & Plugin Packaging (`lifecycle.py`, `install_tool_adapters.py`, `repair.py`, `harness_doctor.py`, `build_antigravity_plugin.py`)**:
+  - Preserved user-added `.agents/` files, `companion-workspaces.json`, and `exported-components-accepted.json` across `update`/`replace-legacy`; preserved `.agents/state` during `recover_interrupted_update`; carried forward v1 adapter ownership cleanly.
+  - Scoped adapter conflict detection to the `MANAGED_START..MANAGED_END` block, guarded `uninstall`/`uninstall --legacy` recovery copies and block stripping, avoided adding user-owned `AGENTS.md`/`GEMINI.md` to `.git/info/exclude`, added PID/timestamp stale-lock recovery across all mutators, read-only file resilience, monorepo subfolder support, POSIX-safe Windows `pre-commit` quoting, and worktree `core.hooksPath` guards.
+  - Fixed `harness_doctor.py` (BOM `hooks.json`, actual configured Python verification, live probe using configured `hook_parts`, `_pre_commit_hook_path`), hardened `repair.py` (lock, ownership integrity verification, backup of modified files), and added `-X utf8` portable wrappers to `build_antigravity_plugin.py`.
+- **Deterministic CLI & Static Gates (`harness.py`, `run_gradle_task.py`, `preflight_check.py`, `fast_kt_lint.py`, `check_strings.py`, `exported_component_guard.py`)**:
+  - Replaced Windows `msvcrt.LK_LOCK` (10s `EDEADLK` crash) with `LK_NBLCK` retry loop + `HARNESS_BUILD_LOCK_TIMEOUT_SEC` and fixed missing `import subprocess`.
+  - Fixed `--all` parent `build/` path exclusion, Room non-keyword filename bypass (`User.kt`), `harness.py --repo=<path>`, `--files` forwarding, and `--staged` git-index consistency across `preflight_check`, `fast_kt_lint`, `check_strings`, and `exported_component_guard`.
+- **Regression Coverage**: expanded `_hook_selftest.py` (`test_09`–`test_12`), `_lifecycle_cli_selftest.py` (`test_04`), `_static_gates_selftest.py` (`test_04`), and `_gradle_device_selftest.py` (`test_04`).
+
 ## [2.0.1] - 2026-12-07
 
 ### On-Demand Android Code Review Skill
