@@ -79,13 +79,26 @@ def _head_text(repo: Path, rel: str) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
-def newly_open_components(repo: Path, paths: list[str], accepted: set[str] | None = None) -> list[str]:
+def _staged_text(repo: Path, rel: str) -> str | None:
+    proc = subprocess.run(["git", "show", f":{rel}"], cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def newly_open_components(repo: Path, paths: list[str], accepted: set[str] | None = None, *, staged: bool = False) -> list[str]:
     findings: list[str] = []
     for rel in sorted(p for p in paths if p.endswith("AndroidManifest.xml")):
         path = repo / rel
-        if not path.is_file():
-            continue
-        now = open_components(path.read_text(encoding="utf-8", errors="replace"))
+        if staged:
+            now_text = _staged_text(repo, rel)
+            if now_text is None:
+                if not path.is_file():
+                    continue
+                now_text = path.read_text(encoding="utf-8", errors="replace")
+        else:
+            if not path.is_file():
+                continue
+            now_text = path.read_text(encoding="utf-8", errors="replace")
+        now = open_components(now_text)
         before = open_components(_head_text(repo, rel))
         for (tag, name), is_open in sorted(now.items()):
             if is_open and not before.get((tag, name)) and name not in (accepted or set()):
@@ -216,18 +229,27 @@ def _android16_orientation_lock_advisories(now_text: str, before_text: str) -> l
     ]
 
 
-def check(repo: Path, paths: list[str], accepted: set[str] | None = None) -> tuple[bool, str]:
+def check(repo: Path, paths: list[str], accepted: set[str] | None = None, *, staged: bool = False) -> tuple[bool, str]:
     if accepted is None:
         directory = _active_task_directory(repo)
         accepted = accepted_names(directory) if directory else set()
-    findings = newly_open_components(repo, paths, accepted)
+    findings = newly_open_components(repo, paths, accepted, staged=staged)
     fgs_findings: list[str] = []
     advisories: list[str] = []
     for rel in sorted(p for p in paths if p.endswith("AndroidManifest.xml")):
         mf = repo / rel
-        if not mf.is_file():
-            continue
-        now_text = mf.read_text(encoding="utf-8", errors="replace")
+        if staged:
+            staged_body = _staged_text(repo, rel)
+            if staged_body is None:
+                if not mf.is_file():
+                    continue
+                now_text = mf.read_text(encoding="utf-8", errors="replace")
+            else:
+                now_text = staged_body
+        else:
+            if not mf.is_file():
+                continue
+            now_text = mf.read_text(encoding="utf-8", errors="replace")
         before_text = _head_text(repo, rel)
         for item in _foreground_service_issues(now_text, before_text):
             fgs_findings.append(f"{rel}: {item}")

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -61,7 +62,20 @@ def _build_lock(repo: Path):
         with open(lock_file, "a+", encoding="utf-8") as fh:
             if os.name == "nt":
                 import msvcrt
-                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+
+                timeout_sec = float(os.environ.get("HARNESS_BUILD_LOCK_TIMEOUT_SEC", "1800") or "1800")
+                deadline = time.monotonic() + max(0.0, timeout_sec)
+                while True:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise _ExpectedArtifactError(
+                                f"Timed out waiting for Gradle build lock after {timeout_sec:.0f}s ({lock_file})"
+                            ) from exc
+                        time.sleep(0.2)
                 try:
                     yield
                 finally:

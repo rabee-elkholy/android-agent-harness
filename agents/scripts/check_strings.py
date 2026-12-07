@@ -235,17 +235,53 @@ def _format_res_key(key: tuple[str, str] | str) -> str:
     return str(key)
 
 
-def _parse_resources(xml_file: Path) -> tuple[ResourceMap, list[str]]:
+def _read_source_text(path: Path, repo: Path | None, *, staged: bool = False) -> str | None:
+    """Read staged index blob when `staged=True`, otherwise read working-tree file."""
+    if staged and repo is not None:
+        try:
+            rel = path.resolve().relative_to(repo.resolve()).as_posix()
+        except ValueError:
+            rel = path.as_posix()
+        proc = subprocess.run(
+            ["git", "show", f":{rel}"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.stdout if proc.returncode == 0 else None
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _parse_resources(
+    xml_file: Path,
+    *,
+    repo: Path | None = None,
+    staged: bool = False,
+) -> tuple[ResourceMap, list[str]]:
     """Parse resources keyed by `(tag, name)`, returning (resource_map, duplicate/parse errors)."""
-    if not xml_file.is_file():
-        return ResourceMap(), []
+    if staged and repo is not None:
+        raw_text = _read_source_text(xml_file, repo, staged=True)
+        if raw_text is None:
+            return ResourceMap(), []
+    else:
+        if not xml_file.is_file():
+            return ResourceMap(), []
+        raw_text = None
     res = ResourceMap()
     duplicates: list[str] = []
     # Android keeps separate namespaces per resource type (R.string.x vs R.plurals.x).
     seen_names: set[tuple[str, str]] = set()
 
     try:
-        root = ET.parse(xml_file).getroot()
+        root = ET.fromstring(raw_text) if raw_text is not None else ET.parse(xml_file).getroot()
     except Exception as exc:
         return ResourceMap(), [f"XML_PARSE_ERROR: {xml_file}: {exc}"]
 
@@ -353,13 +389,18 @@ def _head_resource_names(repo: Path, rel: str) -> set[tuple[str, str]] | None:
     return _resource_keys(proc.stdout) if proc.returncode == 0 else None
 
 
-def discover_locale_pairs(res_dirs: list[Path] | None = None, repo: Path | None = None) -> list[tuple[Path, Path, str]]:
+def discover_locale_pairs(
+    res_dirs: list[Path] | None = None,
+    repo: Path | None = None,
+    *,
+    staged: bool = False,
+) -> list[tuple[Path, Path, str]]:
     """Find all (base_values_xml, localized_values_xml, locale_tag) pairs for strings, plurals, and arrays."""
     r = repo or REPO
     dirs = res_dirs if res_dirs is not None else RES_DIRS
     pairs: list[tuple[Path, Path, str]] = []
     deleted_locales_by_res: dict[Path, set[str]] = {}
-    for p in changed_paths(include_deleted=True, repo=r):
+    for p in changed_paths(include_deleted=True, repo=r, staged_only=staged):
         if p.suffix == ".xml" and "/values-" in p.as_posix():
             tag = p.parent.name[len("values-") :]
             if _is_language_locale_tag(tag):
@@ -474,14 +515,26 @@ def _extract_touched_keys_from_xml(content: str, modified_lines: set[int]) -> se
     return keys
 
 
-def get_touched_string_keys(repo: Path) -> tuple[dict[Path, set[str]], bool]:
+def get_touched_string_keys(
+    repo: Path,
+    *,
+    staged: bool = False,
+    explicit_files: list[Path] | None = None,
+) -> tuple[dict[Path, set[str]], bool]:
     """Returns (map of base_strings_path -> set of touched keys, any_string_file_changed)."""
     from _repo_files import active_task_scope
     touched_by_base: dict[Path, set[str]] = {}
     any_changed = False
 
-    scoped_paths, _baseline_dir = active_task_scope(repo, include_deleted=True)
-    candidate_paths = scoped_paths if scoped_paths is not None else changed_paths(include_deleted=True, repo=repo)
+    if explicit_files is not None:
+        candidate_paths = explicit_files
+    else:
+        scoped_paths, _baseline_dir = (None, None) if staged else active_task_scope(repo, include_deleted=True)
+        candidate_paths = (
+            scoped_paths
+            if scoped_paths is not None
+            else changed_paths(include_deleted=True, repo=repo, staged_only=staged)
+        )
     for changed in candidate_paths:
 
 
@@ -494,20 +547,30 @@ def get_touched_string_keys(repo: Path) -> tuple[dict[Path, set[str]], bool]:
 
         res_dir = changed.parent.parent
         base_file = res_dir / "values" / changed.name
-        if not base_file.exists() and not changed.exists():
+        if not base_file.exists() and not changed.exists() and not staged:
             continue
 
         any_changed = True
         if base_file not in touched_by_base:
             touched_by_base[base_file] = set()
 
+        if explicit_files is not None:
+            data, _ = _parse_resources(changed, repo=repo, staged=staged)
+            touched_by_base[base_file].update(data.keys())
+            continue
+
         try:
             rel = changed.relative_to(repo).as_posix()
         except ValueError:
             rel = str(changed)
 
+        diff_cmd = (
+            ["git", "diff", "--cached", "-U0", "--ignore-cr-at-eol", "--", rel]
+            if staged
+            else ["git", "diff", "-U0", "--ignore-cr-at-eol", "HEAD", "--", rel]
+        )
         proc = subprocess.run(
-            ["git", "diff", "-U0", "--ignore-cr-at-eol", "HEAD", "--", rel],
+            diff_cmd,
             cwd=str(repo),
             capture_output=True,
             text=True,
@@ -520,9 +583,10 @@ def get_touched_string_keys(repo: Path) -> tuple[dict[Path, set[str]], bool]:
             if tracked.returncode == 0:
                 continue
         if proc.returncode != 0 or not proc.stdout.strip():
-            if changed.exists():
+            staged_or_disk = _read_source_text(changed, repo, staged=staged)
+            if staged_or_disk is not None:
                 # Untracked / new file -> consider all keys touched
-                data, _ = _parse_resources(changed)
+                data, _ = _parse_resources(changed, repo=repo, staged=staged)
                 touched_by_base[base_file].update(data.keys())
             else:
                 proc_head = subprocess.run(
@@ -561,12 +625,10 @@ def get_touched_string_keys(repo: Path) -> tuple[dict[Path, set[str]], bool]:
                     for l in range(old_start, old_start + old_count):
                         old_lines.add(l)
 
-            if changed.exists() and new_lines:
-                try:
-                    content = changed.read_text(encoding="utf-8", errors="replace")
+            if new_lines:
+                content = _read_source_text(changed, repo, staged=staged)
+                if content is not None:
                     keys.update(_extract_touched_keys_from_xml(content, new_lines))
-                except (OSError, ValueError):
-                    pass
             if old_lines:
                 proc_head = subprocess.run(
                     ["git", "show", f"HEAD:{rel}"],
@@ -688,6 +750,8 @@ def check_hardcoded_strings(
     files: list[Path],
     lines_map: dict[Path, set[int] | None] | None = None,
     repo_root: Path | None = None,
+    *,
+    staged: bool = False,
 ) -> list[str]:
     base_repo = repo_root or REPO
     findings: list[str] = []
@@ -700,9 +764,8 @@ def check_hardcoded_strings(
             continue
         if _is_test_path(path):
             continue
-        try:
-            content = path.read_text(encoding="utf-8", errors="replace")
-        except Exception:
+        content = _read_source_text(path, base_repo, staged=staged)
+        if content is None:
             continue
 
         modified_lines = lines_map.get(path) if lines_map else None
@@ -802,6 +865,8 @@ def check_rtl_xml_issues(
     files: list[Path],
     lines_map: dict[Path, set[int] | None] | None = None,
     repo_root: Path | None = None,
+    *,
+    staged: bool = False,
 ) -> list[str]:
     """Diff-scoped `<1ms` RTL XML layout & directional vector drawable check."""
     base_repo = repo_root or REPO
@@ -827,9 +892,8 @@ def check_rtl_xml_issues(
         )
         if not is_layout and not is_drawable:
             continue
-        try:
-            content = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        content = _read_source_text(path, base_repo, staged=staged)
+        if content is None:
             continue
         if re.search(r'tools:ignore\s*=\s*"[^"]*(?:RtlHardcoded|RtlSymmetry|AutoMirrored)', content):
             continue
@@ -863,14 +927,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Check Android string resource parity and hardcoded UI literals.")
     p.add_argument("--all", action="store_true", help="Check global string parity across entire repository.")
     p.add_argument("--staged", action="store_true", help="Inspect only git staged changes.")
+    p.add_argument("--files", nargs="+", help="Explicit file paths to inspect.")
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
     r = repo or REPO
     args = parse_args(argv)
+    staged_mode = bool(args.staged and not args.all and not args.files)
     print("==================================================")
-    mode_str = "Full Repository Scan" if args.all else ("Staged Changes" if args.staged else "Diff-Scoped (Modified Keys Only)")
+    mode_str = "Full Repository Scan" if args.all else ("Explicit Files" if args.files else ("Staged Changes" if staged_mode else "Diff-Scoped (Modified Keys Only)"))
     print(f"[Strings] Adaptive Localization & Placeholder Guard ({mode_str})")
     print("==================================================")
 
@@ -879,17 +945,26 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
         prim = r.joinpath(*ANDROID_SRC) / "res"
         res_dirs = discover_res_dirs(r, primary_res=prim)
 
-    pairs = discover_locale_pairs(res_dirs=res_dirs, repo=r)
+    pairs = discover_locale_pairs(res_dirs=res_dirs, repo=r, staged=staged_mode)
     errors = 0
     from _repo_files import active_task_scope, diff_modified_lines_against_baseline
-    scoped_paths, baseline_dir = (None, None) if args.all else active_task_scope(r)
-    modified = scoped_paths if scoped_paths is not None else changed_paths(repo=r, staged_only=bool(args.staged))
+    explicit_paths: list[Path] | None = None
+    if args.files:
+        explicit_paths = [
+            (Path(f) if Path(f).is_absolute() else (r / f)).resolve()
+            for f in args.files
+        ]
+        scoped_paths, baseline_dir = (None, None)
+        modified = explicit_paths
+    else:
+        scoped_paths, baseline_dir = (None, None) if (args.all or staged_mode) else active_task_scope(r)
+        modified = scoped_paths if scoped_paths is not None else changed_paths(repo=r, staged_only=staged_mode)
     parsed: dict[Path, tuple[dict, list[str]]] = {}
     reported: set[Path] = set()
 
     def resources(path: Path) -> tuple[dict, list[str]]:
         if path not in parsed:
-            parsed[path] = _parse_resources(path)
+            parsed[path] = _parse_resources(path, repo=r, staged=staged_mode)
         return parsed[path]
 
     def report_resource_errors(path: Path) -> int:
@@ -914,7 +989,9 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
     if not pairs:
         print("[OK] Single-locale checkout (no locale variants). Skipping translation parity.")
     else:
-        touched_by_base, any_string_changed = get_touched_string_keys(r)
+        touched_by_base, any_string_changed = get_touched_string_keys(
+            r, staged=staged_mode, explicit_files=explicit_paths
+        )
 
         for base_file, loc_file, tag in pairs:
             try:
@@ -947,7 +1024,8 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
 
             # A base key exempt from translation (translatable="false", MissingTranslation, l10n-todo)
             # is not "missing in base" because a locale still translates it (N5).
-            base_exempt = _resource_keys(base_file.read_text(encoding="utf-8", errors="replace")) - base_keys if base_file.is_file() else set()
+            base_raw_text = _read_source_text(base_file, r, staged=staged_mode) or ""
+            base_exempt = _resource_keys(base_raw_text) - base_keys if base_raw_text else set()
             missing_in_loc = [k for k in keys_to_check if k in base_keys and k not in loc_keys]
             missing_in_base = [k for k in keys_to_check if k in loc_keys and k not in base_keys and k not in base_exempt]
             if not args.all and missing_in_loc:
@@ -1056,7 +1134,7 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
     hardcoded: list[str] = []
     if modified_src:
         print(f"\n[*] Checking {len(modified_src)} modified file(s) for hardcoded UI strings...")
-        lines_map = None if args.all else _get_modified_lines_map(modified_src, r)
+        lines_map = None if args.all else _get_modified_lines_map(modified_src, r, cached=staged_mode)
         if lines_map is not None and baseline_dir is not None:
             for p in modified_src:
                 try:
@@ -1066,7 +1144,7 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
                 b_file = baseline_dir / rel
                 if b_file.is_file() and p.is_file():
                     lines_map[p] = diff_modified_lines_against_baseline(b_file, p)
-        hardcoded = check_hardcoded_strings(modified_src, lines_map=lines_map, repo_root=r)
+        hardcoded = check_hardcoded_strings(modified_src, lines_map=lines_map, repo_root=r, staged=staged_mode)
         if hardcoded:
             print(f"[!] Hardcoded strings found in modified lines ({len(hardcoded)}):")
             for item in hardcoded:
@@ -1076,7 +1154,7 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
             print("[OK] No hardcoded strings detected in modified lines.")
 
         if _repo_supports_rtl(r, res_dirs, pairs):
-            rtl_issues = check_rtl_xml_issues(modified_src, lines_map=lines_map, repo_root=r)
+            rtl_issues = check_rtl_xml_issues(modified_src, lines_map=lines_map, repo_root=r, staged=staged_mode)
             if rtl_issues:
                 print(f"[!] RTL XML layout/drawable issues in modified lines ({len(rtl_issues)}):")
                 for item in rtl_issues:

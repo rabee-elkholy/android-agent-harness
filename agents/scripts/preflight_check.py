@@ -108,6 +108,87 @@ def _invoke_in_process_main(mod_name: str, extra_args: list[str], repo: Path) ->
             os.environ["HARNESS_REPO"] = prev_env
 
 
+def _staged_dirty_files(repo: Path, rel_paths: list[str]) -> list[str]:
+    """Return subset of `rel_paths` whose staged index blob differs from the working tree."""
+    if not rel_paths:
+        return []
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--name-only", "-z", "--", *rel_paths],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return []
+        return [
+            item.decode("utf-8", errors="replace").replace("\\", "/")
+            for item in proc.stdout.split(b"\x00")
+            if item
+        ]
+    except OSError:
+        return []
+
+
+def _staged_blob_bytes(repo: Path, rel: str) -> bytes | None:
+    try:
+        proc = subprocess.run(
+            ["git", "show", f":{rel}"],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+        return proc.stdout if proc.returncode == 0 else None
+    except OSError:
+        return None
+
+
+def _run_staged_lint_shadow(repo_res: Path, rel_paths: list[str]) -> tuple[int, str]:
+    """Lint exact git-index blobs in a temporary shadow workspace when staged files have unstaged edits."""
+    import shutil
+    import tempfile
+    from fast_kt_lint import get_modified_lines_map
+
+    lint_candidates = [
+        r for r in rel_paths
+        if r.endswith((".kt", ".java", ".swift", ".gradle", ".gradle.kts", ".versions.toml"))
+        or Path(r).name in {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "libs.versions.toml"}
+    ]
+    if not lint_candidates:
+        return 0, ""
+    cached_lines = get_modified_lines_map(repo_res, [repo_res / r for r in lint_candidates], cached=True)
+    lines_override: dict[str, list[int] | None] = {}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        shadow = Path(tmp)
+        prod_src = repo_res / ".agents" / "scripts" / "_product.py"
+        if prod_src.is_file():
+            prod_dst = shadow / ".agents" / "scripts" / "_product.py"
+            prod_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prod_src, prod_dst)
+        shadow_rels: list[str] = []
+        for rel in lint_candidates:
+            blob = _staged_blob_bytes(repo_res, rel)
+            if blob is None:
+                continue
+            dst = shadow / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(blob)
+            shadow_rels.append(rel)
+            orig_lines = cached_lines.get(repo_res / rel)
+            lines_override[rel] = sorted(orig_lines) if orig_lines is not None else None
+        if not shadow_rels:
+            return 0, ""
+        prev_ov = os.environ.get("HARNESS_MODIFIED_LINES_JSON")
+        os.environ["HARNESS_MODIFIED_LINES_JSON"] = json.dumps(lines_override)
+        try:
+            return _invoke_in_process_main("fast_kt_lint", shadow_rels, shadow)
+        finally:
+            if prev_ov is None:
+                os.environ.pop("HARNESS_MODIFIED_LINES_JSON", None)
+            else:
+                os.environ["HARNESS_MODIFIED_LINES_JSON"] = prev_ov
+
+
 def run_checks(
     repo: Path,
     *,
@@ -135,7 +216,10 @@ def run_checks(
             {
                 p.relative_to(repo_res).as_posix()
                 for p in repo_res.rglob("*")
-                if p.is_file() and ".git" not in p.parts and "build" not in p.parts and p.suffix in {".kt", ".java", ".xml", ".kts"}
+                if p.is_file()
+                and p.suffix in {".kt", ".java", ".xml", ".kts"}
+                and ".git" not in p.relative_to(repo_res).parts
+                and "build" not in p.relative_to(repo_res).parts
             }
         )
     else:
@@ -167,6 +251,7 @@ def run_checks(
             "git_head": git_head,
             "staged": staged,
             "all_files": all_files,
+            "explicit_files": sorted(explicit_files) if explicit_files else [],
             "prod_fp": prod_fp,
             "strict_kdoc": os.environ.get("HARNESS_STRICT_KDOC", ""),
             "strict_unused": os.environ.get("HARNESS_STRICT_UNUSED", ""),
@@ -189,8 +274,12 @@ def run_checks(
     steps["cache_hit"] = bool(prod_only_delta)
 
     # 1. Fast Kotlin Lint & Architectural Rules
-    lint_args: list[str] = ["--all"] if all_files else list(rel_paths)
-    lint_rc, lint_out = _invoke_in_process_main("fast_kt_lint", lint_args, repo_res)
+    dirty_staged = _staged_dirty_files(repo_res, rel_paths) if (staged and not all_files and not explicit_files) else []
+    if dirty_staged:
+        lint_rc, lint_out = _run_staged_lint_shadow(repo_res, rel_paths)
+    else:
+        lint_args: list[str] = ["--all"] if all_files else (["--staged", *rel_paths] if staged else list(rel_paths))
+        lint_rc, lint_out = _invoke_in_process_main("fast_kt_lint", lint_args, repo_res)
     steps["fast_kt_lint"] = lint_rc
     checks.append(("Kotlin lint", lint_rc == 0))
     if lint_rc != 0:
@@ -216,7 +305,14 @@ def run_checks(
             live_print("[OK] Production static gates served from verified cache (TEST_ONLY delta)")
     else:
         # 2. String parity & RTL XML checks
-        str_args: list[str] = ["--all"] if all_files else (["--staged"] if staged else [])
+        if all_files:
+            str_args: list[str] = ["--all"]
+        elif explicit_files:
+            str_args = ["--files", *rel_paths]
+        elif staged:
+            str_args = ["--staged"]
+        else:
+            str_args = []
         str_rc, str_out = _invoke_in_process_main("check_strings", str_args, repo_res)
         steps["string_parity"] = str_rc
         checks.append(("string parity", str_rc == 0))
@@ -225,9 +321,10 @@ def run_checks(
         elif verbose:
             live_print("[OK] String parity & RTL clean")
 
-        # 3. Room database schema/migration checks (runs when DB files or entities changed)
+        # 3. Room database schema/migration checks (runs whenever Kotlin/Java/schema files changed)
         touches_room = all_files or any(
-            kw in p.lower() for p in rel_paths for kw in ("room", "dao", "entity", "database", "migration", "/schemas/")
+            p.endswith((".kt", ".java")) or "/schemas/" in p.lower()
+            for p in rel_paths
         )
         if touches_room:
             try:
@@ -259,7 +356,7 @@ def run_checks(
         manifest_paths = [p for p in rel_paths if p.endswith("AndroidManifest.xml")]
         if manifest_paths:
             try:
-                exp_ok, exp_msg = check_exported(repo_res, manifest_paths)
+                exp_ok, exp_msg = check_exported(repo_res, manifest_paths, staged=bool(staged and not all_files and not explicit_files))
             except Exception as exc:
                 exp_ok, exp_msg = False, f"EXPORTED_COMPONENT_ERROR: {exc}"
         else:

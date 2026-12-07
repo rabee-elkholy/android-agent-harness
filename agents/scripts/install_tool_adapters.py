@@ -186,6 +186,41 @@ def with_managed_marker(body: str) -> str:
     return text
 
 
+def extract_managed_block(text: str) -> str | None:
+    """Return the exact `MANAGED_START..MANAGED_END` block from a merged adapter file, or None."""
+    start_idx = text.find(MANAGED_START)
+    end_idx = text.find(MANAGED_END)
+    if start_idx >= 0 and end_idx > start_idx:
+        return text[start_idx : end_idx + len(MANAGED_END)]
+    return None
+
+
+def strip_managed_block(text: str) -> str:
+    """Remove only the harness-managed block from an adapter file, preserving all user prose."""
+    start_idx = text.find(MANAGED_START)
+    end_idx = text.find(MANAGED_END)
+    if start_idx >= 0 and end_idx > start_idx:
+        prefix = text[:start_idx].rstrip()
+        suffix = text[end_idx + len(MANAGED_END) :].lstrip("\r\n")
+        if prefix and suffix:
+            combined = f"{prefix}\n\n{suffix}"
+        elif prefix:
+            combined = prefix
+        elif suffix:
+            combined = suffix
+        else:
+            return ""
+        return combined.rstrip("\r\n") + "\n"
+    legacy_markers = (
+        MANAGED.strip(),
+        "<!-- managed-by: android-harness-kit -->",
+        "<!-- managed-by: android-agent-harness -->",
+    )
+    if any(marker in text for marker in legacy_markers):
+        return ""
+    return text
+
+
 def merge_managed_content(existing_text: str, new_body: str) -> str:
     """Preserve existing user content outside managed markers."""
     harness_block = f"{MANAGED_START}\n{with_managed_marker(new_body).strip()}\n{MANAGED_END}\n"

@@ -201,6 +201,189 @@ class LifecycleAndCliTests(unittest.TestCase):
             self.assertEqual(res["skills_count"], 8)
             self.assertEqual(res["agents_count"], 0)
             self.assertFalse((out_dir / "agents").exists())
+            self.assertTrue((out_dir / "scripts" / "run_hook.sh").is_file())
+            self.assertTrue((out_dir / "scripts" / "run_hook.cmd").is_file())
+            plugin_hooks = json.loads((out_dir / "hooks.json").read_text(encoding="utf-8"))
+            self.assertIn(
+                "-X utf8 ./scripts/pre_tool_safety.py",
+                plugin_hooks["android-harness-safety"]["PreToolUse"][0]["hooks"][0]["command"],
+            )
+
+    def test_04_lifecycle_edge_cases(self) -> None:
+        import shutil
+        import stat
+        import time
+
+        self.assertIn(".agents/project-context/companion-workspaces.json", lifecycle.PRESERVE_GLOBS)
+        self.assertIn(".agents/project-context/exported-components-accepted.json", lifecycle.PRESERVE_GLOBS)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            repo = root / "app-edge"
+            repo.mkdir(parents=True)
+            _create_client_android_repo(repo)
+            lifecycle.install(repo, KIT_ROOT)
+
+            # 1. User-added .agents/ files survive update while retired workflow is pruned
+            user_files = {
+                ".agents/skills/custom-skill/SKILL.md": "---\nname: custom\n---\nKeep me\n",
+                ".agents/workflows/mine.md": "# My Workflow\n",
+                ".agents/rules/custom.md": "# Custom Rule\n",
+                ".agents/project-context/custom.md": "# Extra Context\n",
+            }
+            for rel, body in user_files.items():
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+            (repo / ".agents" / "workflows" / "plan.md").write_text("# Retired\n", encoding="utf-8")
+
+            # 2. Editing user prose outside MANAGED_START..MANAGED_END does not block update
+            agents_md = repo / "AGENTS.md"
+            agents_md.write_text(agents_md.read_text(encoding="utf-8") + "\nUse ktlint and detekt.\n", encoding="utf-8")
+
+            # 3. User-owned tracked AGENTS.md is not added to .git/info/exclude
+            exclude_txt = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+            self.assertNotIn("AGENTS.md", exclude_txt)
+
+            # 4. Stale lock auto-recovers on update; read-only managed file inside .agents/ survives update
+            stale_lock = repo / ".harness-setup" / "lifecycle.lock"
+            stale_lock.write_text(json.dumps({"pid": 999999, "created_at": time.time() - 120}), encoding="utf-8")
+            os.chmod(repo / ".agents" / "rules" / "harness-rules.md", stat.S_IREAD)
+
+            res_upd = lifecycle.update(repo, KIT_ROOT)
+            self.assertEqual(res_upd["status"], "PASS", res_upd)
+            for rel, body in user_files.items():
+                self.assertEqual((repo / rel).read_text(encoding="utf-8"), body, rel)
+            self.assertFalse((repo / ".agents" / "workflows" / "plan.md").exists())
+            self.assertIn("Use ktlint and detekt.", agents_md.read_text(encoding="utf-8"))
+
+            # 5. recover_interrupted_update preserves .agents/state/baseline.json and cleans stage leftovers
+            baseline_file = repo / ".agents" / "state" / "baseline.json"
+            baseline_file.parent.mkdir(parents=True, exist_ok=True)
+            baseline_file.write_text('{"schema":1}\n', encoding="utf-8")
+            prev_dir = repo / ".agents.previous-deadbeef"
+            shutil.copytree(
+                repo / ".agents",
+                prev_dir,
+                ignore=lambda _d, names: {n for n in names if n in {"state", "cache", "__pycache__"}},
+            )
+            (repo / ".agents-stage-abc").mkdir()
+            (repo / ".agents-prev-stage-xyz").mkdir()
+            jpath = repo / ".harness-setup" / "update-journal.json"
+            jpath.write_text(json.dumps({"status": "IN_PROGRESS", "stage": "NEW_ENGINE_INSTALLED", "old_agents_path": prev_dir.name}), encoding="utf-8")
+            rec = lifecycle.recover_interrupted_update(repo)
+            self.assertEqual(rec["status"], "RECOVERED")
+            self.assertTrue(baseline_file.is_file())
+            self.assertFalse((repo / ".agents-stage-abc").exists())
+            self.assertFalse((repo / ".agents-prev-stage-xyz").exists())
+
+            # 6. pre-commit guards worktree core.hooksPath without --force; doctor checks configured hooksPath
+            _git(repo, "config", "core.hooksPath", ".husky")
+            pc_refused = lifecycle.install_pre_commit_hook(repo, force=False)
+            self.assertFalse(pc_refused["ok"])
+            self.assertEqual(pc_refused["status"], "worktree_hooks_path")
+            pc_forced = lifecycle.install_pre_commit_hook(repo, force=True)
+            self.assertTrue(pc_forced["ok"])
+            pc_body = Path(pc_forced["path"]).read_text(encoding="utf-8")
+            exec_line = next(ln for ln in pc_body.splitlines() if ln.startswith("exec "))
+            self.assertNotIn("\\", exec_line, exec_line)
+            doc_husky = harness_doctor.run_doctor(repo)
+            pc_check = next(c for c in doc_husky["checks"] if c["name"] == "pre_commit")
+            self.assertEqual(pc_check["status"], "PASS")
+            _git(repo, "config", "--unset-all", "core.hooksPath")
+
+            # 7. doctor handles UTF-8 BOM hooks.json and fails on bogus python path
+            hooks_file = repo / ".agents" / "hooks.json"
+            orig_hooks_bytes = hooks_file.read_bytes()
+            hooks_file.write_bytes(b"\xef\xbb\xbf" + orig_hooks_bytes)
+            doc_bom = harness_doctor.run_doctor(repo)
+            self.assertEqual(next(c for c in doc_bom["checks"] if c["name"] == "hooks_json")["status"], "PASS")
+
+            bad_hooks = json.loads(orig_hooks_bytes.decode("utf-8"))
+            bad_hooks["android-harness-safety"]["PreToolUse"][0]["hooks"][0]["command"] = "C:/nope/missing_python.exe scripts/pre_tool_safety.py"
+            hooks_file.write_text(json.dumps(bad_hooks), encoding="utf-8")
+            doc_bad = harness_doctor.run_doctor(repo)
+            self.assertEqual(next(c for c in doc_bad["checks"] if c["name"] == "python")["status"], "FAIL")
+            self.assertEqual(next(c for c in doc_bad["checks"] if c["name"] == "pre_tool_safety")["status"], "FAIL")
+            hooks_file.write_bytes(orig_hooks_bytes)
+
+            # 8. repair backs up modified managed files and rejects tampered ownership_sha256
+            rules_file = repo / ".agents" / "rules" / "harness-rules.md"
+            rules_file.write_text("# modified locally\n", encoding="utf-8")
+            rep_ok = repair.repair_repository(repo, KIT_ROOT)
+            self.assertEqual(rep_ok["status"], "PASS", rep_ok)
+            self.assertTrue(rep_ok.get("backup") and Path(rep_ok["backup"]).is_dir())
+
+            own_path = repo / ".harness-setup" / "ownership-v2.json"
+            own_orig = own_path.read_text(encoding="utf-8")
+            tampered = json.loads(own_orig)
+            tampered["ownership_sha256"] = "0" * 64
+            own_path.write_text(json.dumps(tampered), encoding="utf-8")
+            with self.assertRaises(lifecycle.ValidationError):
+                repair.repair_repository(repo, KIT_ROOT)
+            own_path.write_text(own_orig, encoding="utf-8")
+
+            # 9. uninstall preserves post-install developer-instructions.json & answers.json in recovery (even with read-only files)
+            os.chmod(repo / ".agents" / "rules" / "harness-rules.md", stat.S_IREAD)
+            dev_inst = repo / ".agents" / "project-context" / "developer-instructions.json"
+            dev_inst.write_text('{"note":"keep"}\n', encoding="utf-8")
+            uninst = lifecycle.uninstall(repo, apply=True)
+            self.assertEqual(uninst["status"], "PASS")
+            self.assertIsNotNone(uninst["recovery"])
+            rec_dir = Path(uninst["recovery"])
+            self.assertTrue((rec_dir / ".agents" / "project-context" / "developer-instructions.json").is_file())
+            self.assertTrue((rec_dir / ".harness-setup" / "answers.json").is_file())
+            shutil.rmtree(repo / ".harness-recovery", ignore_errors=True)
+
+            # 10. uninstall --legacy strips managed block without deleting team AGENTS.md and cleans GEMINI.md
+            legacy_repo = root / "legacy-app"
+            legacy_repo.mkdir(parents=True)
+            _create_client_android_repo(legacy_repo)
+            lifecycle.install(legacy_repo, KIT_ROOT)
+            (legacy_repo / "AGENTS.md").write_text(
+                (legacy_repo / "AGENTS.md").read_text(encoding="utf-8") + "\n# Team rules stay\n",
+                encoding="utf-8",
+            )
+            (legacy_repo / ".harness-setup" / "ownership-v2.json").unlink()
+            leg_res = lifecycle.uninstall(legacy_repo, apply=True, legacy=True)
+            self.assertEqual(leg_res["status"], "PASS")
+            remaining_agents = (legacy_repo / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("# Existing project instructions", remaining_agents)
+            self.assertIn("# Team rules stay", remaining_agents)
+            self.assertNotIn("BEGIN ANDROID-HARNESS MANAGED BLOCK", remaining_agents)
+            self.assertFalse((legacy_repo / "GEMINI.md").exists())
+            self.assertTrue((Path(leg_res["recovery"]) / "AGENTS.md").is_file())
+
+            # 11. Monorepo subfolder install + harness.py --repo=<path>
+            mono = root / "monorepo"
+            mono.mkdir(parents=True)
+            _git(mono, "init", "-q")
+            _git(mono, "config", "user.name", "Tester")
+            _git(mono, "config", "user.email", "t@example.invalid")
+            mobile = mono / "mobile"
+            mobile.mkdir()
+            (mobile / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+            (mobile / "settings.gradle.kts").write_text('rootProject.name = "Mono"\ninclude(":app")\n', encoding="utf-8")
+            (mobile / "app" / "build.gradle.kts").parent.mkdir(parents=True, exist_ok=True)
+            (mobile / "app" / "build.gradle.kts").write_text('plugins { id("com.android.application") }\n', encoding="utf-8")
+            (mobile / "app" / "src" / "main" / "kotlin" / "Main.kt").parent.mkdir(parents=True, exist_ok=True)
+            (mobile / "app" / "src" / "main" / "kotlin" / "Main.kt").write_text("class Main\n", encoding="utf-8")
+            _git(mono, "add", ".")
+            _git(mono, "commit", "-qm", "mono init")
+            (mobile / ".harness-setup").mkdir()
+            (mobile / ".harness-setup" / "answers.json").write_text(
+                json.dumps({"product": "Mono", "tools": ["antigravity"], "pm_provider": "none", "zoho_mcp": "disable"}) + "\n",
+                encoding="utf-8",
+            )
+            mono_inst = lifecycle.install(mobile, KIT_ROOT)
+            self.assertEqual(mono_inst["status"], "PASS")
+            proc_eq = subprocess.run(
+                [sys.executable, str(AGENTS_DIR / "harness.py"), f"--repo={mobile}", "version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_eq.returncode, 0, proc_eq.stderr)
 
 
 def main() -> int:

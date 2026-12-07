@@ -2333,6 +2333,7 @@ def main(argv: list[str] | None = None, *, repo_override: Path | None = None) ->
 def _main_impl(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast Kotlin lint for this app")
     parser.add_argument("--all", action="store_true", help="Scan all Kotlin files under app/src/main")
+    parser.add_argument("--staged", action="store_true", help="Diff against git index (--cached) instead of working tree")
     parser.add_argument("--strict-kdoc", action="store_true", help="Treat missing architectural KDoc on newly added contracts as blocking lint errors")
     parser.add_argument("--strict-unused", action="store_true", help="Treat unreferenced newly added public/internal classes and functions as blocking lint errors")
     parser.add_argument("files", nargs="*", help="Optional explicit file path(s) to scan")
@@ -2373,9 +2374,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
         else:
             from _repo_files import active_task_scope, diff_modified_lines_against_baseline
             _, baseline_dir = active_task_scope(eff_repo)
-            modified_lines_map = get_modified_lines_map(eff_repo, target_files) if (eff_repo / ".git").exists() else {p: None for p in target_files}
-            java_lines_map = get_modified_lines_map(eff_repo, java_files) if (java_files and (eff_repo / ".git").exists()) else {p: None for p in java_files}
-            swift_lines_map = get_modified_lines_map(eff_repo, swift_files) if (swift_files and (eff_repo / ".git").exists()) else {p: None for p in swift_files}
+            use_cached = bool(args.staged)
+            modified_lines_map = get_modified_lines_map(eff_repo, target_files, cached=use_cached) if (eff_repo / ".git").exists() else {p: None for p in target_files}
+            java_lines_map = get_modified_lines_map(eff_repo, java_files, cached=use_cached) if (java_files and (eff_repo / ".git").exists()) else {p: None for p in java_files}
+            swift_lines_map = get_modified_lines_map(eff_repo, swift_files, cached=use_cached) if (swift_files and (eff_repo / ".git").exists()) else {p: None for p in swift_files}
             if baseline_dir is not None:
                 for p in target_files:
                     try:
@@ -2419,15 +2421,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 roots = [REPO]
         from _modules import SKIP_PARTS
         skip = set(SKIP_PARTS)
+
+        def _rel_parts(p: Path) -> tuple[str, ...]:
+            try:
+                return p.relative_to(REPO).parts
+            except ValueError:
+                return p.parts
+
         target_files = [
             p
             for root in roots
             for p in repo_glob(root, "**/*.kt")
-            if not any(x in p.parts for x in skip)
+            if not any(x in _rel_parts(p) for x in skip)
         ]
         modified_lines_map = {p: None for p in target_files}
         java_files = [
-            p for root in roots for p in repo_glob(root, "**/*.java") if not any(x in p.parts for x in skip)
+            p for root in roots for p in repo_glob(root, "**/*.java") if not any(x in _rel_parts(p) for x in skip)
         ]
         java_lines_map = {p: None for p in java_files}
         swift_roots = list(roots)
@@ -2436,7 +2445,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             if cand.is_dir() and cand not in swift_roots:
                 swift_roots.append(cand)
         swift_files = [
-            p for root in swift_roots for p in repo_glob(root, "**/*.swift") if not any(x in p.parts for x in skip)
+            p for root in swift_roots for p in repo_glob(root, "**/*.swift") if not any(x in _rel_parts(p) for x in skip)
         ]
         swift_lines_map = {p: None for p in swift_files}
         changed = changed_paths()
@@ -2514,8 +2523,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
     strict_kdoc = bool(args.strict_kdoc or os.environ.get("HARNESS_STRICT_KDOC") == "1")
     strict_unused = bool(args.strict_unused or os.environ.get("HARNESS_STRICT_UNUSED") == "1")
     eff_scan_repo = eff_repo if args.files else REPO
+    override_lines_raw = os.environ.get("HARNESS_MODIFIED_LINES_JSON", "").strip()
+    if override_lines_raw:
+        try:
+            ov = json.loads(override_lines_raw)
+            if isinstance(ov, dict):
+                for p_list, l_map in ((target_files, modified_lines_map), (java_files, java_lines_map), (swift_files, swift_lines_map)):
+                    for p in p_list:
+                        try:
+                            rel_ov = p.resolve().relative_to(eff_scan_repo.resolve()).as_posix()
+                        except ValueError:
+                            rel_ov = p.as_posix()
+                        if rel_ov in ov:
+                            val = ov[rel_ov]
+                            l_map[p] = set(int(x) for x in val) if isinstance(val, list) else None
+        except (ValueError, TypeError):
+            pass
 
-    cache_path = None if (args.all or os.environ.get("HARNESS_PREFLIGHT_NO_CACHE") == "1") else _lint_cache_path(eff_scan_repo)
+    cache_path = None if (args.all or override_lines_raw or os.environ.get("HARNESS_PREFLIGHT_NO_CACHE") == "1") else _lint_cache_path(eff_scan_repo)
     if cache_path is not None:
         for _fn in (lint_file, find_missing_architectural_kdoc, check_file_size, find_release_and_lifecycle_advisories):
             if getattr(_fn, "__module__", "") != __name__ or type(_fn).__module__ == "unittest.mock":

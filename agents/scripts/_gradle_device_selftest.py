@@ -75,6 +75,47 @@ class GradleAndDeviceTests(unittest.TestCase):
         rows = debug_device.summarize(raw_log, "com.example.demo", None, (), False, 20, "", current_pids=("100",))
         self.assertTrue(any("IllegalStateException: boom" in r for r in rows))
 
+    def test_04_gradle_build_lock_and_head_sha(self) -> None:
+        import os
+        import time
+
+        sha = run_gradle_task._current_head_sha(SCRIPTS_DIR.parent.parent)
+        self.assertRegex(sha, r"^[0-9a-f]{40}$")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp)
+            holder_code = (
+                "import sys, time\nfrom pathlib import Path\n"
+                f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+                "import run_gradle_task as r\n"
+                f"with r._build_lock(Path({str(repo)!r})):\n    print('LOCKED', flush=True)\n    time.sleep(1.2)\n"
+            )
+            proc = subprocess.Popen([sys.executable, "-c", holder_code], stdout=subprocess.PIPE, text=True)
+            try:
+                assert proc.stdout is not None
+                self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+                prev_to = os.environ.get("HARNESS_BUILD_LOCK_TIMEOUT_SEC")
+                os.environ["HARNESS_BUILD_LOCK_TIMEOUT_SEC"] = "0.35"
+                try:
+                    with self.assertRaises(run_gradle_task._ExpectedArtifactError):
+                        with run_gradle_task._build_lock(repo):
+                            pass
+                finally:
+                    if prev_to is None:
+                        os.environ.pop("HARNESS_BUILD_LOCK_TIMEOUT_SEC", None)
+                    else:
+                        os.environ["HARNESS_BUILD_LOCK_TIMEOUT_SEC"] = prev_to
+
+                # Default generous timeout waits cleanly for holder to release (no Windows EDEADLK)
+                t0 = time.monotonic()
+                with run_gradle_task._build_lock(repo):
+                    elapsed = time.monotonic() - t0
+                self.assertGreaterEqual(elapsed, 0.3)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait(timeout=5)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

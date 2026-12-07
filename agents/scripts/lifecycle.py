@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import base64
 import gc
+import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -41,20 +43,108 @@ ARCHITECTURE_MAJOR = 2
 OWNERSHIP_RELATIVE = Path(".harness-setup") / "ownership-v2.json"
 
 
-class _LifecycleLock:
-    """Zero-sleep single-attempt atomic directory/lockfile guard."""
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
 
-    def __init__(self, target: Path) -> None:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return kernel32.GetLastError() == 5
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return exit_code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _rmtree_robust(path: Path, *, ignore_errors: bool = False) -> None:
+    """Remove a directory tree, clearing read-only attributes on Windows/POSIX before retrying."""
+    if not path.exists() and not path.is_symlink():
+        return
+
+    def _on_error(func, target, _exc_info=None) -> None:
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IRUSR | stat.S_IXUSR)
+        except OSError:
+            pass
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, ignore_errors=ignore_errors, onexc=_on_error)
+    else:
+        shutil.rmtree(path, ignore_errors=ignore_errors, onerror=_on_error)
+
+
+class _LifecycleLock:
+    """Zero-sleep atomic lockfile guard with PID/timestamp stale-lock recovery."""
+
+    def __init__(self, target: Path, *, stale_seconds: float = 60.0) -> None:
         self._lock_file = Path(str(target) + ".lock")
         self._fd: int | None = None
+        self._stale_seconds = stale_seconds
+
+    def _is_stale_lock(self) -> tuple[bool, str]:
+        try:
+            raw = self._lock_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return False, "unknown"
+        if raw:
+            try:
+                info = json.loads(raw)
+                pid = int(info.get("pid") or 0)
+                if pid > 0:
+                    return (not _pid_is_alive(pid)), str(pid)
+            except (ValueError, TypeError):
+                pass
+        try:
+            age = time.time() - self._lock_file.stat().st_mtime
+            if age > self._stale_seconds:
+                return True, "stale"
+        except OSError:
+            return True, "missing"
+        return False, "unknown"
 
     def __enter__(self) -> "_LifecycleLock":
         self._lock_file.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
+        for attempt in range(2):
+            try:
+                self._fd = os.open(str(self._lock_file), flags, 0o600)
+                break
+            except FileExistsError as exc:
+                stale, pid_label = self._is_stale_lock()
+                if attempt == 0 and stale:
+                    try:
+                        self._lock_file.unlink(missing_ok=True)
+                        continue
+                    except OSError:
+                        pass
+                raise ValidationError(
+                    f"concurrent harness lifecycle operation in progress ({self._lock_file}, pid={pid_label}); "
+                    "remove it if no lifecycle command is running"
+                ) from exc
+        payload = json.dumps({"pid": os.getpid(), "created_at": time.time()}).encode("utf-8")
         try:
-            self._fd = os.open(str(self._lock_file), flags, 0o600)
-        except FileExistsError as exc:
-            raise ValidationError(f"concurrent harness lifecycle operation in progress ({self._lock_file.name})") from exc
+            os.write(self._fd, payload)
+        except OSError:
+            pass
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -74,14 +164,17 @@ INTERNAL_EXCLUDE_PATTERNS = (
     ".agents/",
     ".agents.previous-*/",
     ".agents-stage-*/",
+    ".agents-prev-stage-*/",
     ".harness-setup/",
     ".harness-backup/",
     ".harness-recovery/",
 )
 PRESERVE_GLOBS = (
     ".agents/project-context/project-notes.md",
-    # Written by `context instruct` after install; an update must not drop developer instructions.
+    # Written by `context instruct` / `workspace` / `exported_component_guard`; preserve across updates.
     ".agents/project-context/developer-instructions.json",
+    ".agents/project-context/companion-workspaces.json",
+    ".agents/project-context/exported-components-accepted.json",
     ".agents/project-context/architecture-policy.json",
     ".agents/project-context/project-facts.json",
     # Rendered from project-facts.json; doctor requires them after every update.
@@ -123,9 +216,27 @@ def _assert_kit_outside_repo(repo: Path, kit: Path) -> None:
 
 
 
+def _is_git_checkout(root: Path) -> bool:
+    if (root / ".git").exists():
+        return True
+    try:
+        import subprocess
+
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0
+    except OSError:
+        return False
+
+
 def _validate_repo(repo: Path) -> Path:
     root = repo.resolve()
-    if not (root / ".git").exists():
+    if not _is_git_checkout(root):
         raise ValidationError("target must be a Git checkout or worktree")
     if not ((root / "gradlew").is_file() or (root / "gradlew.bat").is_file()):
         raise ValidationError("target is outside the supported Gradle Wrapper boundary")
@@ -253,12 +364,28 @@ DISCARDABLE_PREFIX = ".agents/"
 
 
 
+def _managed_block_hash(path: Path) -> str | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        from install_tool_adapters import extract_managed_block
+
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ImportError):
+        return None
+    block = extract_managed_block(text)
+    if block is None:
+        return None
+    return hashlib.sha256(block.encode("utf-8")).hexdigest()
+
+
 def managed_file_conflicts(repo: Path, ownership: dict, answers: dict | None = None) -> list[str]:
     """Managed paths whose bytes differ from the last install or update record. Read-only.
 
     Shared by `update` (which refuses on them) and doctor (which warns early), so both agree on
-    what a local edit is. Preserved developer files, retired legacy references, and a `_product.py`
-    that is exactly what the setup answers render are not edits.
+    what a local edit is. Preserved developer files, retired legacy references, `_product.py`
+    matching setup answers, and user edits outside the `MANAGED_START..MANAGED_END` block in
+    merged adapter files are not conflicts.
     """
     conflicts: list[str] = []
     for entry in ownership.get("entries") or []:
@@ -271,6 +398,10 @@ def managed_file_conflicts(repo: Path, ownership: dict, answers: dict | None = N
             continue
         if rel == PRODUCT_CONFIG and _product_config_matches_answers(repo, answers or {}):
             continue
+        expected_block_sha = entry.get("managed_block_sha256")
+        if expected_block_sha and not rel.startswith(".agents/"):
+            if _managed_block_hash(repo / rel) == expected_block_sha:
+                continue
         conflicts.append(rel)
     return conflicts
 
@@ -333,7 +464,7 @@ def _snapshot_app_files(repo: Path) -> dict[str, str]:
             d for d in dirs
             if d not in skip_dir_names
             and not d.startswith(".harness")
-            and not d.startswith((".agents.previous-", ".agents-stage-"))
+            and not d.startswith((".agents.previous-", ".agents-stage-", ".agents-prev-stage-"))
         ]
         root_path = Path(root)
         for name in files:
@@ -460,7 +591,46 @@ def _rollback_adapters(repo: Path, backup: Path, before: dict[str, str | None]) 
     _restore_paths_from_backup(repo, backup, before)
 
 
-def _managed_exclude(repo: Path, *, remove: bool = False) -> None:
+def _is_git_tracked(repo: Path, rel: str) -> bool:
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", rel],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+        return proc.returncode == 0
+    except OSError:
+        return False
+
+
+def _should_exclude_adapter(repo: Path, path: Path, ownership: dict | None = None) -> bool:
+    try:
+        rel = path.resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        return False
+    if rel not in {"AGENTS.md", "GEMINI.md"}:
+        return True
+    if _is_git_tracked(repo, rel):
+        return False
+    if ownership:
+        for entry in ownership.get("entries") or []:
+            if entry.get("path") == rel and entry.get("pre_install_sha256") is not None:
+                return False
+    if path.is_file():
+        try:
+            from install_tool_adapters import MANAGED_START
+
+            if MANAGED_START in path.read_text(encoding="utf-8", errors="replace"):
+                return False
+        except (OSError, ImportError):
+            pass
+    return True
+
+
+def _managed_exclude(repo: Path, *, remove: bool = False, ownership: dict | None = None) -> None:
     path = _git_exclude_path(repo)
     text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
     start = text.find(EXCLUDE_BEGIN)
@@ -471,7 +641,16 @@ def _managed_exclude(repo: Path, *, remove: bool = False) -> None:
         end += len(EXCLUDE_END)
         text = (text[:start].rstrip() + "\n" + text[end:].lstrip("\r\n")).strip("\n")
     if not remove:
-        adapter_paths = tuple(path.relative_to(repo).as_posix() for path in _active_adapter_paths(repo))
+        if ownership is None and (repo / OWNERSHIP_RELATIVE).is_file():
+            try:
+                ownership = _read_ownership(repo)
+            except Exception:
+                ownership = None
+        adapter_paths = tuple(
+            p.relative_to(repo).as_posix()
+            for p in _active_adapter_paths(repo)
+            if _should_exclude_adapter(repo, p, ownership)
+        )
         patterns = tuple(sorted(set((*INTERNAL_EXCLUDE_PATTERNS, *adapter_paths))))
         block = "\n".join((EXCLUDE_BEGIN, *patterns, EXCLUDE_END))
         text = f"{text.rstrip()}\n\n{block}\n" if text.strip() else f"{block}\n"
@@ -596,13 +775,16 @@ def _write_ownership(
     backup: Path | None,
     previous: dict | None = None,
     git_config_before: dict[str, str | None] | None = None,
+    exclude_rels: set[str] | None = None,
 ) -> dict:
+    excluded = exclude_rels or set()
     owned_paths = [
         path
         for path in (repo / ".agents").rglob("*")
         if path.is_file()
         and not ({"state", "cache", "__pycache__"} & set(path.relative_to(repo / ".agents").parts))
         and path.suffix not in {".pyc", ".pyo"}
+        and path.relative_to(repo).as_posix() not in excluded
     ]
     owned_paths.extend(path for path in _candidate_adapter_paths(repo) if path.is_file())
     after = _snapshot_files(repo, owned_paths)
@@ -612,12 +794,17 @@ def _write_ownership(
         if not rel.startswith(".agents/") and rel not in previous_entries and before.get(rel) == post_hash:
             continue
         original_hash = previous_entries.get(rel, {}).get("pre_install_sha256", before.get(rel))
-        entries.append({
+        row: dict[str, object] = {
             "path": rel,
             "pre_install_sha256": original_hash,
             "post_install_sha256": post_hash,
             "ownership": "created" if original_hash is None else "managed",
-        })
+        }
+        if not rel.startswith(".agents/"):
+            block_sha = _managed_block_hash(repo / rel)
+            if block_sha:
+                row["managed_block_sha256"] = block_sha
+        entries.append(row)
     for rel, original_hash in sorted(before.items()):
         if rel in after or original_hash is None:
             continue
@@ -676,7 +863,10 @@ def _backup(repo: Path, manifest: dict | None, label: str, extra_paths: list[Pat
             paths.add(path.resolve().relative_to(repo.resolve()).as_posix())
         except ValueError:
             continue
+    has_agents_dir = (repo / ".agents").is_dir()
     for rel in sorted(path for path in paths if path):
+        if has_agents_dir and ".agents" in paths and rel.startswith(".agents/"):
+            continue
         source = repo / rel
         dest = target / rel
         if source.is_dir():
@@ -690,6 +880,11 @@ def _backup(repo: Path, manifest: dict | None, label: str, extra_paths: list[Pat
             )
         elif source.is_file():
             dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                try:
+                    os.chmod(dest, stat.S_IWRITE | stat.S_IRUSR)
+                except OSError:
+                    pass
             shutil.copy2(source, dest)
     return target
 
@@ -775,8 +970,17 @@ def _replace_file(src: Path, dst: Path, *, retries: int = 5, delay: float = 0.15
     temp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
     shutil.copy2(src, temp)
     try:
+        os.chmod(temp, stat.S_IWRITE | stat.S_IRUSR)
+    except OSError:
+        pass
+    try:
         for attempt in range(retries):
             try:
+                if dst.exists():
+                    try:
+                        os.chmod(dst, stat.S_IWRITE | stat.S_IRUSR)
+                    except OSError:
+                        pass
                 os.replace(temp, dst)
                 return
             except PermissionError:
@@ -786,14 +990,22 @@ def _replace_file(src: Path, dst: Path, *, retries: int = 5, delay: float = 0.15
                 time.sleep(delay * (attempt + 1))
     finally:
         if temp.exists():
-            temp.unlink()
+            try:
+                temp.unlink()
+            except PermissionError:
+                os.chmod(temp, stat.S_IWRITE | stat.S_IRUSR)
+                temp.unlink()
 
 
 def _remove_path(path: Path) -> None:
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
+        _rmtree_robust(path)
     else:
-        path.unlink()
+        try:
+            path.unlink()
+        except PermissionError:
+            os.chmod(path, stat.S_IWRITE | stat.S_IRUSR)
+            path.unlink()
 
 
 def _sync_tree_in_place(src: Path, dst: Path, *, keep: frozenset[str] = frozenset()) -> None:
@@ -843,6 +1055,47 @@ _RETIRED_HARNESS_WORKFLOWS = (
     "tdd.md",
     "verify.md",
 )
+
+
+def _user_added_agents_files(repo: Path, kit: Path | None, ownership: dict | None) -> list[str]:
+    """Return user-created files under `.agents/` not owned by the kit or ownership manifest."""
+    agents_dir = repo / ".agents"
+    if not agents_dir.is_dir():
+        return []
+    owned_rels = {str(e.get("path") or "") for e in (ownership or {}).get("entries") or [] if isinstance(e, dict)}
+    kit_rels: set[str] = set()
+    if kit is not None and (kit / "agents").is_dir():
+        kit_rels = {
+            "." + p.relative_to(kit).as_posix()
+            for p in (kit / "agents").rglob("*")
+            if p.is_file()
+        }
+    retired_wf_names = set(_RETIRED_HARNESS_WORKFLOWS) | {f"{n}.bak" for n in _RETIRED_HARNESS_WORKFLOWS}
+    retired_top_dirs = {"pm", "subagents", "agents", "command-packs"}
+    skip_parts = {"state", "cache", "__pycache__"}
+    user_files: list[str] = []
+    for p in sorted(agents_dir.rglob("*")):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel_from_agents = p.relative_to(agents_dir)
+        parts = rel_from_agents.parts
+        if skip_parts & set(parts) or p.suffix in {".pyc", ".pyo"}:
+            continue
+        if parts[0] in retired_top_dirs:
+            continue
+        if rel_from_agents.as_posix() == "settings.json":
+            continue
+        if parts[0] == "workflows" and len(parts) == 2 and parts[1] in retired_wf_names:
+            continue
+        rel_repo = f".agents/{rel_from_agents.as_posix()}"
+        if rel_repo in owned_rels or rel_repo in kit_rels:
+            continue
+        if any(Path(rel_repo).match(pattern) for pattern in PRESERVE_GLOBS):
+            continue
+        if rel_repo.startswith(LEGACY_REFERENCE_PREFIX):
+            continue
+        user_files.append(rel_repo)
+    return user_files
 
 
 def _prune_retired_workflows_and_settings(repo: Path, ownership: dict | None = None) -> None:
@@ -1217,8 +1470,10 @@ def recover_interrupted_update(repo: Path) -> dict | None:
 
     if old_target:
         if agents_dir.exists():
-            shutil.rmtree(agents_dir, ignore_errors=True)
-        if old_target.name.startswith(".agents.previous-"):
+            _sync_tree_in_place(old_target, agents_dir, keep=IN_PLACE_KEEP)
+            if old_target.name.startswith(".agents.previous-"):
+                _rmtree_robust(old_target, ignore_errors=True)
+        elif old_target.name.startswith(".agents.previous-"):
             _safe_replace_dir(old_target, agents_dir, fallback_copy=True)
         else:
             _safe_restore_from_backup(old_target, agents_dir)
@@ -1229,10 +1484,13 @@ def recover_interrupted_update(repo: Path) -> dict | None:
         atomic_write_json(journal_path, journal)
         for p in prev_dirs:
             if p != old_target:
-                shutil.rmtree(p, ignore_errors=True)
+                _rmtree_robust(p, ignore_errors=True)
+        for pat in (".agents-stage-*", ".agents-prev-stage-*"):
+            for leftover in repo.glob(pat):
+                _rmtree_robust(leftover, ignore_errors=True)
         preserve_root = journal.get("preserve_root")
         if preserve_root:
-            shutil.rmtree(repo / preserve_root, ignore_errors=True)
+            _rmtree_robust(repo / preserve_root, ignore_errors=True)
         return {"status": "RECOVERED", "action": "restored_previous_engine"}
     return None
 
@@ -1260,6 +1518,11 @@ def _unmanaged_agents_message(agents: Path) -> str:
 def install(repo: Path, kit: Path) -> dict:
     repo = _validate_repo(repo)
     _assert_kit_outside_repo(repo, kit)
+    with _LifecycleLock(repo / ".harness-setup/lifecycle"):
+        return _install_locked(repo, kit)
+
+
+def _install_locked(repo: Path, kit: Path) -> dict:
     recover_interrupted_uninstall(repo)
     recover_interrupted_update(repo)
     kit, version = _validate_kit(kit)
@@ -1395,6 +1658,15 @@ def _update_locked(repo: Path, kit: Path, answers: dict | None = None, *, discar
         backup = _backup(repo, ownership, "update", _candidate_adapter_paths(repo))
         preserve_root = repo / ".harness-recovery" / f"preserve-{uuid.uuid4().hex}"
         preserved = _copy_preserved(repo, preserve_root, refresh_defaults=True)
+        user_added_agents = _user_added_agents_files(repo, kit, ownership)
+        for rel_user in user_added_agents:
+            src_u = repo / rel_user
+            if src_u.is_file():
+                dst_u = preserve_root / rel_user
+                dst_u.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_u, dst_u)
+                if rel_user not in preserved:
+                    preserved.append(rel_user)
         legacy_migrated = [
             rel for rel in preserved
             if rel.startswith(".agents/project-context/legacy-overrides/")
@@ -1500,7 +1772,14 @@ def _update_locked(repo: Path, kit: Path, answers: dict | None = None, *, discar
         with step_progress("4. Updating ownership manifest"):
             atomic_write_bytes(repo / ".agents" / "VERSION", (kit / "agents" / "VERSION").read_bytes())
             retained_backup = backup if discarded else None
-            new_ownership = _write_ownership(repo, version=target_version, before=before, backup=retained_backup, previous=ownership)
+            new_ownership = _write_ownership(
+                repo,
+                version=target_version,
+                before=before,
+                backup=retained_backup,
+                previous=ownership,
+                exclude_rels=set(user_added_agents),
+            )
             journal["ownership_after_sha256"] = new_ownership.get("ownership_sha256")
             _set_stage("OWNERSHIP_WRITTEN")
 
@@ -1571,6 +1850,11 @@ def replace_legacy(repo: Path, kit: Path) -> dict:
     """Atomically replace a pre-v1 engine in one process with rollback."""
     repo = _validate_repo(repo)
     _assert_kit_outside_repo(repo, kit)
+    with _LifecycleLock(repo / ".harness-setup/lifecycle"):
+        return _replace_legacy_locked(repo, kit)
+
+
+def _replace_legacy_locked(repo: Path, kit: Path) -> dict:
     recover_interrupted_uninstall(repo)
     recover_interrupted_update(repo)
     kit, target_version = _validate_kit(kit)
@@ -1587,6 +1871,32 @@ def replace_legacy(repo: Path, kit: Path) -> dict:
         backup = _backup(repo, None, "replace-legacy", adapters)
         preserve_root = repo / ".harness-recovery" / f"legacy-preserve-{uuid.uuid4().hex}"
         preserved = _legacy_preserved_paths(kit, _copy_preserved(repo, preserve_root))
+        user_legacy_custom: list[str] = []
+        v1_legacy_rules = {"conflict-and-recovery.md", "pm-and-context-bridge.md"}
+        for rel_u in _user_added_agents_files(repo, kit, None):
+            parts_u = Path(rel_u).parts  # ('.agents', top, ...)
+            if len(parts_u) < 2:
+                continue
+            top_u = parts_u[1]
+            if top_u in {"scripts", "harness_shared", "tool-adapters"}:
+                continue
+            if top_u == "rules" and len(parts_u) == 3 and parts_u[2] in v1_legacy_rules:
+                continue
+            if top_u == "skills" and len(parts_u) >= 3 and parts_u[2] in {
+                "android-harness", "brainstorming", "deliver", "efficient-context",
+                "git-pr-automator", "new-feature", "pm-tracker", "test-driven-development", "web-relay",
+            }:
+                continue
+            if top_u not in {"workflows", "rules", "skills"}:
+                continue
+            src_u = repo / rel_u
+            if src_u.is_file():
+                dst_u = preserve_root / rel_u
+                dst_u.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_u, dst_u)
+                user_legacy_custom.append(rel_u)
+                if rel_u not in preserved:
+                    preserved.append(rel_u)
         old_agents = repo / f".agents.previous-{uuid.uuid4().hex}"
         has_prior_facts = (repo / ".agents" / "project-context" / "project-facts.json").is_file()
     try:
@@ -1598,9 +1908,24 @@ def replace_legacy(repo: Path, kit: Path) -> dict:
             allowed_adapters = set(before) | {p.relative_to(repo).as_posix() for p in adapters}
             _verify_app_snapshot(repo, app_before, allowed_adapters)
         with step_progress("4. Recording ownership manifest"):
+            ownership_before = dict(before)
+            v1_own_file = repo / ".harness-setup" / "ownership-v1.json"
+            if v1_own_file.is_file():
+                try:
+                    v1_data = read_json(v1_own_file)
+                    for v1_ent in v1_data.get("entries") or []:
+                        if isinstance(v1_ent, dict):
+                            v1_rel = str(v1_ent.get("path") or "")
+                            if v1_rel in ownership_before and v1_ent.get("pre_install_sha256") is None:
+                                ownership_before[v1_rel] = None
+                except (OSError, ValueError, ValidationError):
+                    pass
             ownership = _write_ownership(
-                repo, version=target_version, before=before, backup=backup, git_config_before=git_config_before,
+                repo, version=target_version, before=ownership_before, backup=backup, git_config_before=git_config_before,
+                exclude_rels=set(user_legacy_custom),
             )
+            v1_own_file.unlink(missing_ok=True)
+            _managed_exclude(repo, ownership=ownership)
         with step_progress("5. Warming project graph cache"):
             graph_cache_warmed, graph_cache_warning = _warm_project_graph(repo)
             shutil.rmtree(old_agents, ignore_errors=True)
@@ -1654,10 +1979,15 @@ def uninstall(repo: Path, *, apply: bool = False, legacy: bool = False) -> dict:
         generated = []
         for path in _candidate_adapter_paths(repo):
             try:
-                head = path.read_text(encoding="utf-8", errors="replace")[:2000].lower()
+                head = path.read_text(encoding="utf-8", errors="replace")[:8192].lower()
             except OSError:
                 continue
-            if "managed-by: android-harness-kit" in head or "android agent harness" in head:
+            if (
+                "managed-by: android-harness-kit" in head
+                or "managed-by: android-agent-harness" in head
+                or "begin android-harness managed block" in head
+                or "android agent harness" in head
+            ):
                 generated.append(path.relative_to(repo).as_posix())
         paths = [".agents", *generated]
     preview = sorted(set(path for path in paths if path))
@@ -1677,88 +2007,135 @@ def uninstall(repo: Path, *, apply: bool = False, legacy: bool = False) -> dict:
             {"path": ".harness-backup", "action": "remove-owned-backups"},
         ])
         return {"status": "DRY_RUN", "action": "uninstall", "paths": preview, "actions": actions, "legacy": legacy}
-    adapters = _candidate_adapter_paths(repo)
-    transaction_paths = [*adapters, repo / OWNERSHIP_RELATIVE, repo / ".harness-setup" / "answers.json"]
-    before = _snapshot_files(repo, transaction_paths)
-    backup = _backup(repo, ownership, "uninstall", transaction_paths)
-    recovery = repo / ".harness-recovery" / f"uninstall-{uuid.uuid4().hex}"
-    git_keys = {"core.hooksPath", *(((ownership or {}).get("git_config") or {}).keys())}
-    git_config_current = {str(key): _git_config_value(repo, str(key)) for key in sorted(git_keys)}
-    exclude_path = _git_exclude_path(repo)
-    exclude_bytes = exclude_path.read_bytes() if exclude_path.is_file() else None
-    journal = {
-        "schema_version": 1,
-        "transaction_id": uuid.uuid4().hex,
-        "status": "PREPARED",
-        "stage": "PREPARED",
-        "backup": str(backup.relative_to(repo).as_posix()),
-        "recovery": str(recovery.relative_to(repo).as_posix()),
-        "before": before,
-        "git_config": git_config_current,
-        "git_exclude_base64": base64.b64encode(exclude_bytes).decode("ascii") if exclude_bytes is not None else None,
-        "started_at": utc_now(),
-    }
-    journal_path = _uninstall_journal_path(repo)
-    atomic_write_json(journal_path, journal)
     removed: list[str] = []
     preserved: list[str] = []
-    try:
-        if legacy and (repo / ".agents").is_dir():
-            shutil.copytree(repo / ".agents", recovery / ".agents", dirs_exist_ok=True)
-            shutil.rmtree(repo / ".agents")
-            removed.append(".agents")
-            for rel in preview:
-                if rel == ".agents":
-                    continue
-                path = repo / rel
-                if path.is_file():
-                    path.unlink()
-                    removed.append(rel)
-        else:
-            for entry in sorted((ownership or {}).get("entries") or [], key=lambda item: len(str(item.get("path") or "")), reverse=True):
-                rel = str(entry.get("path") or "")
-                path = repo / rel
-                original_hash = entry.get("pre_install_sha256")
-                post_hash = entry.get("post_install_sha256")
-                if not path.is_file() and not (original_hash and post_hash is None):
-                    continue
-                modified = _hash_or_none(path) != post_hash
-                if modified:
-                    target = recovery / rel
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, target)
-                    preserved.append(rel)
-                install_backup_raw = str((ownership or {}).get("install_backup") or "")
-                backup_root = (repo / install_backup_raw).resolve() if install_backup_raw and not Path(install_backup_raw).is_absolute() else Path(install_backup_raw)
-                original = backup_root / rel if install_backup_raw else None
-                if original_hash and original and original.is_file():
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(original, path)
-                else:
-                    path.unlink(missing_ok=True)
-                removed.append(rel)
-            agents = repo / ".agents"
-            if agents.is_dir():
-                shutil.rmtree(agents)
-        _managed_exclude(repo, remove=True)
-        uninstall_pre_commit_hook(repo)
-        for key, values in ((ownership or {}).get("git_config") or {}).items():
-            if isinstance(values, dict):
-                _restore_git_config(repo, str(key), values.get("before"))
-        (repo / OWNERSHIP_RELATIVE).unlink(missing_ok=True)
-        (repo / ".harness-setup" / "update-journal.json").unlink(missing_ok=True)
-        journal["status"] = "COMPLETED"
-        journal["stage"] = "UNINSTALLED"
-        journal["completed_at"] = utc_now()
+    recovery = repo / ".harness-recovery" / f"uninstall-{uuid.uuid4().hex}"
+    with _LifecycleLock(repo / ".harness-setup/lifecycle"):
+        adapters = _candidate_adapter_paths(repo)
+        transaction_paths = [*adapters, repo / OWNERSHIP_RELATIVE, repo / ".harness-setup" / "answers.json"]
+        before = _snapshot_files(repo, transaction_paths)
+        backup = _backup(repo, ownership, "uninstall", transaction_paths)
+        git_keys = {"core.hooksPath", *(((ownership or {}).get("git_config") or {}).keys())}
+        git_config_current = {str(key): _git_config_value(repo, str(key)) for key in sorted(git_keys)}
+        exclude_path = _git_exclude_path(repo)
+        exclude_bytes = exclude_path.read_bytes() if exclude_path.is_file() else None
+        journal = {
+            "schema_version": 1,
+            "transaction_id": uuid.uuid4().hex,
+            "status": "PREPARED",
+            "stage": "PREPARED",
+            "backup": str(backup.relative_to(repo).as_posix()),
+            "recovery": str(recovery.relative_to(repo).as_posix()),
+            "before": before,
+            "git_config": git_config_current,
+            "git_exclude_base64": base64.b64encode(exclude_bytes).decode("ascii") if exclude_bytes is not None else None,
+            "started_at": utc_now(),
+        }
+        journal_path = _uninstall_journal_path(repo)
         atomic_write_json(journal_path, journal)
-    except Exception:
-        recover_interrupted_uninstall(repo)
-        raise
+        try:
+            if legacy:
+                if (repo / ".agents").is_dir():
+                    shutil.copytree(repo / ".agents", recovery / ".agents", dirs_exist_ok=True)
+                    _rmtree_robust(repo / ".agents")
+                    removed.append(".agents")
+                from install_tool_adapters import strip_managed_block
 
-    shutil.rmtree(repo / ".harness-backup")
-    shutil.rmtree(repo / ".harness-setup")
+                for rel in preview:
+                    if rel == ".agents":
+                        continue
+                    path = repo / rel
+                    if not path.is_file():
+                        continue
+                    rec_target = recovery / rel
+                    rec_target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, rec_target)
+                    preserved.append(rel)
+                    stripped = strip_managed_block(path.read_text(encoding="utf-8", errors="replace"))
+                    if stripped.strip():
+                        atomic_write_bytes(path, stripped.encode("utf-8"))
+                    else:
+                        path.unlink()
+                    removed.append(rel)
+            else:
+                owned_set = {str(entry.get("path") or "") for entry in (ownership or {}).get("entries") or []}
+                extra_preserve: list[str] = []
+                for pattern in PRESERVE_GLOBS:
+                    for src_p in repo.glob(pattern):
+                        if src_p.is_file() and not src_p.is_symlink():
+                            rel_p = src_p.relative_to(repo).as_posix()
+                            if rel_p not in owned_set and rel_p not in extra_preserve:
+                                extra_preserve.append(rel_p)
+                for rel_u in _user_added_agents_files(repo, None, ownership):
+                    if rel_u not in extra_preserve:
+                        extra_preserve.append(rel_u)
+                baseline_f = repo / ".agents" / "state" / "baseline.json"
+                if baseline_f.is_file() and not baseline_f.is_symlink():
+                    extra_preserve.append(".agents/state/baseline.json")
+                for rel_p in sorted(set(extra_preserve)):
+                    src_p = repo / rel_p
+                    if src_p.is_file():
+                        dst_p = recovery / rel_p
+                        dst_p.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_p, dst_p)
+                        preserved.append(rel_p)
+
+                for entry in sorted((ownership or {}).get("entries") or [], key=lambda item: len(str(item.get("path") or "")), reverse=True):
+                    rel = str(entry.get("path") or "")
+                    path = repo / rel
+                    original_hash = entry.get("pre_install_sha256")
+                    post_hash = entry.get("post_install_sha256")
+                    if not path.is_file() and not (original_hash and post_hash is None):
+                        continue
+                    modified = _hash_or_none(path) != post_hash
+                    if modified:
+                        target = recovery / rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(path, target)
+                        if rel not in preserved:
+                            preserved.append(rel)
+                    install_backup_raw = str((ownership or {}).get("install_backup") or "")
+                    backup_root = (repo / install_backup_raw).resolve() if install_backup_raw and not Path(install_backup_raw).is_absolute() else Path(install_backup_raw)
+                    original = backup_root / rel if install_backup_raw else None
+                    if original_hash and original and original.is_file():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(original, path)
+                    else:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except PermissionError:
+                            os.chmod(path, stat.S_IWRITE | stat.S_IRUSR)
+                            path.unlink(missing_ok=True)
+                    removed.append(rel)
+                agents = repo / ".agents"
+                if agents.is_dir():
+                    _rmtree_robust(agents)
+            answers_f = repo / ".harness-setup" / "answers.json"
+            if (preserved or legacy) and answers_f.is_file():
+                ans_dst = recovery / ".harness-setup" / "answers.json"
+                ans_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(answers_f, ans_dst)
+                if ".harness-setup/answers.json" not in preserved:
+                    preserved.append(".harness-setup/answers.json")
+            _managed_exclude(repo, remove=True)
+            uninstall_pre_commit_hook(repo)
+            for key, values in ((ownership or {}).get("git_config") or {}).items():
+                if isinstance(values, dict):
+                    _restore_git_config(repo, str(key), values.get("before"))
+            (repo / OWNERSHIP_RELATIVE).unlink(missing_ok=True)
+            (repo / ".harness-setup" / "update-journal.json").unlink(missing_ok=True)
+            journal["status"] = "COMPLETED"
+            journal["stage"] = "UNINSTALLED"
+            journal["completed_at"] = utc_now()
+            atomic_write_json(journal_path, journal)
+        except Exception:
+            recover_interrupted_uninstall(repo)
+            raise
+
+    _rmtree_robust(repo / ".harness-backup", ignore_errors=True)
+    _rmtree_robust(repo / ".harness-setup", ignore_errors=True)
     if not preserved and not legacy:
-        shutil.rmtree(recovery, ignore_errors=True)
+        _rmtree_robust(recovery, ignore_errors=True)
         recovery_root = repo / ".harness-recovery"
         if recovery_root.is_dir() and not any(recovery_root.iterdir()):
             recovery_root.rmdir()
@@ -1798,12 +2175,24 @@ def pre_commit_status(repo: Path) -> dict:
 
 
 def install_pre_commit_hook(repo: Path, *, force: bool = False) -> dict:
-    from harness_shared.commands import configured_python_command
+    import shlex
+    from harness_shared.commands import configured_python_command, split_command
 
     root = repo.resolve()
     hook = _pre_commit_hook_path(root)
     if hook is None:
         return {"ok": False, "status": "no_git", "path": None, "message": "repository has no .git directory"}
+    try:
+        hook_res = hook.resolve()
+        if hook_res.is_relative_to(root) and not hook_res.is_relative_to(root / ".git") and not force:
+            return {
+                "ok": False,
+                "status": "worktree_hooks_path",
+                "path": str(hook),
+                "message": f"git core.hooksPath resolves inside the working tree ({hook}); refusing to write a machine-local hook into a tracked directory without --force",
+            }
+    except (OSError, ValueError):
+        pass
     if hook.exists():
         existing = hook.read_text(encoding="utf-8", errors="replace")
         if _PRE_COMMIT_MARKER not in existing and not force:
@@ -1814,11 +2203,18 @@ def install_pre_commit_hook(repo: Path, *, force: bool = False) -> dict:
                 "message": f"existing custom pre-commit hook at {hook}; pass --force to overwrite",
             }
     py_cmd = configured_python_command(None) or "python"
+    try:
+        py_parts = split_command(py_cmd)
+    except ValueError:
+        py_parts = [py_cmd]
+    if py_parts:
+        py_parts[0] = py_parts[0].replace("\\", "/")
+    posix_py = " ".join(shlex.quote(tok) for tok in py_parts) if py_parts else "python"
     body = (
         "#!/usr/bin/env sh\n"
         f"{_PRE_COMMIT_MARKER}\n"
         "set -e\n"
-        f'exec {py_cmd} .agents/harness.py check --staged\n'
+        f"exec {posix_py} .agents/harness.py check --staged\n"
     )
     hook.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(hook, body.encode("utf-8"))

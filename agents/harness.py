@@ -183,6 +183,12 @@ def main(argv: list[str] | None = None) -> int:
         repo = Path(args[1]).resolve()
         os.environ["HARNESS_REPO"] = str(repo)
         args = args[2:]
+    elif args and args[0].startswith("--repo="):
+        raw_repo = args[0].split("=", 1)[1].strip()
+        if raw_repo:
+            repo = Path(raw_repo).resolve()
+            os.environ["HARNESS_REPO"] = str(repo)
+        args = args[1:]
 
     if not args or args[0] in ("-h", "--help", "help"):
         _print_help()

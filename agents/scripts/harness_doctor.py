@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -19,7 +18,7 @@ if str(AGENTS_DIR) not in sys.path:
     sys.path.insert(0, str(AGENTS_DIR))
 
 from _repo_files import REPO, matching_adb_serials  # noqa: E402
-from harness_shared.commands import configured_python_command  # noqa: E402
+from harness_shared.commands import split_command  # noqa: E402
 
 
 def _resolve_kit_root(repo: Path) -> tuple[Path, bool]:
@@ -104,19 +103,19 @@ def _check_checksums(kit_root: Path, is_kit: bool, checks: list[dict]) -> None:
         _add_check(checks, "checksums", "PASS", f"{checked} file(s) verified")
 
 
-def _check_hooks_and_python(repo: Path, kit_root: Path, checks: list[dict]) -> None:
+def _check_hooks_and_python(repo: Path, kit_root: Path, checks: list[dict]) -> list[str] | None:
     hooks_path = kit_root / "hooks.json"
     if not hooks_path.is_file():
         _add_check(checks, "hooks_json", "FAIL", f"Missing hooks.json: {hooks_path}")
-        return
+        return None
     try:
-        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+        data = json.loads(hooks_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         _add_check(checks, "hooks_json", "FAIL", f"Invalid hooks.json: {exc}")
-        return
+        return None
     if not isinstance(data, dict) or not data:
         _add_check(checks, "hooks_json", "FAIL", "hooks.json must be a named-group JSON object")
-        return
+        return None
 
     found_pre_tool = False
     hook_cmd = ""
@@ -135,26 +134,27 @@ def _check_hooks_and_python(repo: Path, kit_root: Path, checks: list[dict]) -> N
                         break
         if "Stop" in group_cfg:
             _add_check(checks, "hooks_schema", "FAIL", f"hooks.json group '{group_name}' still contains legacy Stop hook")
-            return
+            return None
 
     if not found_pre_tool:
         _add_check(checks, "hooks_json", "FAIL", "hooks.json is missing a PreToolUse pre_tool_safety.py entry")
-        return
+        return None
     _add_check(checks, "hooks_json", "PASS", f"Named-group PreToolUse configured ({hook_cmd})")
 
-    hook_parts = shlex.split(hook_cmd, posix=os.name != "nt") if hook_cmd else []
-    raw_py = hook_parts[0] if hook_parts else None
-    py_cmd = configured_python_command(raw_py)
-    py_parts = shlex.split(py_cmd, posix=os.name != "nt") if py_cmd else []
-    py_tok = py_parts[0] if py_parts else "python"
-    resolved_py = shutil.which(py_tok) or (py_tok if Path(py_tok).is_file() else None)
-    if resolved_py or sys.executable:
-        _add_check(checks, "python", "PASS", f"configured='{py_cmd}', active='{sys.executable}'")
+    try:
+        hook_parts = split_command(hook_cmd) if hook_cmd else []
+    except ValueError:
+        hook_parts = []
+    raw_py = hook_parts[0] if hook_parts else ""
+    resolved_py = (shutil.which(raw_py) or (raw_py if Path(raw_py).is_file() else None)) if raw_py else None
+    if resolved_py:
+        _add_check(checks, "python", "PASS", f"configured='{raw_py}', resolved='{resolved_py}', active='{sys.executable}'")
     else:
-        _add_check(checks, "python", "FAIL", f"Configured Python executable '{py_cmd}' not found on PATH")
+        _add_check(checks, "python", "FAIL", f"Configured Python executable '{raw_py or hook_cmd}' not found")
+    return hook_parts or None
 
 
-def _check_pre_tool_safety(repo: Path, kit_root: Path, checks: list[dict]) -> None:
+def _check_pre_tool_safety(repo: Path, kit_root: Path, checks: list[dict], hook_parts: list[str] | None = None) -> None:
     if os.environ.get("_IN_HOOK_SELFTEST") == "1":
         _add_check(checks, "pre_tool_safety", "PASS", "Skipped live hook probe (_IN_HOOK_SELFTEST=1)")
         return
@@ -165,9 +165,11 @@ def _check_pre_tool_safety(repo: Path, kit_root: Path, checks: list[dict]) -> No
     payload = json.dumps({"tool_name": "read_file", "tool_input": {"path": "README.md"}})
     env = dict(os.environ)
     env["HARNESS_REPO"] = str(repo)
+    cmd = list(hook_parts) if hook_parts else [sys.executable, str(safety_script)]
     try:
         proc = subprocess.run(
-            [sys.executable, str(safety_script)],
+            cmd,
+            cwd=str(kit_root),
             input=payload,
             capture_output=True,
             text=True,
@@ -230,7 +232,9 @@ def _check_toolchain_and_state(
         serials = matching_adb_serials(policy="allow")
         _add_check(checks, "adb_devices", "INFO" if not serials else "PASS", ", ".join(serials) if serials else "no devices connected")
 
-    pre_commit = repo / ".git" / "hooks" / "pre-commit"
+    from lifecycle import _pre_commit_hook_path
+
+    pre_commit = _pre_commit_hook_path(repo) or (repo / ".git" / "hooks" / "pre-commit")
     if pre_commit.is_file():
         txt = pre_commit.read_text(encoding="utf-8", errors="ignore")
         managed = "managed-by: android-agent-harness" in txt
@@ -261,9 +265,9 @@ def run_doctor(
     checks: list[dict] = []
     version = _check_version(kit_root, checks)
     _check_checksums(kit_root, is_kit, checks)
-    _check_hooks_and_python(repo, kit_root, checks)
+    hook_parts = _check_hooks_and_python(repo, kit_root, checks)
     if not install_check:
-        _check_pre_tool_safety(repo, kit_root, checks)
+        _check_pre_tool_safety(repo, kit_root, checks, hook_parts=hook_parts)
     _check_instruction_budget(repo, kit_root, is_kit, checks)
     _check_toolchain_and_state(repo, kit_root, is_kit, checks, include_device=include_device)
 

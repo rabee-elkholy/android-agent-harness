@@ -107,6 +107,90 @@ class StaticGatesTests(unittest.TestCase):
             self.assertEqual(res["status"], "FAIL")
             self.assertTrue(len(res["failed_checks"]) >= 1)
 
+    def test_04_parent_build_room_and_staged_index_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+
+            # 1. Parent directory named `build` must not make --all skip repo files
+            parent_build = root / "build" / "MyApp"
+            parent_build.mkdir(parents=True)
+            _init_android_repo(parent_build)
+            (parent_build / "app" / "src" / "main" / "kotlin" / "demo" / "Bad.kt").write_text(
+                "package demo\nfun f(x: String?) { val y = x!! }\n", encoding="utf-8"
+            )
+            res_build = preflight_check.run_checks(parent_build, all_files=True, verbose=False)
+            self.assertNotEqual(res_build["exit_code"], 0, res_build)
+            self.assertIn("Kotlin lint", res_build["failed_checks"])
+
+            # 2. Room @Entity in User.kt (without room/entity filename keyword) must still trigger room_guard
+            room_repo = root / "room-repo"
+            room_repo.mkdir(parents=True)
+            _init_android_repo(room_repo)
+            kt = room_repo / "app" / "src" / "main" / "kotlin" / "demo"
+            (kt / "AppDb.kt").write_text(
+                "package demo\nimport androidx.room.*\n@Database(entities = [User::class], version = 1)\nabstract class AppDb : RoomDatabase()\n",
+                encoding="utf-8",
+            )
+            (kt / "User.kt").write_text(
+                "package demo\nimport androidx.room.Entity\n@Entity data class User(val id: Int)\n",
+                encoding="utf-8",
+            )
+            _git(room_repo, "add", ".")
+            _git(room_repo, "commit", "-qm", "db v1")
+            (kt / "User.kt").write_text(
+                "package demo\nimport androidx.room.Entity\n@Entity data class User(val id: Int, val email: String)\n",
+                encoding="utf-8",
+            )
+            res_room = preflight_check.run_checks(room_repo, verbose=False)
+            self.assertNotEqual(res_room["exit_code"], 0, res_room)
+            self.assertIn("Room migrations", res_room["failed_checks"])
+
+            # 3. --staged must inspect the git index, not unstaged working-tree edits
+            st_repo = root / "staged-repo"
+            st_repo.mkdir(parents=True)
+            _init_android_repo(st_repo)
+            main_kt = st_repo / "app" / "src" / "main" / "kotlin" / "demo" / "Main.kt"
+            en_xml = st_repo / "app" / "src" / "main" / "res" / "values" / "strings.xml"
+            ar_xml = st_repo / "app" / "src" / "main" / "res" / "values-ar" / "strings.xml"
+
+            # 3a. Clean staged Main.kt + broken unstaged strings.xml -> --staged passes
+            main_kt.write_text('package demo\n\nfun greet(): String = "hello"\n', encoding="utf-8")
+            _git(st_repo, "add", str(main_kt))
+            en_xml.write_text('<resources><string name="app_name">GateDemo</string><string name="unstaged_only">Unstaged</string></resources>\n', encoding="utf-8")
+            res_s1 = preflight_check.run_checks(st_repo, staged=True, no_cache=True, verbose=False)
+            self.assertEqual(res_s1["exit_code"], 0, res_s1)
+
+            # 3b. Staged EN string with unstaged AR translation -> --staged fails string parity
+            en_xml.write_text('<resources><string name="app_name">GateDemo</string><string name="staged_key">Staged</string></resources>\n', encoding="utf-8")
+            _git(st_repo, "add", str(en_xml))
+            ar_xml.write_text('<resources><string name="app_name">ديمو</string><string name="staged_key">مرحل</string></resources>\n', encoding="utf-8")
+            res_s2 = preflight_check.run_checks(st_repo, staged=True, no_cache=True, verbose=False)
+            self.assertNotEqual(res_s2["exit_code"], 0, res_s2)
+            self.assertIn("string parity", res_s2["failed_checks"])
+
+            # 3c. Staged bad Kotlin (!!) fixed only unstaged on disk -> --staged catches staged !!
+            _git(st_repo, "reset", "-q", "--hard", "HEAD")
+            main_kt.write_text("package demo\n\nfun bad(x: String?) = x!!\n", encoding="utf-8")
+            _git(st_repo, "add", str(main_kt))
+            main_kt.write_text("package demo\n\nfun good(x: String?) = x?.length\n", encoding="utf-8")
+            res_s3 = preflight_check.run_checks(st_repo, staged=True, no_cache=True, verbose=False)
+            self.assertNotEqual(res_s3["exit_code"], 0, res_s3)
+            self.assertIn("Kotlin lint", res_s3["failed_checks"])
+
+            # 4. --files scopes check_strings to explicit file(s) only
+            _git(st_repo, "reset", "-q", "--hard", "HEAD")
+            main_kt.write_text('package demo\n\nfun greet(): String = "clean"\n', encoding="utf-8")
+            en_xml.write_text('<resources><string name="app_name">GateDemo</string><string name="orphan">Orphan</string></resources>\n', encoding="utf-8")
+            res_only_kt = preflight_check.run_checks(
+                st_repo, explicit_files=["app/src/main/kotlin/demo/Main.kt"], no_cache=True, verbose=False
+            )
+            self.assertEqual(res_only_kt["exit_code"], 0, res_only_kt)
+            res_files = preflight_check.run_checks(
+                st_repo, explicit_files=["app/src/main/res/values/strings.xml"], no_cache=True, verbose=False
+            )
+            self.assertNotEqual(res_files["exit_code"], 0, res_files)
+            self.assertIn("string parity", res_files["failed_checks"])
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(StaticGatesTests)

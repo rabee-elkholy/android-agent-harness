@@ -18,6 +18,7 @@ import py_compile
 import shutil
 import stat
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +41,8 @@ from lifecycle import (  # noqa: E402
     ARCHITECTURE_MAJOR,
     OWNERSHIP_RELATIVE,
     PRESERVE_GLOBS,
+    _LifecycleLock,
+    _read_ownership,
     _snapshot_app_files,
     _verify_app_snapshot,
     _version_tuple,
@@ -127,6 +130,14 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
     """Executes deterministic repair of managed harness files in repo from pinned kit."""
     root = repo.resolve()
     kit_root = kit.resolve()
+    with _LifecycleLock(root / ".harness-setup/lifecycle"):
+        return _repair_repository_locked(root, kit_root, force=force)
+
+
+def _repair_repository_locked(root: Path, kit_root: Path, *, force: bool = False) -> dict:
+    ownership_file = root / OWNERSHIP_RELATIVE
+    if ownership_file.is_file():
+        _read_ownership(root)
 
     pinned_version = _read_pinned_version(root)
     active_task_detected, active_task_id = _check_active_task(root, force)
@@ -212,6 +223,16 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
                 else:
                     modified.append(rel_installed)
 
+    backup_dir: Path | None = None
+    if modified:
+        backup_dir = root / ".harness-backup" / f"repair-{utc_now().replace(':', '').replace('-', '')}-{uuid.uuid4().hex[:8]}"
+        for rel_mod in modified:
+            src_mod = root / rel_mod
+            if src_mod.is_file():
+                dst_mod = backup_dir / rel_mod
+                dst_mod.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_mod, dst_mod)
+
     all_to_restore = sorted(set(missing + modified + corrupted))
     for rel_installed in all_to_restore:
         rel_kit = rel_installed.lstrip(".")
@@ -284,7 +305,7 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
             pass
 
     client_ta_dir = root / ".agents" / "tool-adapters"
-    kit_ta_dir = kit / "agents" / "tool-adapters"
+    kit_ta_dir = kit_root / "agents" / "tool-adapters"
     if client_ta_dir.is_dir() and kit_ta_dir.is_dir():
         for ta_file in sorted(client_ta_dir.iterdir()):
             if ta_file.is_file() and not (kit_ta_dir / ta_file.name).exists():
@@ -307,10 +328,9 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
             pass
 
     # Update ownership manifest if present
-    ownership_file = root / OWNERSHIP_RELATIVE
     if ownership_file.is_file():
         try:
-            manifest_data = read_json(ownership_file)
+            manifest_data = _read_ownership(root)
             entries = manifest_data.get("entries") or []
             if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
                 raise ValidationError("Ownership entries must be objects in a list")
@@ -365,6 +385,7 @@ def repair_repository(repo: Path, kit: Path, *, force: bool = False) -> dict:
         "status": status,
         "pinned_version": pinned_version,
         "kit_version": _read_kit_version(kit_root),
+        "backup": str(backup_dir) if backup_dir else None,
         "restored": {
             "missing": sorted(missing),
             "modified": sorted(modified),

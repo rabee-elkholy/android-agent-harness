@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -16,9 +17,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "agents" / "scripts"))
 
 
-def _rewrite_plugin_hooks(raw_hooks: dict) -> dict:
-    """Normalize hook commands to `python ./scripts/...` for `agy plugin validate --strict`."""
+def _rewrite_plugin_hooks(raw_hooks: dict, python_cmd: str = "python") -> dict:
+    """Normalize hook commands to `<python_cmd> [-X utf8] ./scripts/...` for `agy plugin validate --strict`."""
     out = json.loads(json.dumps(raw_hooks))
+    py = (python_cmd or "python").strip() or "python"
+
+    def _rewrite_cmd(cmd: str) -> str:
+        rewritten = re.sub(r"^python(?=\s)", py, cmd, count=1)
+        return rewritten.replace(" scripts/", " ./scripts/")
+
     for group in out.values():
         if not isinstance(group, dict):
             continue
@@ -31,13 +38,39 @@ def _rewrite_plugin_hooks(raw_hooks: dict) -> dict:
                 if "hooks" in item and isinstance(item["hooks"], list):
                     for h in item["hooks"]:
                         if isinstance(h, dict) and isinstance(h.get("command"), str):
-                            h["command"] = h["command"].replace("python scripts/", "python ./scripts/")
+                            h["command"] = _rewrite_cmd(h["command"])
                 elif isinstance(item.get("command"), str):
-                    item["command"] = item["command"].replace("python scripts/", "python ./scripts/")
+                    item["command"] = _rewrite_cmd(item["command"])
     return out
 
 
-def build_plugin_bundle(out_dir: Path) -> dict[str, object]:
+_RUN_HOOK_SH = """#!/usr/bin/env sh
+set -eu
+SCRIPT="${1:-./scripts/pre_tool_safety.py}"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 -X utf8 "$SCRIPT"
+elif command -v python >/dev/null 2>&1; then
+  exec python -X utf8 "$SCRIPT"
+elif command -v py >/dev/null 2>&1; then
+  exec py -3 -X utf8 "$SCRIPT"
+fi
+printf '{"decision":"deny","reason":"Python 3 runtime not found."}\n'
+exit 0
+"""
+
+_RUN_HOOK_CMD = """@echo off
+setlocal
+set "SCRIPT=%~1"
+if "%SCRIPT%"=="" set "SCRIPT=.\\scripts\\pre_tool_safety.py"
+where python >nul 2>nul && (python -X utf8 "%SCRIPT%" & exit /b 0)
+where py >nul 2>nul && (py -3 -X utf8 "%SCRIPT%" & exit /b 0)
+where python3 >nul 2>nul && (python3 -X utf8 "%SCRIPT%" & exit /b 0)
+echo {"decision":"deny","reason":"Python 3 runtime not found."}
+exit /b 0
+"""
+
+
+def build_plugin_bundle(out_dir: Path, *, python_cmd: str = "python") -> dict[str, object]:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -64,7 +97,7 @@ def build_plugin_bundle(out_dir: Path) -> dict[str, object]:
     shutil.copytree(ROOT / "agents" / "skills", out_dir / "skills")
     src_hooks = json.loads((ROOT / "agents" / "hooks.json").read_text(encoding="utf-8"))
     (out_dir / "hooks.json").write_text(
-        json.dumps(_rewrite_plugin_hooks(src_hooks), indent=2, ensure_ascii=False) + "\n",
+        json.dumps(_rewrite_plugin_hooks(src_hooks, python_cmd=python_cmd), indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -82,6 +115,15 @@ def build_plugin_bundle(out_dir: Path) -> dict[str, object]:
     )
     if (ROOT / "agents" / "scripts" / "_hook_selftest.py").is_file():
         shutil.copy2(ROOT / "agents" / "scripts" / "_hook_selftest.py", out_dir / "scripts" / "_hook_selftest.py")
+    run_hook_sh = out_dir / "scripts" / "run_hook.sh"
+    run_hook_sh.write_text(_RUN_HOOK_SH, encoding="utf-8", newline="\n")
+    try:
+        run_hook_sh.chmod(0o755)
+    except OSError:
+        pass
+    (out_dir / "scripts" / "run_hook.cmd").write_text(_RUN_HOOK_CMD, encoding="utf-8", newline="\r\n")
+    if not (out_dir / "scripts" / "pre_tool_safety.py").is_file():
+        raise FileNotFoundError("Plugin bundle is missing scripts/pre_tool_safety.py")
 
     return {
         "status": "PASS",
@@ -95,9 +137,10 @@ def build_plugin_bundle(out_dir: Path) -> dict[str, object]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(ROOT / "dist" / "antigravity-plugin"), help="Destination plugin bundle directory")
+    parser.add_argument("--python", default="python", help="Python executable/command written into hooks.json")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    res = build_plugin_bundle(Path(args.out).resolve())
+    res = build_plugin_bundle(Path(args.out).resolve(), python_cmd=args.python)
     if args.json:
         print(json.dumps(res, indent=2))
     else:

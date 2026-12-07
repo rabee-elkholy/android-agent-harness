@@ -11,11 +11,15 @@ import json
 import os
 import posixpath
 import re
-import shlex
 import sys
-import tempfile
 from pathlib import Path
-from typing import Any
+TYPE_CHECKING = False  # avoid importing `typing` (~3 ms) on every hook call
+
+if TYPE_CHECKING:  # annotations only; skipping `typing.Any` at runtime keeps hook startup fast
+    from typing import Any
+
+# `shlex` and `tempfile` are imported lazily: the hook runs on every read/write/shell
+# tool call, and most calls (plain source reads) never need them.
 
 # Android / KMP / Harness workspace markers for plugin non-Android pass-through.
 WORKSPACE_MARKERS = (
@@ -130,7 +134,7 @@ PROTECTED_EXACT_OR_PREFIXES = (
 )
 
 PROTECTED_SHELL_PATH_RE = re.compile(
-    r"(?:^|[/\\])(?:\.agents/(?:scripts|hooks\.json|rules|harness\.py)|\.agents|\.harness-setup|\.gemini/settings\.json|\.claude/settings(?:\.local)?\.json|\.codex/hooks\.json)(?:[/\\]|$)",
+    r"""(?:^|[/\\\s'"(=])(?:\.agents/(?:scripts|hooks\.json|rules|harness\.py)|\.agents|\.harness-setup|\.gemini/settings\.json|\.claude/settings(?:\.local)?\.json|\.codex/hooks\.json)(?:[/\\\s'")\]|,;]|$)""",
     re.IGNORECASE,
 )
 
@@ -147,6 +151,39 @@ PROTECTED_ENV_NAMES = {
 
 ENV_EXAMPLE_SUFFIXES = (".example", ".template", ".sample", ".dist")
 SENSITIVE_EXTENSIONS = (".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".pk8")
+# Files agents must not read (harness-rules.md) but may still create/edit through normal setup flows.
+READ_ONLY_SECRET_NAMES = {"google-services.json"}
+
+# Shell commands (POSIX + PowerShell + cmd) that print or search file contents.
+SHELL_READ_COMMANDS = {
+    "cat", "head", "tail", "less", "more", "bat", "type", "base64", "grep", "egrep", "fgrep", "rg",
+    "awk", "sed", "strings", "xxd", "od", "hexdump", "nl", "sort", "uniq", "cut", "tac", "diff",
+    "get-content", "gc", "select-string", "sls", "findstr", "certutil", "import-csv",
+    "format-hex", "fhx", "get-filehash",
+    # copying/archiving a secret elsewhere exposes it just like printing it
+    "cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "mv", "move", "move-item", "mi",
+    "tar", "zip", "7z", "compress-archive",
+}
+# Readers whose first positional argument is a search pattern, not a file.
+PATTERN_FIRST_READERS = {"grep", "egrep", "fgrep", "rg", "findstr", "select-string", "sls", "awk", "sed"}
+INLINE_INTERPRETERS = {"python", "python3", "py", "node", "ruby", "perl", "php", "deno", "bun"}
+
+# Secret file names referenced inside inline scripts or network commands.
+SECRET_NAME_IN_TEXT_RE = re.compile(
+    r"""(?:^|[\s'"/\\(=,])(\.env(?:\.(?!example\b|template\b|sample\b|dist\b)[\w.-]+)?|local\.properties|"""
+    r"""keystore\.properties|signing\.properties|google-services\.json|credentials\.json|client_secret\.json|"""
+    r"""service[-_]account[\w.-]*\.json|[\w.-]+\.(?:jks|keystore|p12|pfx|pk8)|id_(?:rsa|ed25519|ecdsa|dsa))(?=$|[\s'"),;|])""",
+    re.IGNORECASE,
+)
+
+# PowerShell / cmd file-mutating commands (in addition to POSIX ones).
+SHELL_MUTATION_COMMANDS = {
+    "rm", "del", "rmdir", "erase", "mv", "move", "cp", "copy", "chmod", "chown", "truncate", "tee",
+    "remove-item", "ri", "rd", "move-item", "mi", "copy-item", "cpi", "rename-item", "ren", "rni",
+    "set-content", "sc", "add-content", "ac", "clear-content", "clc", "out-file", "new-item", "ni",
+    "tee-object", "icacls", "attrib", "xcopy", "robocopy",
+}
+RM_COMMANDS = {"rm", "rmdir", "remove-item", "ri", "rd", "del", "erase"}
 SHELL_LF_EXTENSIONS = (".sh", ".bash", ".zsh")
 TEXT_LF_CHECK_EXCLUDE = (".bat", ".cmd", ".ps1")
 
@@ -175,6 +212,78 @@ def _resolve_repo_relative(repo: Path, target: str) -> tuple[str | None, Path | 
         return rel, cand
     except (OSError, ValueError):
         return None, None
+
+
+_SECRET_GLOB_PROBES = (
+    ".env", ".env.local", ".env.production", "local.properties", "keystore.properties", "signing.properties",
+    "google-services.json", "credentials.json", "service-account.json", "release.jks", "release.keystore",
+    "key.p12", "id_rsa", "id_ed25519",
+)
+
+
+def _is_secret_read_target(raw: str) -> bool:
+    """True when a path (absolute, relative, URI, glob, git `rev:path`) names a credential/secret file."""
+    low_val = str(raw or "").strip().strip("\"'").replace("\\", "/").lower()
+    if low_val.startswith("file://"):
+        low_val = low_val[len("file://") :]
+    if not low_val:
+        return False
+    base_val = posixpath.basename(low_val.rstrip("/"))
+    # git `HEAD:.env` / `origin/main:app/local.properties` object specs (not Windows drive letters)
+    if ":" in base_val and not re.match(r"^[a-z]:$", base_val[:2]):
+        base_val = base_val.rsplit(":", 1)[1]
+    if re.search(r"[*?\[]", base_val):
+        import fnmatch
+
+        return any(fnmatch.fnmatchcase(probe, base_val) for probe in _SECRET_GLOB_PROBES)
+    is_env = base_val == ".env" or (base_val.startswith(".env.") and not any(base_val.endswith(s) for s in ENV_EXAMPLE_SUFFIXES))
+    return (
+        is_env
+        or base_val in PROTECTED_ENV_NAMES
+        or base_val in READ_ONLY_SECRET_NAMES
+        or base_val.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "service-account", "service_account"))
+        or any(low_val.endswith(ext) for ext in SENSITIVE_EXTENSIONS)
+        or "/.ssh/" in low_val
+        or low_val.endswith("/.gemini/oauth_creds.json")
+    )
+
+
+def _shell_tokens(seg: str) -> list[str]:
+    """Tokenize a shell segment while preserving Windows path separators (``app\\.env``)."""
+    normalized = re.sub(r"\\(?=[A-Za-z0-9_.$*~-])", "/", seg)
+    import shlex
+
+    try:
+        return shlex.split(normalized, posix=True)
+    except ValueError:
+        return normalized.split()
+
+
+_WRAPPER_COMMANDS = {"sudo", "doas", "nohup", "time", "exec", "command", "nice", "xargs", "stdbuf", "timeout"}
+
+
+def _strip_command_wrappers(tokens: list[str]) -> list[str]:
+    """Drop leading `sudo`, `env VAR=x`, `VAR=x`, `cmd /c`, `xargs -0` ... so the real command is inspected."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        low = posixpath.basename(tok.lower().replace("\\", "/"))
+        if low.endswith(".exe"):
+            low = low[: -len(".exe")]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+            continue
+        if low in _WRAPPER_COMMANDS or low == "env":
+            i += 1
+            while i < n and (tokens[i].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i]) or (low == "timeout" and tokens[i][:1].isdigit())):
+                i += 1
+            continue
+        if low == "cmd" and i + 1 < n and tokens[i + 1].lower() in {"/c", "/k"}:
+            i += 2
+            continue
+        break
+    return tokens[i:]
 
 
 def _is_placeholder_secret(value: str) -> bool:
@@ -224,8 +333,23 @@ def _is_sensitive_filename(rel: str) -> str | None:
     return None
 
 
+def _has_companion_registry(repo: Path) -> bool:
+    """Cheap pre-check so the heavy `companion_workspaces` import (~25 ms) only runs when registered.
+
+    Mirrors `companion_workspaces.companion_workspaces_file`; without the file every
+    companion helper returns "not a companion target".
+    """
+    try:
+        base = repo / ".agents" if (repo / ".agents").is_dir() else repo / "agents"
+        return (base / "project-context" / "companion-workspaces.json").is_file()
+    except OSError:
+        return True  # unknown state: fall through to the full check
+
+
 def _inspect_companion_target(repo: Path, raw_target: str) -> tuple[str, Path | None, str | None]:
     """Return ('ALLOW'|'PROTECTED'|'NONE', resolved_path, detail_reason)."""
+    if not _has_companion_registry(repo):
+        return "NONE", None, None
     try:
         from companion_workspaces import match_companion_target
 
@@ -249,6 +373,27 @@ def _allows_companion_target(repo: Path, raw_target: str) -> tuple[bool, Path | 
     return (True, resolved) if state == "ALLOW" else (False, None)
 
 
+def _other_repo_ancestor(cand: Path, active_repo: Path) -> Path | None:
+    """Return enclosing Git/Android/harness root if `cand` lies inside a DIFFERENT repo (even under temp)."""
+    import tempfile
+
+    try:
+        active_res = active_repo.resolve()
+        sys_tmp = Path(tempfile.gettempdir()).resolve().as_posix().lower().rstrip("/") + "/"
+    except (OSError, RuntimeError, ValueError):
+        active_res = active_repo
+        sys_tmp = "/tmp/"
+    for anc in (cand, *cand.parents):
+        if anc == active_res:
+            return None
+        anc_low = anc.as_posix().lower().rstrip("/") + "/"
+        if anc_low == sys_tmp or anc.name.lower() in {"tmp", "temp"}:
+            return None
+        if _is_android_or_harness_dir(anc) or (anc / ".git").exists():
+            return anc
+    return None
+
+
 def _is_agent_scratch_or_artifact_path(raw_target: str) -> bool:
     """Resolve symlinks/traversals first, then permit Antigravity artifacts and temp paths."""
     raw = str(raw_target or "").strip()
@@ -269,20 +414,24 @@ def _is_agent_scratch_or_artifact_path(raw_target: str) -> bool:
         return False
     if "/.ssh/" in low or low.endswith("/.ssh") or "/.aws/" in low or low.endswith("/.aws") or "/.config/gh/" in low:
         return False
+    import tempfile
+
     try:
         sys_tmp = Path(tempfile.gettempdir()).resolve().as_posix().lower().rstrip("/") + "/"
     except (OSError, RuntimeError, ValueError):
         sys_tmp = "/tmp/"
+    low_slash = low + "/"
     if (
-        "/.gemini/jetski/brain/" in low
-        or (sys_tmp != "/" and low.startswith(sys_tmp))
+        "/.gemini/jetski/brain/" in low_slash
+        or "/.gemini/antigravity/brain/" in low_slash
+        or (sys_tmp != "/" and low_slash.startswith(sys_tmp))
         or low.startswith("/tmp/")
         or low.startswith("/private/tmp/")
         or low.startswith("/var/tmp/")
         or low.startswith("/private/var/tmp/")
         or low.startswith("/var/folders/")
         or low.startswith("/private/var/folders/")
-        or "/appdata/local/temp/" in low
+        or "/appdata/local/temp/" in low_slash
     ):
         return True
     return False
@@ -352,6 +501,16 @@ def check_write_safety(
                 return {"decision": "BLOCK", "code": "SECRET_DETECTED", "reason": f"Blocked potential secret: {secret_hit}."}
             return {"decision": "ALLOW", "code": "OK", "reason": "Companion workspace path allowed."}
         if _is_agent_scratch_or_artifact_path(raw):
+            try:
+                other = _other_repo_ancestor(Path(raw).expanduser().resolve(), repo)
+            except (OSError, RuntimeError, ValueError):
+                other = None
+            if other is not None:
+                return {
+                    "decision": "BLOCK",
+                    "code": "OUTSIDE_REPO",
+                    "reason": f"Target path '{norm_raw}' belongs to another repository '{other}', outside active '{repo}'.",
+                }
             if _is_sensitive_filename(Path(raw).name):
                 return {
                     "decision": "BLOCK",
@@ -424,6 +583,60 @@ def _collect_strings(obj: Any, *, depth: int = 0) -> list[str]:
     return []
 
 
+def _split_top_level_shell(raw: str) -> list[str]:
+    """Split shell command on `;`, `&&`, `||`, `|`, newlines ONLY outside quotes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n and raw[i + 1] in {'"', "\\"}:
+                buf.append(raw[i : i + 2])
+                i += 2
+                continue
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and raw[i + 1] in {";", "|", "&", "\n"}:
+            buf.append(raw[i : i + 2])
+            i += 2
+            continue
+        if ch in {";", "|", "\n", "\r"} or raw[i : i + 2] == "&&":
+            seg = "".join(buf).strip()
+            if seg:
+                parts.append(seg)
+            buf.clear()
+            if raw[i : i + 2] in {"&&", "||"}:
+                i += 2
+            elif raw[i : i + 2] == "\r\n":
+                i += 2
+            else:
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def _split_shell_segments(command: str) -> list[str]:
     """Split top-level shell commands and unwrap nested shell invocations cleanly."""
     raw = str(command or "").strip()
@@ -431,15 +644,14 @@ def _split_shell_segments(command: str) -> list[str]:
         return []
     segments: list[str] = []
     for m in re.finditer(
-        r"""(?:bash|sh|zsh|ash|dash)\s+-[lc]*c\s+(["'])(.+?)\1|(?:pwsh|powershell)(?:\.exe)?\s+-(?:c|command)\s+(["'])(.+?)\3|cmd(?:\.exe)?\s+/c\s+(["'])(.+?)\5|\$\(([^)]+)\)|`([^`]+)`""",
+        r"""(?:bash|sh|zsh|ash|dash)\s+-[lc]*c\s+(["'])(.+?)\1|(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?!c\b|command\b)\w+)*\s+-(?:c|command)\s+(["'])(.+?)\3|cmd(?:\.exe)?\s+/c\s+(["'])(.+?)\5|\$\(([^)]+)\)|`([^`]+)`""",
         raw,
         re.IGNORECASE,
     ):
         inner = next((g for g in (m.group(2), m.group(4), m.group(6), m.group(7), m.group(8)) if g), "")
         if inner.strip():
             segments.extend(_split_shell_segments(inner))
-    for part in re.split(r"\s*(?:&&|\|\||;|\||\r?\n)\s*", raw):
-        seg = part.strip()
+    for seg in _split_top_level_shell(raw):
         if seg and seg not in segments:
             segments.append(seg)
     return segments
@@ -455,8 +667,8 @@ def _is_protected_shell_target(token: str) -> bool:
 def _check_rm_tokens(tokens: list[str], seg: str) -> dict[str, Any] | None:
     if not tokens:
         return None
-    cmd_low = tokens[0].lower()
-    if cmd_low not in {"rm", "rmdir"} and not cmd_low.endswith(("/rm", "/rmdir", "\\rm", "\\rmdir")):
+    cmd_low = posixpath.basename(tokens[0].lower().replace("\\", "/"))
+    if cmd_low not in RM_COMMANDS:
         return None
     has_rf = False
     after_double_dash = False
@@ -470,6 +682,11 @@ def _check_rm_tokens(tokens: list[str], seg: str) -> dict[str, Any] | None:
             if "r" in low_f or "f" in low_f or low_f in {"--recursive", "--force"}:
                 has_rf = True
             continue
+        if not after_double_dash and tok.startswith("/") and len(tok) <= 3 and cmd_low in {"rd", "rmdir", "del", "erase"}:
+            # cmd.exe switches such as /s /q
+            if tok.lower() in {"/s", "/q", "/f"}:
+                has_rf = True
+                continue
         targets.append(tok)
 
     for raw_t in targets:
@@ -480,8 +697,9 @@ def _check_rm_tokens(tokens: list[str], seg: str) -> dict[str, Any] | None:
             return {"decision": "BLOCK", "code": "DESTRUCTIVE_RM", "reason": f"Blocked protected delete on '{norm}'."}
         if has_rf and (
             stripped in {"/", "/*", "~", "~/"}
-            or low_t in {"~", "$home", "${home}", "%userprofile%", ".", ".."}
+            or low_t in {"~", "$home", "${home}", "%userprofile%", "$env:userprofile", "%systemroot%", "$env:systemroot", ".", "..", "*", "./*"}
             or norm.startswith("~/$")
+            or re.fullmatch(r"[a-z]:/?\*?", low_t) is not None
         ):
             return {"decision": "BLOCK", "code": "DESTRUCTIVE_RM", "reason": f"Blocked catastrophic recursive delete: '{seg}'."}
     return None
@@ -494,7 +712,7 @@ def _check_protected_shell_mutation(seg: str, tokens: list[str], toks_low: list[
     cmd_base = posixpath.basename(toks_low[0].replace("\\", "/"))
 
     # 1. Explicit file-mutating CLI commands targeting a protected path
-    if cmd_base in {"rm", "del", "rmdir", "erase", "mv", "move", "cp", "copy", "chmod", "chown", "truncate", "tee"}:
+    if cmd_base in SHELL_MUTATION_COMMANDS:
         for tok in tokens[1:]:
             if not tok.startswith("-") and _is_protected_shell_target(tok):
                 return {
@@ -522,7 +740,7 @@ def _check_protected_shell_mutation(seg: str, tokens: list[str], toks_low: list[
             }
 
     # 3. Inline Python/Node one-liner performing filesystem writes/deletes while naming protected paths
-    if cmd_base in {"python", "python3", "py", "node"} and any(t in {"-c", "-e"} for t in toks_low[1:3]):
+    if cmd_base in INLINE_INTERPRETERS and any(t in {"-c", "-e"} for t in toks_low[1:3]):
         if any(op in low for op in ("unlink", "rmtree", "write_text", "write_bytes", "writefilesync", "rename", "open(")):
             if PROTECTED_SHELL_PATH_RE.search(seg.replace("\\", "/")):
                 return {
@@ -535,10 +753,7 @@ def _check_protected_shell_mutation(seg: str, tokens: list[str], toks_low: list[
 
 def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] | None:
     low = seg.lower().strip()
-    try:
-        tokens = shlex.split(seg, posix=True)
-    except ValueError:
-        tokens = seg.split()
+    tokens = _strip_command_wrappers(_shell_tokens(seg))
     toks_low = [t.lower() for t in tokens]
 
     # 1. Catastrophic OS / forkbomb / block device patterns
@@ -555,8 +770,33 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
     if prot_verdict is not None:
         return prot_verdict
 
+    # 2b. Developer-terminal-only approvals/mutations must never be self-approved by an agent
+    for idx_tok, tok_l in enumerate(toks_low):
+        if tok_l.startswith("--source=developer_terminal") or (
+            tok_l == "--source" and idx_tok + 1 < len(toks_low) and toks_low[idx_tok + 1] == "developer_terminal"
+        ):
+            return {
+                "decision": "BLOCK",
+                "code": "DEVELOPER_TERMINAL_ONLY",
+                "reason": "Blocked agent execution of `--source developer_terminal` command (developer-only approval).",
+            }
+    if any(t.endswith("exported_component_guard.py") or t == "exported_component_guard" for t in toks_low) and "--accept" in toks_low:
+        return {
+            "decision": "BLOCK",
+            "code": "DEVELOPER_TERMINAL_ONLY",
+            "reason": "Blocked `exported_component_guard.py --accept` (must be run by the developer from their terminal).",
+        }
+    if any(t.endswith("companion_workspaces.py") or t == "companion_workspaces" for t in toks_low) and any(
+        t in {"add", "remove"} for t in toks_low
+    ):
+        return {
+            "decision": "BLOCK",
+            "code": "DEVELOPER_TERMINAL_ONLY",
+            "reason": "Blocked `companion_workspaces.py add/remove` (must be run by the developer from their terminal).",
+        }
+
     # 3. Companion workspace boundary & companion git classification (check before primary GIT_POLICY when scoped cleanly)
-    if cwd_path is not None and (cwd_path / ".agents").is_dir():
+    if cwd_path is not None and (cwd_path / ".agents").is_dir() and _has_companion_registry(cwd_path):
         try:
             from companion_workspaces import classify_companion_git_command, evaluate_companion_command
 
@@ -589,6 +829,8 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
         if sub == "push":
             if "--force" in rest or "-f" in rest or any(r.startswith("--force=") for r in rest):
                 return {"decision": "BLOCK", "code": "GIT_FORCE_PUSH", "reason": "Blocked force push (use safe non-force push after approval)."}
+            if any(r.startswith("+") and len(r) > 1 for r in rest):
+                return {"decision": "BLOCK", "code": "GIT_FORCE_PUSH", "reason": "Blocked force push via `+refspec`."}
             if "--force-with-lease" in rest:
                 return {"decision": "ASK", "code": "GIT_FORCE_LEASE", "reason": "Confirm force-with-lease git push before rewriting remote refs."}
             return {"decision": "ASK", "code": "GIT_PUSH", "reason": "Remote git push requires developer confirmation."}
@@ -613,6 +855,16 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
                 }
         if sub == "reset" and "--hard" in rest:
             return {"decision": "BLOCK", "code": "GIT_RESET_HARD", "reason": "Blocked destructive `git reset --hard`."}
+        if (sub == "checkout" and "--" in rest and rest[-1:] in (["."], ["*"], [":/"])) or (
+            sub == "restore" and "--staged" not in rest and any(r in {".", "*", ":/"} for r in rest)
+        ):
+            return {"decision": "ASK", "code": "GIT_DISCARD_CHANGES", "reason": "Discarding all uncommitted changes requires confirmation."}
+        if sub == "stash" and rest[:1] in (["drop"], ["clear"]):
+            return {"decision": "ASK", "code": "GIT_STASH_DROP", "reason": "Dropping stashed work requires confirmation."}
+        if sub in {"show", "cat-file", "grep"}:
+            for r in rest:
+                if not r.startswith("-") and ":" in r and _is_secret_read_target(r):
+                    return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": f"Blocked git read of secret/credential file '{r}'."}
         if sub == "clean" and any(f.startswith("-") and "f" in f for f in rest):
             return {"decision": "BLOCK", "code": "GIT_CLEAN_FORCE", "reason": "Blocked destructive `git clean -f`."}
         if sub in {"filter-branch", "filter-repo"}:
@@ -637,7 +889,7 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
             return {"decision": "BLOCK", "code": "ADB_MONKEY_BLOCKED", "reason": "Blocked `adb monkey` stress injector (non-deterministic UI mutation)."}
         if " root" in f" {adb_joined}" or " remount" in f" {adb_joined}" or "disable-verity" in adb_joined:
             return {"decision": "BLOCK", "code": "ADB_SYSTEM_PRIVILEGE", "reason": f"Blocked privileged device modification: '{seg}'."}
-        if re.search(r"\brm\s+-[a-z]*r[a-z]*\s+/(?:data|system|sdcard|vendor|etc)?(?:\s|$)", adb_joined):
+        if re.search(r"\brm\s+-[a-z]*r[a-z]*\s+/(?:data|system|sdcard|vendor|etc|storage(?:/emulated/0)?)?/?\*?(?:\s|$)", adb_joined):
             return {"decision": "BLOCK", "code": "ADB_DESTRUCTIVE_RM", "reason": "Blocked destructive recursive delete on Android device."}
         if "pm clear" in adb_joined or adb_joined.startswith("uninstall ") or " uninstall " in adb_joined:
             return {
@@ -647,28 +899,47 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
             }
 
     # 6. Secret exfiltration via network tools reading sensitive env/keys
-    if toks_low and toks_low[0] in {"curl", "wget", "nc", "ncat", "scp", "rsync"}:
-        if re.search(r"(?:\.env\b|/\.ssh/|keystore\.properties|service[-_]account\.json|\bprintenv\b)", low):
+    cmd_head = posixpath.basename(toks_low[0].replace("\\", "/")) if toks_low else ""
+    if cmd_head.endswith(".exe"):
+        cmd_head = cmd_head[: -len(".exe")]
+    if cmd_head in {"curl", "wget", "nc", "ncat", "scp", "rsync", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"}:
+        if SECRET_NAME_IN_TEXT_RE.search(seg) or re.search(r"(?:/\.ssh/|\bprintenv\b|\$env:)", low.replace("\\", "/")):
             return {"decision": "BLOCK", "code": "SECRET_EXFILTRATION", "reason": "Blocked network command referencing sensitive credential files or environment."}
 
-    # 7. Direct shell file read of secret/credential files
-    cmd_head = posixpath.basename(toks_low[0].replace("\\", "/")) if toks_low else ""
-    if cmd_head in {"cat", "head", "tail", "less", "more", "bat", "type", "base64"}:
+    # 7. Direct shell file read of secret/credential files (POSIX, PowerShell, cmd)
+    if cmd_head in SHELL_READ_COMMANDS:
+        skip_pattern = cmd_head in PATTERN_FIRST_READERS
+        explicit_pattern_flags = {"-e", "--regexp", "-pattern", "-f", "--file"}
+        if any(t in explicit_pattern_flags for t in toks_low[1:]):
+            skip_pattern = False
+        skip_next = False
         for tok in tokens[1:]:
+            low_tok = tok.lower()
+            if skip_next:
+                skip_next = False
+                if low_tok not in {"-f", "--file"}:
+                    continue
+            if low_tok in {"-e", "--regexp", "-pattern"}:
+                skip_next = True
+                continue
             if tok.startswith("-"):
                 continue
-            low_t = tok.strip().strip("\"'").replace("\\", "/").lower()
-            base_t = posixpath.basename(low_t)
-            is_env = base_t == ".env" or (base_t.startswith(".env.") and not any(base_t.endswith(s) for s in ENV_EXAMPLE_SUFFIXES))
-            if (
-                is_env
-                or base_t in PROTECTED_ENV_NAMES
-                or base_t.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "service-account", "service_account"))
-                or any(low_t.endswith(ext) for ext in SENSITIVE_EXTENSIONS)
-                or "/.ssh/" in low_t
-                or low_t.endswith("/.gemini/oauth_creds.json")
-            ):
+            if skip_pattern:
+                skip_pattern = False
+                continue
+            if _is_secret_read_target(tok):
                 return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": f"Blocked shell command reading secret/credential file '{tok}'."}
+
+    # 7b. Whole-environment dumps (tokens such as FIREBASE_TOKEN live in env vars)
+    if low in {"env", "printenv", "set", "export", "env.exe"} or (cmd_head in {"printenv", "set", "export"} and len(tokens) == 1) or (
+        cmd_head in {"get-childitem", "gci", "dir", "ls", "get-item"} and any(t.rstrip("\\/") in {"env:", "env:*"} for t in toks_low[1:])
+    ):
+        return {"decision": "BLOCK", "code": "ENV_DUMP", "reason": "Blocked full environment dump (may expose tokens); query a specific non-secret variable instead."}
+
+    # 8. Inline interpreter scripts naming secret files (python -c "open('.env')", node -e ...)
+    if cmd_head in INLINE_INTERPRETERS and any(t in {"-c", "-e", "--eval"} for t in toks_low[1:3]):
+        if SECRET_NAME_IN_TEXT_RE.search(seg):
+            return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": "Blocked inline script referencing a secret/credential file."}
 
     return None
 
@@ -692,7 +963,7 @@ def _evaluate_shell_command(command: str, repo: Path) -> dict[str, Any]:
 def _is_destructive_mcp_tool(tool_name: str, tool_input: dict[str, Any]) -> str | None:
     if DESTRUCTIVE_MCP_VERB_RE.search(tool_name):
         return tool_name
-    for key in ("Name", "tool_name", "name", "tool", "action", "operation", "method", "command"):
+    for key in ("ToolName", "toolName", "Name", "tool_name", "name", "tool", "action", "operation", "method", "command"):
         val = tool_input.get(key)
         if isinstance(val, str) and DESTRUCTIVE_MCP_VERB_RE.search(val):
             return val
@@ -702,41 +973,165 @@ def _is_destructive_mcp_tool(tool_name: str, tool_input: dict[str, Any]) -> str 
     return None
 
 
+def _installed_repo_from_script() -> Path | None:
+    """Return client repo root when running from an installed `<repo>/.agents/scripts/` copy."""
+    try:
+        sd = Path(__file__).resolve().parent
+        parent = sd.parent
+        if sd.name == "scripts" and parent.name == ".agents":
+            if (parent / "plugin.json").is_file() or (parent / ".antigravity-plugin" / "plugin.json").is_file():
+                return None
+            return parent.parent.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def _is_android_or_harness_dir(d: Path) -> bool:
+    """True when `d` is an Android/Gradle repo, a kit checkout, or a genuine installed `.agents` repo."""
+    for marker in ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradlew", "gradlew.bat"):
+        if (d / marker).exists():
+            return True
+    app_dir = d / "app"
+    if app_dir.is_dir() and any((app_dir / m).exists() for m in ("build.gradle", "build.gradle.kts")):
+        return True
+    if (d / "harness_cli.py").is_file() and (d / "agents" / "VERSION").is_file():
+        return True
+    dot_agents = d / ".agents"
+    if dot_agents.is_dir() and any((dot_agents / f).is_file() for f in ("harness.py", "VERSION", "hooks.json")):
+        return True
+    return False
+
+
 def _resolve_repo_root(payload: dict[str, Any], cwd: Path | None) -> Path:
-    candidates: list[Any] = [
-        os.environ.get("HARNESS_REPO"),
-        payload.get("cwd"),
-        payload.get("workspace"),
-        payload.get("repo"),
-        os.environ.get("ANTIGRAVITY_WORKSPACE"),
-        cwd,
-        Path.cwd(),
-    ]
-    for raw in candidates:
-        if raw:
+    env_harness_repo = os.environ.get("HARNESS_REPO", "").strip()
+    if env_harness_repo:
+        p = Path(env_harness_repo).expanduser()
+        if p.exists():
+            return p.resolve()
+
+    installed_repo = _installed_repo_from_script()
+    if installed_repo is not None:
+        return installed_repo
+
+    explicit_raw: list[Any] = []
+    for ws_key in ("workspacePaths", "workspace_paths"):
+        raw_ws = payload.get(ws_key)
+        if isinstance(raw_ws, str) and raw_ws.strip():
+            explicit_raw.append(raw_ws.strip())
+        elif isinstance(raw_ws, (list, tuple, set)):
+            explicit_raw.extend(x for x in raw_ws if str(x).strip())
+    for key in ("cwd", "workspace", "repo"):
+        if payload.get(key):
+            explicit_raw.append(payload.get(key))
+    for env_key in ("ANTIGRAVITY_WORKSPACE", "ANTIGRAVITY_WORKSPACE_ROOT", "GEMINI_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
+        ev = os.environ.get(env_key, "").strip()
+        if ev:
+            explicit_raw.append(ev)
+    if cwd is not None:
+        explicit_raw.append(cwd)
+
+    try:
+        home_dir: Path | None = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home_dir = None
+
+    def _find_android_ancestor(cand: Path) -> Path | None:
+        for anc in (cand, *cand.parents):
+            if anc.name in {".agents", "agents"}:
+                continue
+            if home_dir is not None and (anc == home_dir or anc in home_dir.parents):
+                break
+            if _is_android_or_harness_dir(anc):
+                return anc
+            if (anc / ".git").exists():
+                break
+        return None
+
+    first_explicit: Path | None = None
+    for raw in explicit_raw:
+        if not raw:
+            continue
+        try:
             p = Path(str(raw)).expanduser()
-            if p.exists():
-                return p.resolve()
-    return (cwd or Path.cwd()).resolve()
+            if not p.exists():
+                continue
+            cand = p.resolve()
+            if not cand.is_dir():
+                cand = cand.parent
+            if first_explicit is None:
+                first_explicit = cand
+        except (OSError, RuntimeError, ValueError):
+            continue
+        matched = _find_android_ancestor(cand)
+        if matched is not None:
+            return matched
+
+    if first_explicit is not None:
+        return first_explicit
+
+    cwd_now = Path.cwd().resolve()
+    return _find_android_ancestor(cwd_now) or cwd_now
+
+
+def _is_relative_target(raw_target: str) -> bool:
+    raw_s = str(raw_target or "").strip()
+    if not raw_s:
+        return False
+    if len(raw_s) >= 2 and raw_s[1] == ":" and raw_s[0].isalpha():
+        return False
+    return not Path(raw_s).expanduser().is_absolute()
+
+
+def _check_cwd_drift(repo: Path, raw_cwd: str, *, allow_script_root: bool = True) -> dict[str, Any] | None:
+    """Block Antigravity CLI #2335 cross-repo Cwd drift targeting a directory outside the active repo."""
+    raw_s = str(raw_cwd or "").strip()
+    if not raw_s:
+        return None
+    p = Path(raw_s).expanduser()
+    is_win_abs = len(raw_s) >= 2 and raw_s[1] == ":" and raw_s[0].isalpha()
+    try:
+        cand = p.resolve() if (p.is_absolute() or is_win_abs) else (repo / p).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {
+            "decision": "BLOCK",
+            "code": "CROSS_REPO_CWD_DRIFT",
+            "reason": f"Blocked operation targeting invalid working directory '{raw_cwd}' outside active repository '{repo}' (#2335).",
+        }
+    repo_res = repo.resolve()
+    if cand == repo_res or cand.is_relative_to(repo_res):
+        return None
+    if allow_script_root:
+        try:
+            script_root = Path(__file__).resolve().parent.parent
+            if cand == script_root or cand.is_relative_to(script_root):
+                return None
+        except (OSError, RuntimeError, ValueError):
+            pass
+    if _is_agent_scratch_or_artifact_path(str(cand)):
+        other = _other_repo_ancestor(cand, repo_res)
+        if other is not None:
+            return {
+                "decision": "BLOCK",
+                "code": "CROSS_REPO_CWD_DRIFT",
+                "reason": f"Blocked operation targeting working directory '{raw_cwd}' inside another repository '{other}' (#2335).",
+            }
+        return None
+    if _allows_companion_target(repo_res, str(cand))[0]:
+        return None
+    return {
+        "decision": "BLOCK",
+        "code": "CROSS_REPO_CWD_DRIFT",
+        "reason": f"Blocked operation targeting working directory '{raw_cwd}' outside active repository '{repo}' (#2335).",
+    }
 
 
 def _should_passthrough_non_android_plugin(repo: Path, *, allow_plugin_passthrough: bool) -> bool:
     if not allow_plugin_passthrough:
         return False
-    try:
-        Path(__file__).resolve().relative_to((repo / ".agents").resolve())
+    if _installed_repo_from_script() is not None:
         return False
-    except (OSError, ValueError):
-        pass
-    for marker in WORKSPACE_MARKERS:
-        if (repo / marker).exists():
-            return False
-    app_dir = repo / "app"
-    if app_dir.is_dir() and any((app_dir / m).exists() for m in ("build.gradle", "build.gradle.kts")):
-        return False
-    if (repo / "harness_cli.py").is_file() and (repo / "agents" / "VERSION").is_file():
-        return False
-    return True
+    return not _is_android_or_harness_dir(repo)
 
 
 def evaluate_payload(
@@ -780,7 +1175,7 @@ def evaluate_payload(
         or os.environ.get("ANTIGRAVITY_TURN_MODE")
         or ""
     ).strip().lower()
-    if turn_mode == "btw":
+    if turn_mode == "btw" and norm_tool not in FILE_READ_TOOLS:
         return {
             "decision": "BLOCK",
             "code": "TRANSIENT_BTW_READONLY",
@@ -791,11 +1186,22 @@ def evaluate_payload(
     if _should_passthrough_non_android_plugin(repo, allow_plugin_passthrough=allow_plugin_passthrough):
         return {"decision": "ALLOW", "code": "NON_ANDROID_PASSTHROUGH", "reason": "Non-Android repository plugin pass-through."}
 
+    installed_repo = _installed_repo_from_script()
+    has_workspace_anchor = bool(
+        installed_repo is not None
+        or payload.get("workspacePaths")
+        or payload.get("workspace_paths")
+        or os.environ.get("HARNESS_REPO", "").strip()
+    )
+    payload_cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+
     # File mutations, moves, renames & deletes
     if norm_tool in FILE_WRITE_TOOLS or norm_tool in FILE_DELETE_MOVE_TOOLS:
         targets: list[str] = []
         path_keys = (
             "TargetFile",
+            "Path",
+            "AbsolutePath",
             "target_file",
             "file_path",
             "path",
@@ -821,19 +1227,37 @@ def evaluate_payload(
                     targets.append(s)
 
         content_parts: list[str] = []
-        for k in ("CodeContent", "ReplacementContent", "content", "new_str", "new_text", "patch", "diff", "input"):
+        for k in ("CodeContent", "ReplacementContent", "Content", "Replacement", "content", "new_str", "new_text", "patch", "diff", "input"):
             v = tool_input.get(k)
             if isinstance(v, str) and v:
                 content_parts.append(v)
-        if isinstance(tool_input.get("ReplacementChunks"), list):
-            for ch in tool_input["ReplacementChunks"]:
-                if isinstance(ch, dict) and isinstance(ch.get("ReplacementContent"), str):
-                    content_parts.append(ch["ReplacementContent"])
-        combined_content = "\n".join(content_parts)
+        for list_key in ("ReplacementChunks", "Edits", "edits"):
+            chunks = tool_input.get(list_key)
+            if not isinstance(chunks, list):
+                continue
+            for ch in chunks:
+                if not isinstance(ch, dict):
+                    continue
+                for ck in ("ReplacementContent", "Replacement", "new_string", "new_str"):
+                    if isinstance(ch.get(ck), str):
+                        content_parts.append(ch[ck])
+        combined_content = ("\r\n" if any("\r\n" in part for part in content_parts) else "\n").join(content_parts)
         patch_text = str(tool_input.get("patch") or tool_input.get("diff") or tool_input.get("input") or "")
 
         if not targets and (norm_tool == "apply_patch" or patch_text):
-            return check_write_safety(repo, "", tool_name="apply_patch", content=combined_content, patch_text=patch_text or combined_content)
+            patch_body = patch_text or combined_content
+            if has_workspace_anchor and payload_cwd.strip():
+                patch_targets = _extract_patch_paths(patch_body)
+                if any(_is_relative_target(pt) for pt in patch_targets):
+                    drift = _check_cwd_drift(repo, payload_cwd, allow_script_root=True)
+                    if drift is not None:
+                        return drift
+            return check_write_safety(repo, "", tool_name="apply_patch", content=combined_content, patch_text=patch_body)
+
+        if has_workspace_anchor and payload_cwd.strip() and any(_is_relative_target(t) for t in targets):
+            drift = _check_cwd_drift(repo, payload_cwd, allow_script_root=True)
+            if drift is not None:
+                return drift
 
         for t in targets or [""]:
             res = check_write_safety(repo, t, tool_name=norm_tool, content=combined_content, patch_text=patch_text)
@@ -843,6 +1267,16 @@ def evaluate_payload(
 
     # Shell commands
     if norm_tool in SHELL_TOOLS:
+        for cwd_key in ("Cwd", "WorkingDirectory", "cwd", "workdir", "working_directory", "directory"):
+            raw_tool_cwd = tool_input.get(cwd_key)
+            if isinstance(raw_tool_cwd, str) and raw_tool_cwd.strip():
+                drift = _check_cwd_drift(repo, raw_tool_cwd, allow_script_root=False)
+                if drift is not None:
+                    return drift
+        if has_workspace_anchor and payload_cwd.strip():
+            drift = _check_cwd_drift(repo, payload_cwd, allow_script_root=True)
+            if drift is not None:
+                return drift
         cmd = str(tool_input.get("CommandLine") or tool_input.get("command") or tool_input.get("cmd") or tool_input.get("script") or "")
         return _evaluate_shell_command(cmd, repo)
 
@@ -863,7 +1297,14 @@ def evaluate_payload(
 
     # Browser / URL / image tools: scan inputs for accidental secret leakage only
     if norm_tool.startswith("browser_") or norm_tool in BROWSER_URL_IMAGE_TOOLS:
-        all_text = "\n".join(_collect_strings(tool_input))
+        strings = _collect_strings(tool_input)
+        for s in strings:
+            low_s = s.strip().lower()
+            if low_s.startswith("file:") and _is_secret_read_target(low_s.split("?", 1)[0]):
+                return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": f"Blocked {raw_tool} opening secret/credential file URL."}
+            if re.search(r"^[a-z]+://(?:169\.254\.169\.254|metadata\.google\.internal|\[?fd00:ec2::254\]?)(?:[:/]|$)", low_s):
+                return {"decision": "BLOCK", "code": "METADATA_ENDPOINT", "reason": f"Blocked {raw_tool} access to cloud metadata endpoint."}
+        all_text = "\n".join(strings)
         secret_hit = scan_text_for_secrets(all_text)
         if secret_hit:
             return {"decision": "BLOCK", "code": "SECRET_DETECTED", "reason": f"Blocked {raw_tool} call containing potential {secret_hit}."}
@@ -871,22 +1312,11 @@ def evaluate_payload(
 
     # File reads: allow source/docs freely, block credential/secret files
     if norm_tool in FILE_READ_TOOLS:
-        for k in ("AbsolutePath", "path", "file_path", "target_file", "file", "uri", "url"):
+        for k in ("Path", "AbsolutePath", "File", "Uri", "path", "file_path", "target_file", "file", "uri", "url"):
             val = tool_input.get(k)
             if not isinstance(val, str) or not val.strip():
                 continue
-            low_val = val.strip().replace("\\", "/").lower()
-            base_val = posixpath.basename(low_val)
-            is_env = base_val == ".env" or (base_val.startswith(".env.") and not any(base_val.endswith(s) for s in ENV_EXAMPLE_SUFFIXES))
-            is_cred = (
-                is_env
-                or base_val in PROTECTED_ENV_NAMES
-                or base_val.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "service-account", "service_account"))
-                or any(low_val.endswith(ext) for ext in SENSITIVE_EXTENSIONS)
-                or "/.ssh/" in low_val
-                or low_val.endswith("/.gemini/oauth_creds.json")
-            )
-            if is_cred:
+            if _is_secret_read_target(val):
                 return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": f"Blocked read of secret/credential file '{val}'."}
         return {"decision": "ALLOW", "code": "OK", "reason": "Safe read allowed."}
 
@@ -898,16 +1328,29 @@ def evaluate_payload(
     return {"decision": "ALLOW", "code": "OK", "reason": "Tool passed stateless safety check."}
 
 
+def _configure_utf8_stdio() -> None:
+    """Force UTF-8 stdio on Windows (#2332) so non-UTF-8 locales never emit invalid bytes."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _emit_hook_result(decision: str, reason: str) -> int:
     # Antigravity decodes hook stdout with protojson and rejects unknown fields;
     # non-zero exit codes cause Antigravity CLI v1.5.25+ to fail open. Always exit 0.
+    # ensure_ascii=True guarantees 7-bit UTF-8-safe protojson output on any Windows codepage (#2332).
     mapped = {"ALLOW": "allow", "BLOCK": "deny", "ASK": "ask"}.get(decision.upper(), "deny")
-    sys.stdout.write(json.dumps({"decision": mapped, "reason": reason}, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps({"decision": mapped, "reason": reason}, ensure_ascii=True) + "\n")
     sys.stdout.flush()
     return 0
 
 
 def main() -> int:
+    _configure_utf8_stdio()
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
@@ -915,7 +1358,7 @@ def main() -> int:
     if not raw.strip():
         return _emit_hook_result("BLOCK", "Empty PreToolUse payload (fail-closed).")
     payload = json.loads(raw)
-    res = evaluate_payload(payload, cwd=Path.cwd(), allow_plugin_passthrough=True)
+    res = evaluate_payload(payload, cwd=Path.cwd(), allow_plugin_passthrough=(_installed_repo_from_script() is None))
     decision = str(res.get("decision") or "BLOCK").upper()
     reason = str(res.get("reason") or "Blocked by pre_tool_safety.")
     return _emit_hook_result(decision, reason)
@@ -925,12 +1368,13 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except BaseException as exc:  # #2136 fail-closed outer guard
+        _configure_utf8_stdio()
         if isinstance(exc, SystemExit):
             if exc.code not in (None, 0):
-                sys.stdout.write(json.dumps({"decision": "deny", "reason": f"Safety hook exited abnormally ({exc.code})."}) + "\n")
+                sys.stdout.write(json.dumps({"decision": "deny", "reason": f"Safety hook exited abnormally ({exc.code})."}, ensure_ascii=True) + "\n")
                 sys.stdout.flush()
             raise SystemExit(0)
         reason = f"Safety hook failed closed ({type(exc).__name__}: {exc})."
-        sys.stdout.write(json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=True) + "\n")
         sys.stdout.flush()
         raise SystemExit(0)
