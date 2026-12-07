@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "android-agent-harness",
   "displayName": "Android Agent Harness",
-  "version": "1.6.6",
-  "description": "Approval-first, evidence-bound engineering governance for AI coding agents on Native Android and Kotlin Multiplatform (KMM / KMP).",
+  "version": "2.0.0",
+  "description": "Lean, guard-only Orchestrator-native security hooks and deterministic Android/KMP static, Gradle, and device gates.",
   "author": {
     "name": "Rabee Elkholy",
     "url": "https://github.com/rabee-elkholy"
@@ -16,14 +16,14 @@
     "kotlin",
     "kmp",
     "jetpack-compose",
+    "orchestrator",
     "verification",
-    "code-review",
     "harness"
   ],
   "suggestedPrompts": [
     "Run Android Agent Harness doctor checks on this repository",
-    "Inspect impacted Android modules and draft an approval-first plan",
-    "Verify Kotlin lint, string parity, Room migrations, and unit tests"
+    "Run static Android/KMP preflight checks (python .agents/harness.py check)",
+    "Verify impacted Kotlin unit tests and device install via harness"
   ],
   "logo": "docs/assets/logo-icon.png",
   "skills": [

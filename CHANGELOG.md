@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.0] - 2026-12-07
+
+### Lean, Guard-Only Orchestrator-Native Architecture
+
+- **Stateless `PreToolUse` Security Guard (`agents/hooks.json`, `agents/scripts/pre_tool_safety.py`)**:
+  - Replaced the multi-file stateful hook engine and `Stop` continuation hooks with one stateless, zero-lock, zero-sleep `PreToolUse` fail-closed guard (`decision`/`reason` protojson contract, exit `0`, empty stderr).
+  - Unblocked native Orchestrator subagents and fast parallel MCP tool batching (allowing read-only and secret-free MCP operations including `create_*`/`update_*`/`comment_*` while denying secrets, path traversals, mixed CRLF writes, protected-path edits, and destructive shell/`rm`/`git`/`adb` actions).
+- **Removed Heavy v1 Orchestration Overhead**:
+  - Removed `agents/pm/`, `agents/subagents/`, `agents/scripts/{_safety,_workflow,_delegation,_web_relay,integrations,doctor}`, 9 workflow/PM/meta skills, `workflow.py`, `Stop` hooks, task-state leases, and v1 review routing tables.
+  - Kept all 7 high-signal Android/KMP domain skills (`android-security-billing`, `android-ui-diagnostics`, `compose-inspector`, `gradle-build-optimizer`, `kotlin-coroutines-expert`, `phone-e2e`, `systematic-debugging`) updated for v2 CLI commands.
+- **Minimal Always-On Context Budget (~3.5 KB total)**:
+  - Slimmed `agents/rules/harness-rules.md`, `AGENTS.md.template`, and `GEMINI.md.template` under a tight `<= 4,000` bytes each / `<= 8,000` bytes combined release ceiling.
+- **Zero-Token Stateless Android/KMP CLI & Optional `pre-commit` (`agents/harness.py`, `harness_cli.py`, `lifecycle.py`)**:
+  - Exposed unified stateless commands: `check`/`preflight` (`--staged`, `--all`, `--files`, `--no-cache`, `--json`), `test` (`--impacted`), `compile`, `assemble`, `device` (`--build`), `debug`, `e2e`, `maestro`, `android-ui`, `android-inspect`, `roborazzi`, `health`, `graph`, `dep-inspect`, `symbol`, `context`, `workspace`, `baseline`, `pre-commit` (`--install`, `--uninstall`, `--status`), `doctor`, `repair`.
+  - Bumped architecture major to `2` (`ownership-v2.json`), pruned legacy v1 `.agents/{pm,subagents,agents,workflows,command-packs}` artifacts automatically on upgrade/repair, and simplified `harness_doctor.py` and `build_antigravity_plugin.py` (7 domain skills, 0 custom subagent wrappers).
+
 ## [1.6.6] - 2026-12-06
 
 ### Preflight TEST_ONLY Cache, Targeted Flaky Retry & @Preview Parity

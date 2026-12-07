@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "android-agent-harness"
-version = "1.6.6"
-description = "Approval-first, evidence-bound engineering harness for Android and KMM/KMP (Kotlin Multiplatform Mobile) projects on Google Antigravity."
+version = "2.0.0"
+description = "Lean, guard-only Orchestrator-native engineering harness and deterministic Android/KMP static & Gradle gates."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Rabee Elkholy" }]
-keywords = ["android", "kmm", "kmp", "kotlin-multiplatform", "antigravity", "ai-agents", "code-review", "governance", "mcp"]
+keywords = ["android", "kmm", "kmp", "kotlin-multiplatform", "antigravity", "ai-agents", "orchestrator", "lint", "mcp"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -53,10 +53,8 @@ namespaces = true
     ".gitignore",
     "hooks.json",
     "mcp_config.json",
-    "pm/*",
     "rules/*",
     "skills/**/*",
-    "subagents/*",
     "tool-adapters/*",
     "tool-adapters/**/*"
 ]
