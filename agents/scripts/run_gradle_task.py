@@ -58,24 +58,25 @@ def _build_lock(repo: Path):
     lock_dir = (root / ".agents" / "cache") if (root / ".agents").is_dir() else (root / ".gradle")
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_file = lock_dir / "gradle-build.lock"
+    timeout_sec = float(os.environ.get("HARNESS_BUILD_LOCK_TIMEOUT_SEC", "1800") or "1800")
+    deadline = time.monotonic() + max(0.0, timeout_sec)
     with _THREAD_BUILD_LOCK:
         with open(lock_file, "a+", encoding="utf-8") as fh:
             if os.name == "nt":
                 import msvcrt
 
-                timeout_sec = float(os.environ.get("HARNESS_BUILD_LOCK_TIMEOUT_SEC", "1800") or "1800")
-                deadline = time.monotonic() + max(0.0, timeout_sec)
                 while True:
                     fh.seek(0)
                     try:
                         msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
                         break
                     except OSError as exc:
-                        if time.monotonic() >= deadline:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
                             raise _ExpectedArtifactError(
                                 f"Timed out waiting for Gradle build lock after {timeout_sec:.0f}s ({lock_file})"
                             ) from exc
-                        time.sleep(0.2)
+                        time.sleep(min(0.2, max(0.01, remaining)))
                 try:
                     yield
                 finally:
@@ -85,8 +86,26 @@ def _build_lock(repo: Path):
                     except OSError:
                         pass
             else:
+                import errno
                 import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+                while True:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as exc:
+                        if not isinstance(exc, BlockingIOError) and exc.errno not in (
+                            errno.EACCES,
+                            errno.EAGAIN,
+                            errno.EWOULDBLOCK,
+                        ):
+                            raise
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise _ExpectedArtifactError(
+                                f"Timed out waiting for Gradle build lock after {timeout_sec:.0f}s ({lock_file})"
+                            ) from exc
+                        time.sleep(min(0.2, max(0.01, remaining)))
                 try:
                     yield
                 finally:
