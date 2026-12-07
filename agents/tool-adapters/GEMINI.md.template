@@ -4,5 +4,5 @@
 - Authoritative rules: `.agents/rules/harness-rules.md`.
 - Hook guard: `.agents/hooks.json` (`pre_tool_safety.py`, stateless fail-closed `PreToolUse`).
 - Native Orchestrator & subagent execution apply directly; batch MCP calls normally without custom harness task state.
-- Run deterministic checks via `{{PY}} .agents/harness.py check`, `test --impacted`, `assemble`, `device`, `doctor`.
+- Run deterministic checks via `{{PY}} .agents/harness.py check`, `test --impacted`, `gradle`, `assemble`, `device`, `doctor`.
 - Never poll background tasks or subagents in a loop (Zero-Polling invariant).

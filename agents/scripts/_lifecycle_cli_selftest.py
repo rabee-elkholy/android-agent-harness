@@ -390,6 +390,23 @@ class LifecycleAndCliTests(unittest.TestCase):
             )
             self.assertEqual(proc_eq.returncode, 0, proc_eq.stderr)
 
+            proc_cmds = subprocess.run(
+                [sys.executable, str(AGENTS_DIR / "harness.py"), f"--repo={mobile}", "commands", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_cmds.returncode, 0, proc_cmds.stderr)
+            self.assertIn("gradle", [row.get("command") for row in json.loads(proc_cmds.stdout)])
+
+            proc_gradle_help = subprocess.run(
+                [sys.executable, str(AGENTS_DIR / "harness.py"), f"--repo={mobile}", "gradle", "--help"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_gradle_help.returncode, 0, proc_gradle_help.stderr)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(LifecycleAndCliTests)

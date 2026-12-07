@@ -7,6 +7,7 @@ PUBLIC_COMMANDS: tuple[tuple[str, str], ...] = (
     ("test", "Impacted or full JVM unit tests with serialized Gradle execution"),
     ("compile", "Scoped Kotlin/Java compile verification via serialized Gradle"),
     ("assemble", "Serialized APK build via run_gradle_task.py"),
+    ("gradle", "Serialized custom Gradle/KMP tasks via run_gradle_task.py with bounded output"),
     ("device", "Physical device / emulator / iOS Simulator install, start, status, uninstall"),
     ("debug", "Stateless ADB logcat, crash capture, and live debugging tools"),
     ("e2e", "Autonomous phone E2E flow runner over ADB/UIAutomator"),

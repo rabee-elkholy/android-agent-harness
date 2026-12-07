@@ -19,8 +19,10 @@ Run deterministic CLI checks through `python .agents/harness.py` (never raw `./g
 
 - **Pre-commit / delivery static gate**: `python .agents/harness.py check` (`--staged` or `--all` for full repo scan).
 - **JVM unit tests**: `python .agents/harness.py test --impacted` (or `--all`).
-- **Compile / APK build**: `python .agents/harness.py compile` / `python .agents/harness.py assemble`.
+- **Compile / APK build / Gradle tasks**: `python .agents/harness.py compile` / `assemble` / `gradle <tasks...>`.
 - **Device & UI**: `python .agents/harness.py device install-start --build`, `debug`, `e2e`, `maestro`, `roborazzi`, `android-ui`, `android-inspect`.
+- **Visual UI check (auto on Compose UI edits)**: After creating or modifying Compose UI (screens, sheets, dialogs, design-system components), render the affected `@Preview` PNGs (`python .agents/harness.py android-ui list` -> `render --fqn <PreviewFqn>`, covering Light/Dark and RTL when present) and visually inspect them with `read_file` before delivery to catch clipping, overlap, contrast, or spacing bugs (skip cleanly if `android-ui capabilities --json` is unavailable).
+- **Physical device check (auto only when connected)**: After building Android app changes, check `python .agents/harness.py device status`; if an eligible physical device is connected, install and launch the APK (`python .agents/harness.py device install-start`, adding `--build` only if not just assembled) and check `debug` for startup crashes before delivery. If no device is connected, do nothing (never start an emulator or fail delivery).
 - **Diagnostics**: `python .agents/harness.py doctor` | optional commit hook: `python .agents/harness.py pre-commit --install`.
 
 ## Code & Security Boundaries

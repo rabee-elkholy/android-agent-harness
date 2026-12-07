@@ -1,6 +1,6 @@
 ---
 name: android-ui-diagnostics
-description: Runs optional Compose preview discovery/rendering (`android-ui`), live Android Studio symbol/docs inspection (`android-inspect`), and headless JVM Roborazzi bounds checks. Don't use as a substitute for unit-test or device verification.
+description: Runs Compose preview discovery/rendering (`android-ui`) for visual UI verification, live Android Studio symbol/docs inspection (`android-inspect`), and headless JVM Roborazzi bounds checks. Don't use as a substitute for unit-test or device verification.
 version: 2.0.0
 kernel-major: 2
 disable-slash-command: true
@@ -8,7 +8,7 @@ disable-slash-command: true
 
 # Android UI, Studio Inspection & Roborazzi Diagnostics
 
-Self-contained zero-hop guide for optional Antigravity `android-cli-plugin` and headless JVM layout verification. Never auto-install SDK tools or start emulators without explicit request.
+Self-contained zero-hop guide for Antigravity `android-cli-plugin` visual Compose preview verification and headless JVM layout checks. Never auto-install SDK tools or start emulators without explicit request.
 
 ## 1. Compose Preview Loop (`android-ui`)
 1. Probe once when inspecting UI: `python .agents/harness.py android-ui capabilities --json`.

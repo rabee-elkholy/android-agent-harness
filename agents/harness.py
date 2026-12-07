@@ -18,6 +18,7 @@ SCRIPT_MAP: dict[str, str] = {
     "check": "preflight_check.py",
     "preflight": "preflight_check.py",
     "test": "run_tests_gate.py",
+    "gradle": "run_gradle_task.py",
     "device": "run_device.py",
     "debug": "debug_device.py",
     "e2e": "phone_e2e.py",
