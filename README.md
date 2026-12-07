@@ -18,7 +18,7 @@
   <a href="#quick-start"><b>Quick Start</b></a> ·
   <a href="#v2-architecture"><b>v2 Architecture</b></a> ·
   <a href="#deterministic-android-kmp-gates"><b>Static &amp; Gradle Gates</b></a> ·
-  <a href="#7-domain-skills"><b>7 Domain Skills</b></a> ·
+  <a href="#8-domain-skills"><b>8 Domain Skills</b></a> ·
   <a href="#docs"><b>Docs</b></a>
 </p>
 
@@ -83,7 +83,7 @@ python .agents/harness.py repair
 Open your Android or KMM/KMP repository root and paste:
 
 ```text
-Read https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.0/docs/install-or-update-prompt.md and follow all instructions.
+Read https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.1/docs/install-or-update-prompt.md and follow all instructions.
 ```
 
 ### Terminal installation
@@ -102,15 +102,16 @@ android-harness init --repo /path/to/android-project --replace-legacy
 
 ---
 
-## 7 Domain Skills
+## 8 Domain Skills
 
-1. `android-security-billing` — Auth, crypto, Keystore, BillingClient, and exported component safety
-2. `android-ui-diagnostics` — Headless `android-ui` Compose previews, indexed `android-inspect`, and Roborazzi checks
-3. `compose-inspector` — Recomposition stability, modifier order, state hoisting, and modular Compose screens
-4. `gradle-build-optimizer` — Variant resolution, Gradle daemon hygiene, and compiler/test diagnostics
-5. `kotlin-coroutines-expert` — Structured concurrency, `CancellationException` propagation, and `Flow` lifecycles
-6. `phone-e2e` — Physical device and Maestro end-to-end UI verification workflows
-7. `systematic-debugging` — Hypothesis-driven ADB/logcat/JVM root-cause analysis
+1. `android-code-review` — High-signal on-demand review checklist (bugs, concurrency, blast-radius, security, 4-pillar ANR/16 KB performance, RTL/Edge-to-Edge UI, spec & tests)
+2. `android-security-billing` — Auth, crypto, Keystore, BillingClient, and exported component safety
+3. `android-ui-diagnostics` — Headless `android-ui` Compose previews, indexed `android-inspect`, and Roborazzi checks
+4. `compose-inspector` — Recomposition stability, modifier order, state hoisting, and modular Compose screens
+5. `gradle-build-optimizer` — Variant resolution, Gradle daemon hygiene, and compiler/test diagnostics
+6. `kotlin-coroutines-expert` — Structured concurrency, `CancellationException` propagation, and `Flow` lifecycles
+7. `phone-e2e` — Physical device and Maestro end-to-end UI verification workflows
+8. `systematic-debugging` — Hypothesis-driven ADB/logcat/JVM root-cause analysis
 
 ---
 

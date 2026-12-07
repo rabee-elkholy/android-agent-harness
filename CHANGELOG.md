@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.1] - 2026-12-07
+
+### On-Demand Android Code Review Skill
+
+- **Added `android-code-review` Domain Skill (`agents/skills/android-code-review/SKILL.md`)**:
+  - Distilled all 5 high-signal Android/KMP specialist review lenses from the retired v1 reviewers (bugs/concurrency/Compose Strong Skipping state & lifecycle, architecture/caller blast-radius/multi-entry back-stack & Room persistence, security/privacy & 4-pillar ANR/16 KB performance prevention, RTL/Android 15+ Edge-to-Edge UI quality, and spec compliance + unit test hygiene) into an on-demand `SKILL.md` reference.
+  - Zero always-on instruction overhead (`3,464B` total always-on prompt budget unchanged), zero `Stop` hooks, zero custom state locks, and 100% compatible with Google Antigravity native `Orchestrator` subagents and single-model workflows.
+- **Validation & Packaging Coverage**:
+  - Added `REVIEW-PRESSURE-01` to `scripts_dev/skill_evals/skill_eval_cases.json` and updated plugin/documentation skill counts (`8` domain skills, `0` custom subagent wrappers).
+
 ## [2.0.0] - 2026-12-07
 
 ### Lean, Guard-Only Orchestrator-Native Architecture

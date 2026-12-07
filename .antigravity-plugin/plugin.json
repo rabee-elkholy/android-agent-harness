@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "android-agent-harness",
   "displayName": "Android Agent Harness",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Lean, guard-only Orchestrator-native security hooks and deterministic Android/KMP static, Gradle, and device gates.",
   "author": {
     "name": "Rabee Elkholy",
