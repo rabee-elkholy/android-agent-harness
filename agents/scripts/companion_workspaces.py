@@ -296,24 +296,34 @@ def match_companion_target(repo: Path, raw_target: str | Path) -> tuple[bool, Pa
 def _command_references_path(command: str, target_root: Path) -> bool:
     """Case-insensitive on Windows check whether `command` explicitly names `target_root`."""
     cmd_norm = str(command or "").replace("\\", "/")
-    root_posix = target_root.resolve().as_posix().rstrip("/")
+    resolved_posix = target_root.resolve().as_posix().rstrip("/")
+    raw_posix = target_root.as_posix().rstrip("/")
+    candidates: list[str] = []
+    for cand in (
+        resolved_posix,
+        raw_posix,
+        resolved_posix[len("/private") :] if resolved_posix.startswith(("/private/var/", "/private/tmp/", "/private/etc/")) else "",
+    ):
+        if cand and cand not in candidates:
+            candidates.append(cand)
     if os.name == "nt":
         cmd_cmp = cmd_norm.lower()
-        root_cmp = root_posix.lower()
+        candidates = [c.lower() for c in candidates]
     else:
         cmd_cmp = cmd_norm
-        root_cmp = root_posix
-    idx = 0
-    while True:
-        pos = cmd_cmp.find(root_cmp, idx)
-        if pos < 0:
-            return False
-        end = pos + len(root_cmp)
-        after_ok = (end == len(cmd_cmp)) or (cmd_cmp[end] in {"/", " ", "\t", '"', "'", ";", "&", "|", "\r", "\n", ")", ":"})
-        before_ok = (pos == 0) or (cmd_cmp[pos - 1] in {" ", "\t", '"', "'", "=", ";", "&", "|", "\r", "\n", "("})
-        if before_ok and after_ok:
-            return True
-        idx = pos + 1
+    for root_cmp in candidates:
+        idx = 0
+        while True:
+            pos = cmd_cmp.find(root_cmp, idx)
+            if pos < 0:
+                break
+            end = pos + len(root_cmp)
+            after_ok = (end == len(cmd_cmp)) or (cmd_cmp[end] in {"/", " ", "\t", '"', "'", ";", "&", "|", "\r", "\n", ")", ":"})
+            before_ok = (pos == 0) or (cmd_cmp[pos - 1] in {" ", "\t", '"', "'", "=", ";", "&", "|", "\r", "\n", "("})
+            if before_ok and after_ok:
+                return True
+            idx = pos + 1
+    return False
 
 
 def _command_touches_primary_or_secrets(repo: Path, command: str) -> str:

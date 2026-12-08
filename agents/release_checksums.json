@@ -44,7 +44,7 @@
     "agents/scripts/capture_screen.py": "fe26703737f33a419b8daa044db1afd475aec824ca018469f792acdb95df4f03",
     "agents/scripts/check_kit_update.py": "97a343c1915b5215f74e0e822935bf4635fef5e4215dfc7b8a66cdcb5372b432",
     "agents/scripts/check_strings.py": "71a1a2b4874f417768c31628be953ecfadfc4e04e3d3bdd030be5ff2ba298cdb",
-    "agents/scripts/companion_workspaces.py": "65ef66006a3605fa97d28af623a2ed6d79f7cce6038dbd51ab95fd55b79324ea",
+    "agents/scripts/companion_workspaces.py": "bac63232992087b74535e466d7a8010876037027790499b90ed20f39b700fa6e",
     "agents/scripts/context_presentation.py": "a77917fd549b7b9a26fb1e3d5e3147a85237aba8e7b8c16b99281eb10b117555",
     "agents/scripts/debug_device.py": "d2208b02022f781d7c93e2761bb829e970e6680b6fce86aa02221e0fb1db7d7f",
     "agents/scripts/debug_instrumentation.py": "7b0ecdc5621370451bac4d5715e1e7968a6293b7dac58e55fe710f7efeb2c842",
