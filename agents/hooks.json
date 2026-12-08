@@ -1,6 +1,13 @@
 {
   "android-harness-safety": {
     "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python -X utf8 scripts/session_start_context.py",
+        "timeout": 8
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "run_command|shell|execute_command|bash|terminal|run_shell_command|write_to_file|write_file|create_file|replace_file_content|multi_replace_file_content|edit_file|edit|multiedit|apply_patch|str_replace_editor|delete_file|remove_file|unlink_file|move_file|rename_file",

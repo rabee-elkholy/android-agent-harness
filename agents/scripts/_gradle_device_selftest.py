@@ -116,6 +116,40 @@ class GradleAndDeviceTests(unittest.TestCase):
                     proc.terminate()
                 proc.wait(timeout=5)
 
+    def test_05_test_all_kmp_module_resolution(self) -> None:
+        proc_help = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "run_tests_gate.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
+        self.assertIn("--all", proc_help.stdout)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "kmp-app"
+            (repo / "gradle").mkdir(parents=True)
+            (repo / "settings.gradle.kts").write_text('rootProject.name = "KmpApp"\ninclude(":app", ":shared")\n', encoding="utf-8")
+            (repo / "gradle" / "libs.versions.toml").write_text(
+                '[plugins]\nandroidApplication = { id = "com.android.application" }\n'
+                'kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform" }\n'
+                'androidMultiplatformLibrary = { id = "com.android.kotlin.multiplatform.library" }\n',
+                encoding="utf-8",
+            )
+            (repo / "app").mkdir()
+            (repo / "app" / "build.gradle.kts").write_text(
+                'plugins { alias(libs.plugins.androidApplication) }\ndependencies { implementation(project(":shared")) }\n',
+                encoding="utf-8",
+            )
+            (repo / "shared").mkdir()
+            (repo / "shared" / "build.gradle.kts").write_text(
+                'plugins {\n    alias(libs.plugins.kotlinMultiplatform)\n    alias(libs.plugins.androidMultiplatformLibrary)\n}\n',
+                encoding="utf-8",
+            )
+            tasks = run_tests_gate.resolve_target_tasks(repo, None, all_modules=True)
+            self.assertIn(":shared:testAndroidHostTest", tasks, tasks)
+            self.assertEqual(len(tasks), 2, tasks)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

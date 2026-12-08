@@ -215,6 +215,73 @@ def _check_pre_tool_safety(repo: Path, kit_root: Path, checks: list[dict], hook_
     _add_check(checks, "pre_tool_safety", "PASS", "PreToolUse guard verified allow+deny in Antigravity toolCall protojson")
 
 
+def _check_session_start(repo: Path, kit_root: Path, checks: list[dict]) -> None:
+    if os.environ.get("_IN_HOOK_SELFTEST") == "1":
+        _add_check(checks, "session_start", "PASS", "Skipped live SessionStart probe (_IN_HOOK_SELFTEST=1)")
+        return
+    hooks_path = kit_root / "hooks.json"
+    session_cmd = ""
+    if hooks_path.is_file():
+        try:
+            data = json.loads(hooks_path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                for group_cfg in data.values():
+                    if not isinstance(group_cfg, dict):
+                        continue
+                    for item in group_cfg.get("SessionStart") or []:
+                        if isinstance(item, dict) and "session_start_context.py" in str(item.get("command") or ""):
+                            session_cmd = str(item.get("command") or "")
+                            break
+        except (OSError, ValueError):
+            session_cmd = ""
+    script_path = kit_root / "scripts" / "session_start_context.py"
+    if not session_cmd or not script_path.is_file():
+        _add_check(checks, "session_start", "INFO", "SessionStart context hook not configured")
+        return
+    try:
+        cmd_parts = split_command(session_cmd)
+    except ValueError:
+        cmd_parts = [sys.executable, "-X", "utf8", str(script_path)]
+    env = dict(os.environ)
+    env["HARNESS_REPO"] = str(repo)
+    try:
+        proc = subprocess.run(
+            cmd_parts,
+            cwd=str(kit_root),
+            input=json.dumps({"cwd": str(repo), "workspacePaths": [str(repo)], "hookEventName": "SessionStart"}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _add_check(checks, "session_start", "FAIL", f"SessionStart execution error: {exc}")
+        return
+    if proc.returncode != 0 or (proc.stderr or "").strip():
+        _add_check(checks, "session_start", "FAIL", f"rc={proc.returncode}, stderr={proc.stderr!r}")
+        return
+    try:
+        out = json.loads((proc.stdout or "").strip())
+    except ValueError as exc:
+        _add_check(checks, "session_start", "FAIL", f"Non-JSON SessionStart stdout: {exc}")
+        return
+    if not isinstance(out, dict):
+        _add_check(checks, "session_start", "FAIL", f"Unexpected SessionStart payload type: {type(out).__name__}")
+        return
+    steps = out.get("injectSteps") or []
+    msg = ""
+    if steps and isinstance(steps[0], dict):
+        sm = steps[0].get("systemMessage")
+        if isinstance(sm, dict):
+            msg = str(sm.get("systemMessage") or "")
+    if len(msg) > 5500:
+        _add_check(checks, "session_start", "FAIL", f"Injected SessionStart message too long ({len(msg)} chars)")
+        return
+    _add_check(checks, "session_start", "PASS", f"SessionStart anchor healthy ({len(msg)} chars)")
+
+
 def _check_instruction_budget(repo: Path, kit_root: Path, is_kit: bool, checks: list[dict]) -> None:
     rules_path = kit_root / "rules" / "harness-rules.md"
     agents_path = (kit_root / "tool-adapters" / "AGENTS.md.template") if is_kit else (repo / "AGENTS.md")
@@ -288,6 +355,7 @@ def run_doctor(
     hook_parts = _check_hooks_and_python(repo, kit_root, checks)
     if not install_check:
         _check_pre_tool_safety(repo, kit_root, checks, hook_parts=hook_parts)
+        _check_session_start(repo, kit_root, checks)
     _check_instruction_budget(repo, kit_root, is_kit, checks)
     _check_toolchain_and_state(repo, kit_root, is_kit, checks, include_device=include_device)
 

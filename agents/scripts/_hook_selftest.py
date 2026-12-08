@@ -752,6 +752,73 @@ class PreToolSafetyTests(unittest.TestCase):
             )
             self.assertEqual(r_chained_ask["decision"], "FORCE_ASK", r_chained_ask)
 
+    def test_14_session_start_context_contract(self) -> None:
+        """SessionStart injects bounded active rules anchor on Android repos and {} on non-Android repos."""
+        hooks_cfg = json.loads((SCRIPTS_DIR.parent / "hooks.json").read_text(encoding="utf-8"))
+        ss_entries = hooks_cfg["android-harness-safety"].get("SessionStart") or []
+        self.assertTrue(ss_entries)
+        self.assertIn("-X utf8 scripts/session_start_context.py", ss_entries[0]["command"])
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            repo = _make_android_repo(root / "app-ss", git_policy="ask")
+            ctx = repo / ".agents" / "project-context"
+            ctx.mkdir(parents=True, exist_ok=True)
+            (ctx / "developer-instructions.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "instructions": [
+                            {"id": "pi-active", "status": "ACTIVE", "scope": {"kind": "GLOBAL", "value": "*"}, "text": "Use centralized DashboardCommandAction constants only."},
+                            {"id": "pi-old", "status": "SUPERSEDED", "scope": {"kind": "GLOBAL", "value": "*"}, "text": "OBSOLETE RULE MUST NOT APPEAR"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (ctx / "project-notes.md").write_text(
+                "# Notes\n## Product Spec & Tracker\n- **Authoritative Issue Tracker**: Linear BRI\n- **Verification**: `python .agents/harness.py test --all`\n",
+                encoding="utf-8",
+            )
+
+            env = {k: v for k, v in os.environ.items() if k != "HARNESS_REPO"}
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", str(SCRIPTS_DIR / "session_start_context.py")],
+                input=json.dumps({"cwd": str(repo), "workspacePaths": [str(repo)], "hookEventName": "SessionStart"}),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=str(repo),
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            out = json.loads(proc.stdout.strip())
+            msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertLessEqual(len(msg), 5000)
+            self.assertIn("Mobile GIT_POLICY=ask", msg)
+            self.assertIn("DashboardCommandAction constants", msg)
+            self.assertNotIn("OBSOLETE RULE MUST NOT APPEAR", msg)
+            self.assertIn("Linear BRI", msg)
+
+            # Non-Android / empty repo returns {}
+            non_android = root / "plain-dir"
+            non_android.mkdir()
+            proc_empty = subprocess.run(
+                [sys.executable, "-X", "utf8", str(SCRIPTS_DIR / "session_start_context.py")],
+                input=json.dumps({"cwd": str(non_android), "workspacePaths": [str(non_android)], "hookEventName": "SessionStart"}),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=str(non_android),
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc_empty.returncode, 0, proc_empty.stderr)
+            self.assertEqual(proc_empty.stderr, "")
+            self.assertEqual(json.loads(proc_empty.stdout.strip()), {})
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)

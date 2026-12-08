@@ -545,21 +545,22 @@ def resolve_impacted_test_patterns(repo: Path, changed_files: list[Path] | None 
     return sorted(matched_patterns)[:24]
 
 
-def resolve_target_tasks(repo: Path, requested_task: str | None) -> list[str]:
+def resolve_target_tasks(repo: Path, requested_task: str | None, *, all_modules: bool = False) -> list[str]:
     """Unit-test tasks for this run.
 
     Opted-in installs test changed modules and their transitive consumers.
-    Build configuration and unresolved dependencies broaden selection to declared modules.
+    `--all` (all_modules=True), build configuration changes, or unresolved dependencies broaden
+    selection to all declared testable modules.
     Other installs keep the single-task behaviour of resolve_target_task.
     """
-    if requested_task or _unit_test_scope() != "changed_modules":
+    if requested_task or (not all_modules and _unit_test_scope() != "changed_modules"):
         return [resolve_target_task(repo, requested_task)]
     from baseline_capture import _unit_test_task
     default_task = _unit_test_task()
     from _repo_files import changed_paths
     from _graph_core import parse_gradle_modules
-    changed = changed_paths(repo=repo)
-    if not changed:
+    changed = [] if all_modules else changed_paths(repo=repo)
+    if not changed and not all_modules:
         return [default_task]
     nodes, edges = parse_gradle_modules(repo)
     known = {name for name, node in nodes.items() if node.file_path}
@@ -568,7 +569,7 @@ def resolve_target_tasks(repo: Path, requested_task: str | None) -> list[str]:
     task_suffix = default_task.split(":")[-1]
     selected = set()
     prod_selected = set()
-    broad = False
+    broad = bool(all_modules)
     changed_rels: set[str] = set()
     for path in changed:
         rel = path.relative_to(repo).as_posix()
@@ -1209,6 +1210,10 @@ def main(argv=None) -> int:
         help="Graph-assisted fast iteration: select only JUnit test classes impacted via DEPENDS_ON / DI BINDS edges",
     )
     parser.add_argument(
+        "--all", action="store_true",
+        help="Run unit tests across all declared testable modules (including KMP androidHostTest)",
+    )
+    parser.add_argument(
         "--diagnose-flaky", action="store_true",
         help="Force a second --rerun-tasks diagnostic retry scoped to failing tests",
     )
@@ -1243,7 +1248,8 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
             _emit_human(msg, err=True)
             _emit_json_summary({"status": "FAIL", "exit_code": 1, "detail": msg})
             return 1
-    if getattr(args, "impacted", False) and not test_filters:
+    all_modules = bool(getattr(args, "all", False))
+    if not all_modules and getattr(args, "impacted", False) and not test_filters:
         impacted_patterns = resolve_impacted_test_patterns(REPO)
         if impacted_patterns:
             test_filters = impacted_patterns
@@ -1269,7 +1275,7 @@ def _run_tests_gate_impl(args, *, json_mode: bool, _emit_human, _emit_json_summa
     except (ImportError, OSError, ValueError, ValidationError):
         live_ui_surfaces = []
 
-    tasks = resolve_target_tasks(REPO, gradle_task_arg)
+    tasks = resolve_target_tasks(REPO, gradle_task_arg, all_modules=all_modules)
     if test_filters:
         if gradle_task_arg is None:
             tasks = _filter_tasks_for_test_patterns(REPO, tasks, test_filters)

@@ -191,6 +191,25 @@ class StaticGatesTests(unittest.TestCase):
             self.assertNotEqual(res_files["exit_code"], 0, res_files)
             self.assertIn("string parity", res_files["failed_checks"])
 
+            # 5. Interface method with parameters immediately followed by companion object has zero UNUSED_PARAMETER
+            _git(st_repo, "reset", "-q", "--hard", "HEAD")
+            iface_kt = st_repo / "app" / "src" / "main" / "kotlin" / "demo" / "PlatformActions.kt"
+            iface_kt.write_text(
+                "package demo\n\n"
+                "interface PlatformActions {\n"
+                "    fun copyToClipboard(text: String)\n\n"
+                "    fun openUrl(url: String): Boolean\n\n"
+                "    companion object {\n"
+                "        const val TAG = \"Platform\"\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res_iface = preflight_check.run_checks(
+                st_repo, explicit_files=["app/src/main/kotlin/demo/PlatformActions.kt"], no_cache=True, verbose=False
+            )
+            self.assertEqual(res_iface["exit_code"], 0, res_iface)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(StaticGatesTests)

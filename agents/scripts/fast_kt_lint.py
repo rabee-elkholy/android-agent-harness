@@ -611,7 +611,7 @@ def _find_unused_intra_file_code(
                         break
                     if sch == "\n":
                         nxt = tmpl_text[scan + 1:].lstrip(" \t\r")
-                        if re.match(r"^(?:@(?:[A-Za-z0-9_.]+)|(?:public|internal|private|protected|override|suspend|fun|val|var|class|interface|object|enum|sealed|data)\b|\})", nxt):
+                        if re.match(r"^(?:@(?:[A-Za-z0-9_.]+)|(?:public|internal|private|protected|override|suspend|fun|val|var|class|interface|object|companion|abstract|open|inline|operator|infix|tailrec|external|expect|actual|const|lateinit|init|constructor|enum|sealed|data)\b|\})", nxt):
                             break
                 scan += 1
 
