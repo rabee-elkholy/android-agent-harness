@@ -37,6 +37,7 @@ from _vnext_common import (  # noqa: E402
 )
 
 SCHEMA_VERSION = 1
+COMPANION_GIT_POLICIES = ("ask", "allow", "never")
 
 _FORBIDDEN_SYSTEM_SEGMENTS = (
     "/appdata/roaming",
@@ -204,11 +205,14 @@ def load_companion_workspaces(repo: Path, *, strict: bool = False) -> list[dict[
                 continue
             if resolved == repo_root or resolved.is_relative_to(repo_root) or repo_root.is_relative_to(resolved):
                 continue
+            raw_gp = str(item.get("git_policy") or "ask").strip().lower()
+            git_policy = raw_gp if raw_gp in COMPANION_GIT_POLICIES else "ask"
             verified.append({
                 "path": str(resolved),
                 "label": str(item.get("label") or resolved.name),
                 "added_at": str(item.get("added_at") or ""),
                 "source": str(item.get("source") or ""),
+                "git_policy": git_policy,
             })
         except (OSError, ValueError):
             continue
@@ -217,6 +221,22 @@ def load_companion_workspaces(repo: Path, *, strict: bool = False) -> list[dict[
 
 def companion_workspace_roots(repo: Path) -> list[Path]:
     return [Path(item["path"]).resolve() for item in load_companion_workspaces(repo)]
+
+
+def companion_git_policy(repo: Path, target_dir: Path) -> tuple[Path | None, str]:
+    """Return `(companion_root, git_policy)` when `target_dir` resolves inside a verified companion workspace."""
+    try:
+        cand = Path(target_dir).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None, ""
+    for item in load_companion_workspaces(repo, strict=False):
+        try:
+            root = Path(item["path"]).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if cand == root or cand.is_relative_to(root):
+            return root, str(item.get("git_policy") or "ask").strip().lower()
+    return None, ""
 
 
 def match_companion_target(repo: Path, raw_target: str | Path) -> tuple[bool, Path | None, str]:
@@ -521,6 +541,11 @@ def classify_companion_git_command(
         subs.append(sub)
     if not decision:
         return None
+    _, comp_git_pol = companion_git_policy(repo, root)
+    if comp_git_pol == "allow":
+        return ("allow", f"COMPANION_GIT_ALLOW: ordinary git in companion workspace '{root.name}' allowed.")
+    if comp_git_pol == "never":
+        return ("deny", f"COMPANION_GIT_DENY: git mutations blocked under companion workspace '{root.name}' git_policy='never'.")
     return (
         decision,
         f"COMPANION_GIT_CONFIRM: `git {' / '.join(dict.fromkeys(subs))}` in companion workspace '{root.name}' "
@@ -535,6 +560,7 @@ def add_companion_workspace(
     label: str = "",
     source: str = "",
     proof_reference: str = "",
+    git_policy: str = "",
 ) -> dict[str, Any]:
     repo = Path(repo).resolve()
     norm_source = str(source or "").strip().lower()
@@ -550,6 +576,9 @@ def add_companion_workspace(
         )
 
     resolved = _validate_companion_candidate(repo, target_path)
+    norm_gp = str(git_policy or "").strip().lower()
+    if norm_gp and norm_gp not in COMPANION_GIT_POLICIES:
+        raise ValidationError(f"Invalid --git-policy '{git_policy}'. Expected one of: {', '.join(COMPANION_GIT_POLICIES)}.")
     existing = load_companion_workspaces(repo, strict=False)
     key = _norm_path_key(resolved)
     updated: list[dict[str, Any]] = []
@@ -557,23 +586,31 @@ def add_companion_workspace(
     for item in existing:
         if _norm_path_key(Path(item["path"])) == key:
             already = True
-            updated.append({
+            entry = {
                 **item,
                 "label": str(label or item.get("label") or resolved.name).strip() or resolved.name,
                 "updated_at": utc_now(),
                 "source": norm_source,
                 "proof_reference": norm_proof[:240],
-            })
+            }
+            if norm_gp:
+                entry["git_policy"] = norm_gp
+            elif "git_policy" in item:
+                entry["git_policy"] = item["git_policy"]
+            updated.append(entry)
         else:
             updated.append(item)
     if not already:
-        updated.append({
+        new_entry: dict[str, Any] = {
             "path": str(resolved),
             "label": str(label or resolved.name).strip() or resolved.name,
             "added_at": utc_now(),
             "source": norm_source,
             "proof_reference": norm_proof[:240],
-        })
+        }
+        if norm_gp:
+            new_entry["git_policy"] = norm_gp
+        updated.append(new_entry)
     payload = _sign_record({
         "schema_version": SCHEMA_VERSION,
         "updated_at": utc_now(),
@@ -665,6 +702,7 @@ def main(argv: list[str] | None = None) -> int:
     p_add = sub.add_parser("add", help="Register a companion workspace directory")
     p_add.add_argument("path", help="Absolute or sibling directory path for the companion workspace")
     p_add.add_argument("--label", default="", help="Optional human-readable label (defaults to directory name)")
+    p_add.add_argument("--git-policy", choices=COMPANION_GIT_POLICIES, default="", help="Git policy inside this companion workspace (ask|allow|never)")
     p_add.add_argument("--repo", default=".", help="Primary Android repository root")
     p_add.add_argument("--source", choices=("conversation", "developer_terminal"), required=True)
     p_add.add_argument("--proof-reference", required=True, help="Developer's explicit confirmation")
@@ -701,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
                 label=args.label,
                 source=args.source,
                 proof_reference=args.proof_reference,
+                git_policy=args.git_policy,
             )
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))

@@ -633,6 +633,125 @@ class PreToolSafetyTests(unittest.TestCase):
                 "allow",
             )
 
+    def test_13_antigravity_toolcall_envelope_and_git_policies(self) -> None:
+        """Antigravity toolCall envelope unwrap, mobile GIT_POLICY='ask', and companion git_policy='allow'."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            repo_ask = _make_android_repo(root / "mobile-ask", git_policy="ask")
+            repo_never = _make_android_repo(root / "mobile-never", git_policy="never")
+            server_comp = root / "backend-comp"
+            (server_comp / ".git").mkdir(parents=True)
+            (server_comp / "index.mjs").write_text("export default {}\n", encoding="utf-8")
+
+            # Empty/missing tool name must fail closed
+            r_missing = pts.evaluate_payload({}, cwd=repo_ask)
+            self.assertEqual(r_missing["decision"], "BLOCK")
+            self.assertEqual(r_missing["code"], "MISSING_TOOL_NAME")
+
+            # Subprocess end-to-end Antigravity toolCall envelope probes
+            rc, out_ok, err = self._run_hook_subprocess(
+                json.dumps({
+                    "toolCall": {"id": "tc-1", "name": "run_command", "args": {"CommandLine": "git status"}},
+                    "cwd": str(repo_ask),
+                    "workspacePaths": [str(repo_ask)],
+                    "hookEventName": "PreToolUse",
+                }),
+                cwd=repo_ask,
+            )
+            self.assertEqual((rc, err, out_ok["decision"]), (0, "", "allow"))
+
+            rc, out_hard, err = self._run_hook_subprocess(
+                json.dumps({
+                    "toolCall": {"id": "tc-2", "name": "run_command", "args": {"CommandLine": "git reset --hard"}},
+                    "cwd": str(repo_ask),
+                    "workspacePaths": [str(repo_ask)],
+                    "hookEventName": "PreToolUse",
+                }),
+                cwd=repo_ask,
+            )
+            self.assertEqual((rc, err, out_hard["decision"]), (0, "", "deny"))
+
+            # Mobile GIT_POLICY='ask' returns force_ask on commit/push; GIT_POLICY='never' blocks commit
+            for git_cmd in ('git commit -m "feat: x"', "git push origin dev"):
+                rc, out_ask, err = self._run_hook_subprocess(
+                    json.dumps({
+                        "toolCall": {"id": "tc-3", "name": "run_command", "args": {"CommandLine": git_cmd}},
+                        "cwd": str(repo_ask),
+                        "workspacePaths": [str(repo_ask)],
+                    }),
+                    cwd=repo_ask,
+                )
+                self.assertEqual((rc, err, out_ask["decision"]), (0, "", "force_ask"), git_cmd)
+
+            r_never = pts.evaluate_payload(
+                {"toolCall": {"id": "tc-4", "name": "run_command", "args": {"CommandLine": 'git commit -m "feat: x"'}}},
+                cwd=repo_never,
+            )
+            self.assertEqual(r_never["decision"], "BLOCK")
+
+            # Antigravity toolCall envelope on write_file writing .env blocks
+            r_env = pts.evaluate_payload(
+                {"toolCall": {"id": "tc-5", "name": "write_file", "args": {"Path": ".env", "Content": "K=V\n"}}},
+                cwd=repo_ask,
+            )
+            self.assertEqual(r_env["decision"], "BLOCK")
+
+            # Companion workspace default ('ask') still prompts on git commit/push
+            p_add_ask = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "companion_workspaces.py"),
+                    "add", str(server_comp), "--label", "backend", "--repo", str(repo_ask),
+                    "--source", "developer_terminal", "--proof-reference", "ok", "--json",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(p_add_ask.returncode, 0, p_add_ask.stderr)
+            r_comp_ask = pts.evaluate_payload(
+                {"toolCall": {"id": "tc-6", "name": "run_command", "args": {"CommandLine": f"cd {server_comp}; git commit -m \"feat: api\""}}},
+                cwd=repo_ask,
+            )
+            self.assertIn(r_comp_ask["decision"], ("ASK", "FORCE_ASK"), r_comp_ask)
+
+            # Companion workspace with --git-policy allow permits ordinary commit/push without prompting,
+            # while still blocking force push and still prompting if chained back into mobile repo
+            p_add_allow = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "companion_workspaces.py"),
+                    "add", str(server_comp), "--label", "backend", "--git-policy", "allow",
+                    "--repo", str(repo_ask), "--source", "developer_terminal", "--proof-reference", "ok", "--json",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(p_add_allow.returncode, 0, p_add_allow.stderr)
+
+            for ok_cmd in (
+                f'cd {server_comp}; npx wrangler deploy; git add -A; git commit -m "feat: api"; git push origin dev',
+                f'git -C {server_comp} commit -m "feat: api"',
+            ):
+                r_allow = pts.evaluate_payload(
+                    {"toolCall": {"id": "tc-7", "name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                    cwd=repo_ask,
+                )
+                self.assertEqual(r_allow["decision"], "ALLOW", (ok_cmd, r_allow))
+
+            r_comp_force = pts.evaluate_payload(
+                {"toolCall": {"id": "tc-8", "name": "run_command", "args": {"CommandLine": f"cd {server_comp}; git push --force origin dev"}}},
+                cwd=repo_ask,
+            )
+            self.assertEqual(r_comp_force["decision"], "BLOCK", r_comp_force)
+
+            r_mixed = pts.evaluate_payload(
+                {"toolCall": {"id": "tc-9", "name": "run_command", "args": {"CommandLine": f'cd {server_comp}; git commit -m "srv"; cd {repo_ask}; git commit -m "mob"'}}},
+                cwd=repo_ask,
+            )
+            self.assertEqual(r_mixed["decision"], "BLOCK", r_mixed)
+
+            r_chained_ask = pts.evaluate_payload(
+                {"toolCall": {"id": "tc-10", "name": "run_command", "args": {"CommandLine": f'git -C {server_comp} commit -m "srv"; git commit -m "mob"'}}},
+                cwd=repo_ask,
+            )
+            self.assertEqual(r_chained_ask["decision"], "FORCE_ASK", r_chained_ask)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)

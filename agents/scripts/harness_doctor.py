@@ -162,37 +162,57 @@ def _check_pre_tool_safety(repo: Path, kit_root: Path, checks: list[dict], hook_
     if not safety_script.is_file():
         _add_check(checks, "pre_tool_safety", "FAIL", f"Missing {safety_script}")
         return
-    payload = json.dumps({"tool_name": "read_file", "tool_input": {"path": "README.md"}})
+    probes = (
+        (
+            "allow",
+            {
+                "toolCall": {"id": "doctor-allow", "name": "run_command", "args": {"CommandLine": "git status"}},
+                "cwd": str(repo),
+                "workspacePaths": [str(repo)],
+                "hookEventName": "PreToolUse",
+            },
+        ),
+        (
+            "deny",
+            {
+                "toolCall": {"id": "doctor-deny", "name": "run_command", "args": {"CommandLine": "git reset --hard"}},
+                "cwd": str(repo),
+                "workspacePaths": [str(repo)],
+                "hookEventName": "PreToolUse",
+            },
+        ),
+    )
     env = dict(os.environ)
     env["HARNESS_REPO"] = str(repo)
     cmd = list(hook_parts) if hook_parts else [sys.executable, str(safety_script)]
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(kit_root),
-            input=payload,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=8,
-            env=env,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        _add_check(checks, "pre_tool_safety", "FAIL", f"Hook execution error: {exc}")
-        return
-    if proc.returncode != 0 or (proc.stderr or "").strip():
-        _add_check(checks, "pre_tool_safety", "FAIL", f"rc={proc.returncode}, stderr={proc.stderr!r}")
-        return
-    try:
-        out = json.loads((proc.stdout or "").strip())
-    except ValueError as exc:
-        _add_check(checks, "pre_tool_safety", "FAIL", f"Non-JSON hook stdout: {exc}")
-        return
-    if set(out.keys()) != {"decision", "reason"} or out.get("decision") != "allow":
-        _add_check(checks, "pre_tool_safety", "FAIL", f"Unexpected hook output: {out}")
-        return
-    _add_check(checks, "pre_tool_safety", "PASS", "PreToolUse guard responded allow in protojson")
+    for expected_decision, payload_obj in probes:
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(kit_root),
+                input=json.dumps(payload_obj),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+                env=env,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _add_check(checks, "pre_tool_safety", "FAIL", f"Hook execution error ({expected_decision} probe): {exc}")
+            return
+        if proc.returncode != 0 or (proc.stderr or "").strip():
+            _add_check(checks, "pre_tool_safety", "FAIL", f"rc={proc.returncode}, stderr={proc.stderr!r}")
+            return
+        try:
+            out = json.loads((proc.stdout or "").strip())
+        except ValueError as exc:
+            _add_check(checks, "pre_tool_safety", "FAIL", f"Non-JSON hook stdout: {exc}")
+            return
+        if set(out.keys()) != {"decision", "reason"} or out.get("decision") != expected_decision:
+            _add_check(checks, "pre_tool_safety", "FAIL", f"Unexpected hook output on {expected_decision} probe: {out}")
+            return
+    _add_check(checks, "pre_tool_safety", "PASS", "PreToolUse guard verified allow+deny in Antigravity toolCall protojson")
 
 
 def _check_instruction_budget(repo: Path, kit_root: Path, is_kit: bool, checks: list[dict]) -> None:

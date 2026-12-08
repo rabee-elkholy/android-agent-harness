@@ -617,7 +617,7 @@ def _split_top_level_shell(raw: str) -> list[str]:
             buf.append(raw[i : i + 2])
             i += 2
             continue
-        if ch in {";", "|", "\n", "\r"} or raw[i : i + 2] == "&&":
+        if ch in {";", "|", "}", "\n", "\r"} or (ch == "{" and (i == 0 or raw[i - 1] != "$")) or raw[i : i + 2] in {"&&", "||"}:
             seg = "".join(buf).strip()
             if seg:
                 parts.append(seg)
@@ -751,7 +751,61 @@ def _check_protected_shell_mutation(seg: str, tokens: list[str], toks_low: list[
     return None
 
 
-def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] | None:
+_CD_COMMANDS = {"cd", "chdir", "set-location", "sl", "push-location", "pushd"}
+_POPD_COMMANDS = {"pop-location", "popd"}
+
+
+def _resolve_cd_path(base: Path, raw_target: str) -> Path:
+    raw_s = str(raw_target or "").strip().strip("\"'")
+    if not raw_s:
+        return base
+    p = Path(raw_s).expanduser()
+    is_win_abs = len(raw_s) >= 2 and raw_s[1] == ":" and raw_s[0].isalpha()
+    try:
+        return (p if (p.is_absolute() or is_win_abs) else (base / p)).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return base
+
+
+def _advance_active_dir(seg: str, active_dir: Path, dir_stack: list[Path]) -> Path:
+    """Track directory changes (`cd`, `Set-Location`, `pushd`, `popd`) across shell segments."""
+    tokens = _strip_command_wrappers(_shell_tokens(seg))
+    if not tokens:
+        return active_dir
+    cmd = posixpath.basename(tokens[0].lower().replace("\\", "/")).removesuffix(".exe")
+    if cmd in _POPD_COMMANDS:
+        return dir_stack.pop() if dir_stack else active_dir
+    if cmd not in _CD_COMMANDS:
+        return active_dir
+    dest = ""
+    skip_next = False
+    for tok in tokens[1:]:
+        low_t = tok.lower()
+        if skip_next:
+            skip_next = False
+            continue
+        if low_t in {"-path", "-literalpath"}:
+            continue
+        if low_t in {"-stackname"}:
+            skip_next = True
+            continue
+        if tok.startswith("-"):
+            continue
+        dest = tok
+        break
+    if not dest:
+        return active_dir
+    if cmd in {"push-location", "pushd"}:
+        dir_stack.append(active_dir)
+    return _resolve_cd_path(active_dir, dest)
+
+
+def _evaluate_shell_segment(
+    seg: str,
+    cwd_path: Path | None,
+    *,
+    active_dir: Path | None = None,
+) -> dict[str, Any] | None:
     low = seg.lower().strip()
     tokens = _strip_command_wrappers(_shell_tokens(seg))
     toks_low = [t.lower() for t in tokens]
@@ -800,15 +854,19 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
         try:
             from companion_workspaces import classify_companion_git_command, evaluate_companion_command
 
-            comp_ok, comp_root, comp_reason = evaluate_companion_command(cwd_path, seg)
+            comp_ok, comp_root, comp_reason = evaluate_companion_command(cwd_path, seg, cwd=active_dir)
             if comp_root is not None and not comp_ok:
                 return {"decision": "BLOCK", "code": "COMPANION_BOUNDARY", "reason": comp_reason}
             if comp_ok and comp_root is not None:
-                comp_git = classify_companion_git_command(cwd_path, seg)
+                comp_git = classify_companion_git_command(cwd_path, seg, cwd=active_dir)
                 if comp_git is not None:
                     action, reason = comp_git
+                    if action == "allow":
+                        return None
                     if action == "deny":
                         return {"decision": "BLOCK", "code": "COMPANION_GIT_DENY", "reason": reason}
+                    if action == "force_ask":
+                        return {"decision": "FORCE_ASK", "code": "COMPANION_GIT_ASK", "reason": reason}
                     return {"decision": "ASK", "code": "COMPANION_GIT_ASK", "reason": reason}
         except Exception:
             pass
@@ -816,25 +874,76 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
     # 4. Git destructive / remote / release / commit policy (GIT_POLICY)
     if toks_low and (toks_low[0] == "git" or toks_low[0].endswith("/git")):
         idx = 1
+        effective_git_dir = (active_dir or cwd_path or Path.cwd()).resolve()
         while idx < len(toks_low):
-            if toks_low[idx] in {"-c", "--git-dir", "--work-tree"} and idx + 1 < len(toks_low):
+            raw_opt = tokens[idx]
+            opt_low = toks_low[idx]
+            if raw_opt == "-C" and idx + 1 < len(tokens):
+                effective_git_dir = _resolve_cd_path(effective_git_dir, tokens[idx + 1])
                 idx += 2
                 continue
-            if toks_low[idx].startswith("-"):
+            if raw_opt.startswith("-C") and len(raw_opt) > 2:
+                effective_git_dir = _resolve_cd_path(effective_git_dir, raw_opt[2:])
+                idx += 1
+                continue
+            if opt_low in {"-c", "--git-dir", "--work-tree"} and idx + 1 < len(toks_low):
+                idx += 2
+                continue
+            if opt_low.startswith("-"):
                 idx += 1
                 continue
             break
         sub = toks_low[idx] if idx < len(toks_low) else ""
         rest = toks_low[idx + 1 :]
+
+        # Destructive git operations are always BLOCKED regardless of primary vs companion policy
         if sub == "push":
             if "--force" in rest or "-f" in rest or any(r.startswith("--force=") for r in rest):
                 return {"decision": "BLOCK", "code": "GIT_FORCE_PUSH", "reason": "Blocked force push (use safe non-force push after approval)."}
             if any(r.startswith("+") and len(r) > 1 for r in rest):
                 return {"decision": "BLOCK", "code": "GIT_FORCE_PUSH", "reason": "Blocked force push via `+refspec`."}
-            if "--force-with-lease" in rest:
-                return {"decision": "ASK", "code": "GIT_FORCE_LEASE", "reason": "Confirm force-with-lease git push before rewriting remote refs."}
-            return {"decision": "ASK", "code": "GIT_PUSH", "reason": "Remote git push requires developer confirmation."}
-        if sub in {"commit", "merge", "rebase", "cherry-pick"}:
+        if sub == "reset" and "--hard" in rest:
+            return {"decision": "BLOCK", "code": "GIT_RESET_HARD", "reason": "Blocked destructive `git reset --hard`."}
+        if sub in {"show", "cat-file", "grep"}:
+            for r in rest:
+                if not r.startswith("-") and ":" in r and _is_secret_read_target(r):
+                    return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": f"Blocked git read of secret/credential file '{r}'."}
+        if sub == "clean" and any(f.startswith("-") and "f" in f for f in rest):
+            return {"decision": "BLOCK", "code": "GIT_CLEAN_FORCE", "reason": "Blocked destructive `git clean -f`."}
+        if sub in {"filter-branch", "filter-repo"}:
+            return {"decision": "BLOCK", "code": "GIT_HISTORY_REWRITE", "reason": "Blocked destructive git history rewrite."}
+
+        comp_git_root: Path | None = None
+        comp_git_pol = ""
+        if cwd_path is not None and (cwd_path / ".agents").is_dir() and _has_companion_registry(cwd_path):
+            try:
+                from companion_workspaces import companion_git_policy
+
+                comp_git_root, comp_git_pol = companion_git_policy(cwd_path, effective_git_dir)
+            except Exception:
+                comp_git_root, comp_git_pol = None, ""
+
+        if comp_git_root is not None:
+            if sub == "push":
+                if "--force-with-lease" in rest:
+                    return {"decision": "ASK", "code": "GIT_FORCE_LEASE", "reason": "Confirm force-with-lease git push before rewriting remote refs."}
+                if comp_git_pol == "allow":
+                    return None
+                if comp_git_pol == "never":
+                    return {"decision": "BLOCK", "code": "COMPANION_GIT_DENY", "reason": f"Blocked `git push` under companion workspace '{comp_git_root.name}' git_policy='never'."}
+                return {"decision": "FORCE_ASK", "code": "COMPANION_GIT_ASK", "reason": f"Remote `git push` in companion workspace '{comp_git_root.name}' requires confirmation."}
+            if sub in {"commit", "merge", "rebase", "cherry-pick"}:
+                if comp_git_pol == "allow":
+                    return None
+                if comp_git_pol == "never":
+                    return {"decision": "BLOCK", "code": "COMPANION_GIT_DENY", "reason": f"Blocked `git {sub}` under companion workspace '{comp_git_root.name}' git_policy='never'."}
+                return {"decision": "ASK", "code": "COMPANION_GIT_ASK", "reason": f"`git {sub}` in companion workspace '{comp_git_root.name}' requires confirmation."}
+            if sub == "tag" and any(r in {"-d", "--delete", "-f", "--force", "-a", "-s"} or not r.startswith("-") for r in rest):
+                if rest and "-l" not in rest and "--list" not in rest:
+                    if comp_git_pol == "allow":
+                        return None
+                    return {"decision": "ASK", "code": "GIT_TAG", "reason": "Creating or modifying git tags requires confirmation."}
+        else:
             git_pol = "never"
             if cwd_path is not None:
                 prod_py = cwd_path / ".agents" / "scripts" / "_product.py"
@@ -845,35 +954,35 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
                             git_pol = m_gp.group(1).strip().lower()
                     except OSError:
                         pass
-            if git_pol == "agent-may-commit" and sub == "commit":
-                return None
-            if (cwd_path is not None and (cwd_path / ".agents" / "scripts" / "_product.py").is_file()) and git_pol == "never":
-                return {
-                    "decision": "BLOCK",
-                    "code": "GIT_MUTATION_POLICY",
-                    "reason": f"Blocked `git {sub}` under project GIT_POLICY='never'.",
-                }
-        if sub == "reset" and "--hard" in rest:
-            return {"decision": "BLOCK", "code": "GIT_RESET_HARD", "reason": "Blocked destructive `git reset --hard`."}
+            if sub == "push":
+                if "--force-with-lease" in rest:
+                    return {"decision": "ASK", "code": "GIT_FORCE_LEASE", "reason": "Confirm force-with-lease git push before rewriting remote refs."}
+                if git_pol == "ask":
+                    return {"decision": "FORCE_ASK", "code": "GIT_PUSH_CONFIRM", "reason": "Remote `git push` in mobile repository requires developer confirmation."}
+                return {"decision": "ASK", "code": "GIT_PUSH", "reason": "Remote git push requires developer confirmation."}
+            if sub in {"commit", "merge", "rebase", "cherry-pick"}:
+                if git_pol == "ask":
+                    return {"decision": "FORCE_ASK", "code": "GIT_COMMIT_CONFIRM", "reason": f"Mobile repository `git {sub}` requires developer confirmation."}
+                if git_pol == "agent-may-commit" and sub == "commit":
+                    return None
+                if (cwd_path is not None and (cwd_path / ".agents" / "scripts" / "_product.py").is_file()) and git_pol == "never":
+                    return {
+                        "decision": "BLOCK",
+                        "code": "GIT_MUTATION_POLICY",
+                        "reason": f"Blocked `git {sub}` under project GIT_POLICY='never'.",
+                    }
+            if sub == "tag" and any(r in {"-d", "--delete", "-f", "--force", "-a", "-s"} or not r.startswith("-") for r in rest):
+                if rest and "-l" not in rest and "--list" not in rest:
+                    return {"decision": "ASK", "code": "GIT_TAG", "reason": "Creating or modifying git tags requires confirmation."}
+
         if (sub == "checkout" and "--" in rest and rest[-1:] in (["."], ["*"], [":/"])) or (
             sub == "restore" and "--staged" not in rest and any(r in {".", "*", ":/"} for r in rest)
         ):
             return {"decision": "ASK", "code": "GIT_DISCARD_CHANGES", "reason": "Discarding all uncommitted changes requires confirmation."}
         if sub == "stash" and rest[:1] in (["drop"], ["clear"]):
             return {"decision": "ASK", "code": "GIT_STASH_DROP", "reason": "Dropping stashed work requires confirmation."}
-        if sub in {"show", "cat-file", "grep"}:
-            for r in rest:
-                if not r.startswith("-") and ":" in r and _is_secret_read_target(r):
-                    return {"decision": "BLOCK", "code": "SECRET_FILE_READ", "reason": f"Blocked git read of secret/credential file '{r}'."}
-        if sub == "clean" and any(f.startswith("-") and "f" in f for f in rest):
-            return {"decision": "BLOCK", "code": "GIT_CLEAN_FORCE", "reason": "Blocked destructive `git clean -f`."}
-        if sub in {"filter-branch", "filter-repo"}:
-            return {"decision": "BLOCK", "code": "GIT_HISTORY_REWRITE", "reason": "Blocked destructive git history rewrite."}
         if sub == "branch" and "-D" in tokens[idx + 1 :]:
             return {"decision": "ASK", "code": "GIT_BRANCH_DELETE", "reason": "Force-deleting a git branch (-D) requires confirmation."}
-        if sub == "tag" and any(r in {"-d", "--delete", "-f", "--force", "-a", "-s"} or not r.startswith("-") for r in rest):
-            if rest and "-l" not in rest and "--list" not in rest:
-                return {"decision": "ASK", "code": "GIT_TAG", "reason": "Creating or modifying git tags requires confirmation."}
 
     if toks_low and toks_low[0] in {"gh", "glab"}:
         if len(toks_low) >= 3 and (toks_low[1], toks_low[2]) in {("pr", "merge"), ("release", "create"), ("release", "delete"), ("repo", "delete")}:
@@ -944,7 +1053,10 @@ def _evaluate_shell_segment(seg: str, cwd_path: Path | None) -> dict[str, Any] |
     return None
 
 
-def _evaluate_shell_command(command: str, repo: Path) -> dict[str, Any]:
+_DECISION_SEVERITY = {"ALLOW": 0, "ASK": 1, "FORCE_ASK": 2, "BLOCK": 3}
+
+
+def _evaluate_shell_command(command: str, repo: Path, *, initial_cwd: Path | None = None) -> dict[str, Any]:
     secret_hit = scan_text_for_secrets(command)
     if secret_hit:
         return {"decision": "BLOCK", "code": "SECRET_DETECTED", "reason": f"Blocked shell command containing potential {secret_hit}."}
@@ -952,12 +1064,20 @@ def _evaluate_shell_command(command: str, repo: Path) -> dict[str, Any]:
     if "\r\n" in command and re.search(r"\b(bash|sh|cat\s*<<)\b", command):
         return {"decision": "BLOCK", "code": "MIXED_LINE_ENDINGS", "reason": "Blocked shell invocation containing CRLF line breaks."}
 
+    active_dir = (initial_cwd or repo).resolve()
+    dir_stack: list[Path] = []
+    highest: dict[str, Any] | None = None
     for seg in _split_shell_segments(command):
-        verdict = _evaluate_shell_segment(seg, repo)
+        verdict = _evaluate_shell_segment(seg, repo, active_dir=active_dir)
+        active_dir = _advance_active_dir(seg, active_dir, dir_stack)
         if verdict is not None:
-            return verdict
+            sev = _DECISION_SEVERITY.get(str(verdict.get("decision") or "").upper(), 3)
+            if sev >= 3:
+                return verdict
+            if highest is None or sev > _DECISION_SEVERITY.get(str(highest.get("decision") or "").upper(), 0):
+                highest = verdict
 
-    return {"decision": "ALLOW", "code": "OK", "reason": "Shell safety checks passed."}
+    return highest or {"decision": "ALLOW", "code": "OK", "reason": "Shell safety checks passed."}
 
 
 def _is_destructive_mcp_tool(tool_name: str, tool_input: dict[str, Any]) -> str | None:
@@ -1152,18 +1272,43 @@ def evaluate_payload(
     ):
         return {"decision": "ALLOW", "code": "STOP_HOOK_PASSTHROUGH", "reason": "Stop hook ignored cleanly in v2."}
 
-    raw_tool = str(payload.get("tool_name") or payload.get("tool") or payload.get("name") or "").strip()
+    # Unwrap Antigravity nested `toolCall: {id, name, args}` envelope as well as flat payloads
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else (
+        payload.get("tool_call") if isinstance(payload.get("tool_call"), dict) else None
+    )
+    raw_tool = str(
+        (tool_call.get("name") or tool_call.get("tool_name") or tool_call.get("tool") if tool_call else None)
+        or payload.get("tool_name")
+        or payload.get("tool")
+        or payload.get("name")
+        or ""
+    ).strip()
     norm_tool = raw_tool.lower()
     if norm_tool.startswith("default_api:"):
         norm_tool = norm_tool[len("default_api:") :]
+    if not norm_tool:
+        return {"decision": "BLOCK", "code": "MISSING_TOOL_NAME", "reason": "Hook payload missing tool name (fail-closed)."}
 
-    raw_input = payload.get("tool_input")
+    raw_input = None
+    if tool_call is not None:
+        for k in ("args", "arguments", "input", "tool_input", "params"):
+            val = tool_call.get(k)
+            if val is not None:
+                raw_input = val
+                break
     if raw_input is None:
-        raw_input = payload.get("arguments")
-    if raw_input is None:
-        raw_input = payload.get("input")
-    if raw_input is None:
-        raw_input = payload.get("params")
+        for k in ("tool_input", "arguments", "input", "params"):
+            val = payload.get(k)
+            if val is not None:
+                raw_input = val
+                break
+    if isinstance(raw_input, str) and raw_input.strip().startswith("{"):
+        try:
+            parsed_input = json.loads(raw_input)
+            if isinstance(parsed_input, dict):
+                raw_input = parsed_input
+        except ValueError:
+            pass
     tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
 
     repo = _resolve_repo_root(payload, cwd)
@@ -1267,18 +1412,26 @@ def evaluate_payload(
 
     # Shell commands
     if norm_tool in SHELL_TOOLS:
+        initial_shell_cwd: Path | None = None
         for cwd_key in ("Cwd", "WorkingDirectory", "cwd", "workdir", "working_directory", "directory"):
             raw_tool_cwd = tool_input.get(cwd_key)
             if isinstance(raw_tool_cwd, str) and raw_tool_cwd.strip():
                 drift = _check_cwd_drift(repo, raw_tool_cwd, allow_script_root=False)
                 if drift is not None:
                     return drift
+                if initial_shell_cwd is None:
+                    initial_shell_cwd = _resolve_cd_path(repo, raw_tool_cwd)
         if has_workspace_anchor and payload_cwd.strip():
             drift = _check_cwd_drift(repo, payload_cwd, allow_script_root=True)
             if drift is not None:
                 return drift
+        if initial_shell_cwd is None and payload_cwd.strip():
+            cand_pc = _resolve_cd_path(repo, payload_cwd)
+            dot_agents = (repo / ".agents").resolve()
+            if cand_pc != dot_agents and not cand_pc.is_relative_to(dot_agents):
+                initial_shell_cwd = cand_pc
         cmd = str(tool_input.get("CommandLine") or tool_input.get("command") or tool_input.get("cmd") or tool_input.get("script") or "")
-        return _evaluate_shell_command(cmd, repo)
+        return _evaluate_shell_command(cmd, repo, initial_cwd=initial_shell_cwd)
 
     # MCP calls (zero pacer, zero lock, zero PM state; allow reads/create_*/update_*/comment_*)
     if norm_tool == "call_mcp_tool" or norm_tool.startswith("mcp_") or "__" in norm_tool:
@@ -1343,7 +1496,7 @@ def _emit_hook_result(decision: str, reason: str) -> int:
     # Antigravity decodes hook stdout with protojson and rejects unknown fields;
     # non-zero exit codes cause Antigravity CLI v1.5.25+ to fail open. Always exit 0.
     # ensure_ascii=True guarantees 7-bit UTF-8-safe protojson output on any Windows codepage (#2332).
-    mapped = {"ALLOW": "allow", "BLOCK": "deny", "ASK": "ask"}.get(decision.upper(), "deny")
+    mapped = {"ALLOW": "allow", "BLOCK": "deny", "ASK": "ask", "FORCE_ASK": "force_ask"}.get(decision.upper(), "deny")
     sys.stdout.write(json.dumps({"decision": mapped, "reason": reason}, ensure_ascii=True) + "\n")
     sys.stdout.flush()
     return 0

@@ -50,6 +50,10 @@ GIT_TEXT = {
         "The agent may commit when the developer explicitly asks in this chat. "
         "Follow Conventional Commits. Never force-push to main/master."
     ),
+    "ask": (
+        "Ask for developer confirmation before running `git commit`, `push`, `merge`, `rebase`, or `cherry-pick` in the mobile repository. "
+        "Follow Conventional Commits and never force-push or run destructive git commands."
+    ),
 }
 
 TOOL_ALIASES = {

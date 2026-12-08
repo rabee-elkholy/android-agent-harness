@@ -29,4 +29,4 @@ Run deterministic CLI checks through `python .agents/harness.py` (never raw `./g
 
 - Never read, print, or commit secrets (`.env*`, `local.properties`, keystores, `*.jks`, `google-services.json`, tokens).
 - Keep Kotlin files modular (`<= 450` pure code lines target; new files `> 650` lines fail `check`), preserve Android string parity (`values/` + `values-ar/`), and keep `commonMain` free of Android/JVM imports.
-- Never run destructive Git/ADB actions (`push --force`, `reset --hard`, `adb uninstall`) without explicit developer instruction.
+- Never run destructive Git/ADB actions (`push --force`, `reset --hard`, `adb uninstall`), and ask for confirmation before `git commit` or `git push` in the mobile repo.
