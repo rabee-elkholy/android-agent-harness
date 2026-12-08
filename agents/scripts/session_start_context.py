@@ -9,6 +9,7 @@ Zero external dependencies (Python 3.10+ stdlib only).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_CHARS = 5000
+DRIFT_STEP_THRESHOLD = 150
 
 
 def _configure_utf8_stdio() -> None:
@@ -215,9 +217,11 @@ def build_session_message(repo: Path) -> str:
         header_lines.append("Companions: " + "; ".join(companions))
 
     footer = (
-        "Delivery Protocol: Follow these rules on every edit. For multi-file production changes, "
-        "run `python .agents/harness.py check`, `test --all` (or `gradle ...`), `android-ui` preview check "
-        "on Compose edits, and a `git diff` review via `.agents/skills/android-code-review/SKILL.md`."
+        "Mandatory Pipeline: 1) Follow EVERY active rule above (design system, Previews, MVI, clinical/RTL) "
+        "2) Run `python .agents/harness.py check` + `test --impacted`/`--all` BEFORE review "
+        "3) Run parallel independent `research` diff review (mandatory on 3+ files; 2 parallel reviewers if >10) "
+        "via `.agents/skills/android-code-review/SKILL.md` + `android-ui` preview check on Compose edits "
+        "4) Fix BLOCKER/MAJOR, re-verify, then `device install-start` if connected."
     )
 
     notes_block: list[str] = []
@@ -257,12 +261,7 @@ def build_session_message(repo: Path) -> str:
     return msg
 
 
-def evaluate_session_start(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    data = payload if isinstance(payload, dict) else {}
-    repo = _resolve_repo_root(data)
-    if _installed_repo_from_script() is None and not _is_android_or_harness_dir(repo):
-        return {}
-    msg = build_session_message(repo)
+def _wrap_system_message(msg: str) -> dict[str, Any]:
     if not msg:
         return {}
     return {
@@ -274,6 +273,197 @@ def evaluate_session_start(payload: dict[str, Any] | None = None) -> dict[str, A
             }
         ]
     }
+
+
+def _compute_rules_fingerprint(repo: Path) -> str:
+    h = hashlib.sha256()
+    ctx = repo / ".agents" / "project-context"
+    for name in ("developer-instructions.json", "project-notes.md", "companion-workspaces.json"):
+        p = ctx / name
+        h.update(name.encode("utf-8"))
+        if p.is_file():
+            try:
+                h.update(p.read_bytes())
+            except OSError:
+                h.update(b"<ERR>")
+        else:
+            h.update(b"<MISSING>")
+    h.update(_read_git_policy(repo).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _state_file_path(payload: dict[str, Any]) -> Path | None:
+    art_dir = str(payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path") or "").strip()
+    if not art_dir:
+        return None
+    try:
+        return Path(art_dir).expanduser() / "scratch" / ".harness_anchor_state.json"
+    except (OSError, ValueError):
+        return None
+
+
+def _read_anchor_state(state_file: Path | None, conv_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if state_file is None or not conv_id or not state_file.is_file():
+        return {}, None
+    try:
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, None
+    if not isinstance(raw, dict):
+        return {}, None
+    entry = raw.get(conv_id)
+    return raw, (entry if isinstance(entry, dict) else None)
+
+
+def _write_anchor_state(state_file: Path | None, all_state: dict[str, Any], conv_id: str, entry: dict[str, Any]) -> None:
+    if state_file is None or not conv_id:
+        return
+    try:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        updated = dict(all_state)
+        if len(updated) > 64:
+            # Keep only the most recent conversations so scratch state stays tiny.
+            keys = list(updated.keys())[-63:]
+            updated = {k: updated[k] for k in keys}
+        updated[conv_id] = entry
+        tmp = state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(updated, ensure_ascii=True, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(state_file)
+    except OSError:
+        pass
+
+
+def _scan_checkpoint_count(transcript_path: str, prev_offset: int, prev_count: int) -> tuple[int, int]:
+    tpath = transcript_path.strip()
+    if not tpath:
+        return prev_offset, prev_count
+    try:
+        p = Path(tpath).expanduser()
+        if not p.is_file():
+            return prev_offset, prev_count
+        size = p.stat().st_size
+        offset = prev_offset if 0 <= prev_offset <= size else 0
+        count = prev_count if offset == prev_offset and prev_offset >= 0 else 0
+        if size == offset:
+            return offset, count
+        with p.open("rb") as fh:
+            fh.seek(offset)
+            chunk = fh.read()
+        new_offset = offset + len(chunk)
+        added = 0
+        for line in chunk.splitlines():
+            if (b'"type": "CHECKPOINT"' in line or b'"type":"CHECKPOINT"' in line) and b'"SYSTEM"' in line:
+                added += 1
+        return new_offset, count + added
+    except OSError:
+        return prev_offset, prev_count
+
+
+def build_drift_reminder(repo: Path) -> str:
+    """Compact (<380 chars) long-session reminder without duplicating the full rules anchor."""
+    git_policy = _read_git_policy(repo)
+    msg = (
+        f"[Android Agent Harness — Long-Session Rules Reminder] ({repo.name}, Mobile GIT_POLICY={git_policy}) "
+        "Re-check active directives in `.agents/project-context/developer-instructions.json` "
+        "(design system, `@Preview` coverage, MVI, clinical/RTL) and apply delta-only pipeline: "
+        "`python .agents/harness.py check` -> `test --impacted`/`compile` -> parallel `research` review on 3+ delta files -> "
+        "`device install-start --build` if connected."
+    )
+    if len(msg) > 380:
+        msg = msg[:377].rstrip() + "..."
+    return msg
+
+
+def evaluate_session_start(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = payload if isinstance(payload, dict) else {}
+    event = str(data.get("hookEventName") or "SessionStart").strip() or "SessionStart"
+    if event == "PreInvocation":
+        try:
+            inv_num = int(data.get("invocationNum", 0) or 0)
+        except (TypeError, ValueError):
+            inv_num = 0
+        if inv_num != 0:
+            return {}
+
+    repo = _resolve_repo_root(data)
+    if _installed_repo_from_script() is None and not _is_android_or_harness_dir(repo):
+        return {}
+
+    conv_id = str(data.get("conversationId") or "").strip()
+    state_file = _state_file_path(data)
+    transcript_path = str(data.get("transcriptPath") or "").strip()
+
+    if event == "PreInvocation":
+        if state_file is None or not conv_id:
+            return {}
+        active_rules = _load_active_instructions(repo)
+        has_notes, _note_highlights = _summarize_notes(repo)
+        if not active_rules and not has_notes:
+            return {}
+
+        all_state, entry = _read_anchor_state(state_file, conv_id)
+        rules_sha = _compute_rules_fingerprint(repo)
+        try:
+            cur_step = int(data.get("initialNumSteps", 0) or 0)
+        except (TypeError, ValueError):
+            cur_step = 0
+
+        prev_offset = int(entry.get("last_transcript_offset", 0) or 0) if entry else 0
+        prev_cp = int(entry.get("checkpoint_count", 0) or 0) if entry else 0
+        new_offset, cp_count = _scan_checkpoint_count(transcript_path, prev_offset, prev_cp)
+
+        last_step = int(entry.get("last_injected_step", 0) or 0) if entry else 0
+        need_full = (
+            entry is None
+            or str(entry.get("rules_sha") or "") != rules_sha
+            or cp_count > prev_cp
+            or cur_step < last_step
+        )
+        need_drift = (not need_full) and (cur_step - last_step >= DRIFT_STEP_THRESHOLD)
+
+        if not need_full and not need_drift:
+            if entry is not None and new_offset != prev_offset:
+                updated_entry = dict(entry)
+                updated_entry["last_transcript_offset"] = new_offset
+                updated_entry["checkpoint_count"] = cp_count
+                _write_anchor_state(state_file, all_state, conv_id, updated_entry)
+            return {}
+
+        msg = build_session_message(repo) if need_full else build_drift_reminder(repo)
+        if not msg:
+            return {}
+        _write_anchor_state(
+            state_file,
+            all_state,
+            conv_id,
+            {
+                "rules_sha": rules_sha,
+                "checkpoint_count": cp_count,
+                "last_transcript_offset": new_offset,
+                "last_injected_step": cur_step,
+            },
+        )
+        return _wrap_system_message(msg)
+
+    msg = build_session_message(repo)
+    if not msg:
+        return {}
+    if state_file is not None and conv_id:
+        all_state, _ = _read_anchor_state(state_file, conv_id)
+        rules_sha = _compute_rules_fingerprint(repo)
+        new_offset, cp_count = _scan_checkpoint_count(transcript_path, 0, 0)
+        _write_anchor_state(
+            state_file,
+            all_state,
+            conv_id,
+            {
+                "rules_sha": rules_sha,
+                "checkpoint_count": cp_count,
+                "last_transcript_offset": new_offset,
+                "last_injected_step": 0,
+            },
+        )
+    return _wrap_system_message(msg)
 
 
 def main() -> int:

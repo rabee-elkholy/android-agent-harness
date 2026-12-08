@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Android Agent Harness v2 rules — fail-closed safety guard and zero-token static/Gradle gates for native Orchestrator and single-model workflows.
+description: Android Agent Harness v2 rules — fail-closed guard, ordered Orchestrator-native pipeline, and strict code compliance.
 ---
 <!-- managed-by: android-agent-harness -->
 
@@ -8,26 +8,27 @@ description: Android Agent Harness v2 rules — fail-closed safety guard and zer
 
 ## Execution Model
 
-- Plan, research, delegate subagents, batch MCP calls, and coordinate natively via the host runtime (Orchestrator or single model).
-- Do not look for v1 state-machine artifacts (`workflow.py`, `pm/`, `subagents/`, or `current-run.json`).
-- `.agents/hooks.json` runs one-shot `SessionStart` context injection (`session_start_context.py`) and stateless fail-closed `PreToolUse` safety (`pre_tool_safety.py`) **only on local shell and file-mutation tools**. File reads, MCP calls, and browser tools bypass `PreToolUse` completely (0 ms overhead, unrestricted parallel batching).
-- **Project instructions & notes**: Follow the injected `SessionStart` rules anchor and read `.agents/project-context/project-notes.md` and `.agents/project-context/developer-instructions.json` before modifying code or posting external tracker updates.
+- Plan, research, delegate, and batch MCP calls natively via host runtime (no v1 state machines: `workflow.py`, `pm/`, `subagents/`, `current-run.json`).
+- `.agents/hooks.json` runs `SessionStart` + cache-safe compaction-aware `PreInvocation` (`session_start_context.py`) and stateless `PreToolUse` (`pre_tool_safety.py`) **only on shell and file-mutation tools**. Reads, MCP, and browser calls bypass `PreToolUse` (0 ms).
+- **Pre-code check (5+ files or arch/UI):** Read `.agents/project-context/developer-instructions.json` + `project-notes.md` and validate planned design before coding.
 
-## Android & KMP Engineering Gates
+## Mandatory Delivery Pipeline (Run in Order)
 
-Run deterministic CLI checks through `python .agents/harness.py` (never raw `./gradlew` and never capture Gradle into shell variables like `$out = .\gradlew.bat ...`; `harness.py` streams live progress, heartbeats, locks, and parsed failures):
+**Skip & Delta Scope:** Skip for Q&A, research, docs-only, or companion-backend-only edits. Scope file-count tiers and gates strictly to **this task's delta** (never re-audit unrelated dirty files or restart from scratch on mid-task tweaks). Never run raw `./gradlew` or capture Gradle in shell variables; use `python .agents/harness.py`:
 
-- **Pre-commit / delivery static gate**: `python .agents/harness.py check` (`--staged` or `--all` for full repo scan).
-- **JVM unit tests**: `python .agents/harness.py test --impacted` (or `--all`).
-- **Compile / APK build / Gradle tasks**: `python .agents/harness.py compile` / `assemble` / `gradle <tasks...>`.
-- **Device & UI**: `python .agents/harness.py device install-start --build`, `debug`, `e2e`, `maestro`, `roborazzi`, `android-ui`, `android-inspect`.
-- **Visual UI check (auto on Compose UI edits)**: Render affected `@Preview` PNGs (`android-ui list` -> `render --fqn <PreviewFqn>`, Light/Dark & RTL) and inspect them via `read_file` before delivery (skip cleanly if `android-ui capabilities --json` is unavailable).
-- **Pre-delivery diff review (auto on multi-file production edits)**: Before declaring done, review `git diff` against `.agents/project-context/developer-instructions.json`, `project-notes.md`, and `.agents/skills/android-code-review/SKILL.md` (via a read-only `research` subagent or focused self-review) and fix any `BLOCKER`/`MAJOR` defects (hardcoded strings/constants, spec drift, concurrency/lifecycle hazards, broken callers).
-- **Physical device check (auto only when connected)**: After building Android app changes, check `device status`; if an eligible physical device is connected, run `device install-start` and check `debug` for startup crashes. If no device is connected, do nothing (never start an emulator or fail delivery).
-- **Diagnostics**: `python .agents/harness.py doctor` | `health` (Android Lint/Detekt) | `pre-commit --install`.
+1. **Static gate (0 tokens):** `python .agents/harness.py check` (`--staged`/`--all`). Fix issues before compiling.
+2. **Compile & tests (0 tokens):** `python .agents/harness.py test --impacted` (or `test --all`, `compile`, `gradle <tasks...>` on shared/multi-module edits). Never declare done or review uncompiled code.
+3. **Parallel Quality Audit (after compile & tests pass):**
+   - **Independent Diff Review** against `developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md` (pass delta paths + `git diff` summary since `research` is read-only):
+     - `1-2` delta files: focused self-review.
+     - `3-10` delta files: **mandatory** `research` subagent (1 reviewer, all 5 lenses — never self-review).
+     - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
+   - **Visual UI Check (Compose UI delta only):** Run AFTER compile/test & IN PARALLEL with `research` (never concurrently with Gradle `test`/`device`). Render `@Preview` PNGs (`android-ui list` -> `render --fqn <PreviewFqn>`, Light/Dark & RTL) and inspect via `read_file` (skip cleanly if `android-ui capabilities --json` is unavailable).
+4. **Fix, Re-verify & Device:** Fix `BLOCKER`/`MAJOR`, re-run `check` + `test --impacted`; re-render only changed `@Preview`s if fixes touched Compose; max 1 delta re-review pass if fixes touch 3+ files. Check `device status`; if connected, run `device install-start --build` + `debug` (never start emulator or fail disconnected).
+- **Extras (on request only — never run phone E2E unprompted):** `doctor` | `health` (Lint/Detekt) | `pre-commit --install` | `assemble` | `e2e` / `maestro` / `roborazzi` / `android-inspect`.
 
-## Code & Security Boundaries
+## Strict Code & Security Rules
 
-- Never read, print, or commit secrets (`.env*`, `local.properties`, keystores, `*.jks`, `google-services.json`, tokens).
-- Keep Kotlin files modular (`<= 450` pure code lines target; new files `> 650` lines fail `check`), preserve Android string parity (`values/` + `values-ar/`), and keep `commonMain` free of Android/JVM imports.
-- Never run destructive Git/ADB actions (`push --force`, `reset --hard`, `adb uninstall`), and ask for confirmation before `git commit` or `git push` in the mobile repo.
+- **Project rules verbatim:** Enforce every `ACTIVE` directive in `developer-instructions.json` (DS tokens/grouped lists, `@Preview` on every new/edited visual Composable & section, MVI, clinical guards, Start/End RTL).
+- **Clean Kotlin:** Modular files (`<= 450` lines target; new `> 650` fail `check`), zero hardcoded UI strings (`values/` + `values-ar/` parity; single `%` in Compose `composeResources/**/strings.xml`), unify constants, keep `commonMain`/domain free of Android imports, check callers (`graph --blast-radius`) on shared edits.
+- **Concurrency & Secrets:** Structured coroutines, never swallow `CancellationException`, immutable UI state (`collectAsStateWithLifecycle`), stable `LazyColumn` keys, no main-thread I/O; never read/commit secrets or run destructive Git/ADB; ask before `git commit`/`push` in mobile repos.

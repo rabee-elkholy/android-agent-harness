@@ -150,6 +150,28 @@ class GradleAndDeviceTests(unittest.TestCase):
             self.assertIn(":shared:testAndroidHostTest", tasks, tasks)
             self.assertEqual(len(tasks), 2, tasks)
 
+    def test_06_device_apk_glob_and_shutil_import(self) -> None:
+        self.assertTrue(hasattr(run_device, "shutil"), "run_device must import shutil for probe_startup")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "curafit-apk"
+            apk_dir = repo / "androidApp" / "build" / "outputs" / "apk" / "debug"
+            apk_dir.mkdir(parents=True)
+            app_apk = apk_dir / "androidApp-debug.apk"
+            test_apk = apk_dir / "androidApp-debug-androidTest.apk"
+            app_apk.write_bytes(b"PK\x03\x04app")
+            test_apk.write_bytes(b"PK\x03\x04test")
+
+            orig_apk_relative = run_device.apk_relative
+            run_device.apk_relative = lambda flavor=None: "androidApp/build/outputs/apk/debug/*.apk"
+            try:
+                resolved, label = run_device._resolve_default_apks(repo, None)
+            finally:
+                run_device.apk_relative = orig_apk_relative
+
+            self.assertEqual(resolved, [app_apk.resolve()])
+            self.assertTrue(label.endswith("*.apk"))
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

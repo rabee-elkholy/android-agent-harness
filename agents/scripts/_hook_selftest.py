@@ -819,6 +819,101 @@ class PreToolSafetyTests(unittest.TestCase):
             self.assertEqual(proc_empty.stderr, "")
             self.assertEqual(json.loads(proc_empty.stdout.strip()), {})
 
+    def test_15_pre_invocation_compaction_and_cache_contract(self) -> None:
+        """PreInvocation skips normal turns cleanly and re-anchors on compaction, rule drift, or step threshold."""
+        hooks_cfg = json.loads((SCRIPTS_DIR.parent / "hooks.json").read_text(encoding="utf-8"))
+        pi_entries = hooks_cfg["android-harness-safety"].get("PreInvocation") or []
+        self.assertTrue(pi_entries)
+        self.assertIn("-X utf8 scripts/session_start_context.py", pi_entries[0]["command"])
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            repo = _make_android_repo(root / "app-pi", git_policy="ask")
+            ctx = repo / ".agents" / "project-context"
+            ctx.mkdir(parents=True, exist_ok=True)
+            inst_file = ctx / "developer-instructions.json"
+            inst_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "instructions": [
+                            {"id": "pi-1", "status": "ACTIVE", "scope": {"kind": "GLOBAL", "value": "*"}, "text": "Always enforce MVI immutable state."}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            art_dir = root / "artifacts"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            transcript = root / "transcript.jsonl"
+            transcript.write_text('{"step_index": 1, "source": "USER", "type": "USER_INPUT"}\n', encoding="utf-8")
+
+            env = {k: v for k, v in os.environ.items() if k != "HARNESS_REPO"}
+
+            def _run_hook(payload: dict) -> dict:
+                proc = subprocess.run(
+                    [sys.executable, "-X", "utf8", str(SCRIPTS_DIR / "session_start_context.py")],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    cwd=str(repo),
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, "")
+                return json.loads(proc.stdout.strip())
+
+            conv_id = "conv-cache-test"
+            base_payload = {
+                "cwd": str(repo),
+                "workspacePaths": [str(repo)],
+                "conversationId": conv_id,
+                "artifactDirectoryPath": str(art_dir),
+                "transcriptPath": str(transcript),
+            }
+
+            # 1. SessionStart injects full anchor and persists state
+            r_ss = _run_hook({**base_payload, "hookEventName": "SessionStart"})
+            self.assertIn("injectSteps", r_ss)
+            state_path = art_dir / "scratch" / ".harness_anchor_state.json"
+            self.assertTrue(state_path.is_file())
+
+            # 2. Immediate Turn-1 PreInvocation(invocationNum=0) and inner call (invocationNum=2) return {}
+            self.assertEqual(_run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 2}), {})
+            self.assertEqual(_run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 2, "initialNumSteps": 4}), {})
+
+            # 3. Compaction CHECKPOINT triggers full re-anchor once, then {} on next turn
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write('{"step_index": 50, "source": "SYSTEM", "type": "CHECKPOINT"}\n')
+            r_cp = _run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 51})
+            self.assertIn("injectSteps", r_cp)
+            self.assertIn("MVI immutable state", r_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(_run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 55}), {})
+
+            # 4. Modifying developer-instructions.json triggers re-anchor once
+            inst_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "instructions": [
+                            {"id": "pi-2", "status": "ACTIVE", "scope": {"kind": "GLOBAL", "value": "*"}, "text": "Require @CuraFitPreview on screens."}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_drift_rules = _run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 60})
+            self.assertIn("Require @CuraFitPreview on screens.", r_drift_rules["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 5. Long-session step threshold (>= 150 steps since last inject) emits compact reminder once
+            r_step = _run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 220})
+            msg_step = r_step["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Long-Session Rules Reminder", msg_step)
+            self.assertLessEqual(len(msg_step), 500)
+            self.assertEqual(_run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 225}), {})
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)

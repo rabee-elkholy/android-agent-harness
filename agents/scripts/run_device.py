@@ -12,6 +12,7 @@ import argparse
 import os
 import math
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -494,6 +495,27 @@ def _device_verification_disabled() -> bool:
         return False
 
 
+def _resolve_default_apks(repo: Path, flavor: str | None = None) -> tuple[list[Path], str]:
+    """Resolve built APK artifact(s), supporting wildcard patterns and sibling fallback."""
+    rel = apk_relative(flavor)
+    has_glob = any(ch in rel for ch in "*?[")
+    display_target = str(repo / rel) if has_glob else str((repo / rel).resolve())
+    candidates: list[Path] = []
+    if has_glob:
+        candidates = sorted(p.resolve() for p in repo.glob(rel) if p.is_file())
+    else:
+        literal = repo / rel
+        if literal.is_file():
+            candidates = [literal.resolve()]
+        elif literal.parent.is_dir():
+            candidates = sorted(p.resolve() for p in literal.parent.glob("*.apk") if p.is_file())
+    preferred = [
+        p for p in candidates
+        if not p.name.endswith("-androidTest.apk") and not p.name.endswith("-unsigned.apk")
+    ]
+    return (preferred or candidates), display_target
+
+
 def main() -> int:
     enable_line_buffered_stdio()
     parser = argparse.ArgumentParser(description=f"Live adb / iOS Simulator install/start for {PRODUCT_NAME}")
@@ -603,11 +625,11 @@ def main() -> int:
                 for item in args.apk
             ]
         else:
-            default_apk = (REPO / apk_relative()).resolve()
-            if args.build or not default_apk.is_file():
+            apk_paths, expected_label = _resolve_default_apks(REPO, active_flavor)
+            if args.build or not apk_paths:
                 if not args.build:
                     live_print(
-                        f"[!] DEVICE_NOT_INSTALLED: APK artifact missing at {default_apk}.",
+                        f"[!] DEVICE_NOT_INSTALLED: APK artifact missing at {expected_label}.",
                         err=True,
                     )
                     live_print(f"[i] Build first (`python .agents/harness.py assemble {_task}`) or pass `--build`.", err=True)
@@ -621,7 +643,7 @@ def main() -> int:
                         err=True,
                     )
                     return build_code
-            apk_paths = [default_apk]
+                apk_paths, expected_label = _resolve_default_apks(REPO, active_flavor)
 
     actual_application_id = APPLICATION_ID
     try:
@@ -657,7 +679,7 @@ def main() -> int:
 
     if args.action in ("install", "install-start"):
         if not apk_paths or any(not apk.is_file() for apk in apk_paths):
-            missing = [str(apk) for apk in apk_paths if not apk.is_file()]
+            missing = [str(apk) for apk in apk_paths if not apk.is_file()] or [str(apk_relative(active_flavor))]
             live_print(f"[ERROR] APK artifact(s) missing: {', '.join(missing)}", err=True)
             live_print(f"Assemble debug first: python .agents/scripts/run_gradle_task.py {ASSEMBLE_TASK}", err=True)
             verdict = FailureVerdict(CLASS_ENV, "APK artifact set is incomplete")

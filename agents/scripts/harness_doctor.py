@@ -279,7 +279,32 @@ def _check_session_start(repo: Path, kit_root: Path, checks: list[dict]) -> None
     if len(msg) > 5500:
         _add_check(checks, "session_start", "FAIL", f"Injected SessionStart message too long ({len(msg)} chars)")
         return
-    _add_check(checks, "session_start", "PASS", f"SessionStart anchor healthy ({len(msg)} chars)")
+    try:
+        fast_proc = subprocess.run(
+            cmd_parts,
+            cwd=str(kit_root),
+            input=json.dumps(
+                {
+                    "cwd": str(repo),
+                    "workspacePaths": [str(repo)],
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 1,
+                }
+            ),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            env=env,
+        )
+        if fast_proc.returncode != 0 or (fast_proc.stderr or "").strip() or json.loads((fast_proc.stdout or "").strip()) != {}:
+            _add_check(checks, "session_start", "FAIL", "PreInvocation fast-path contract failed")
+            return
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        _add_check(checks, "session_start", "FAIL", f"PreInvocation probe error: {exc}")
+        return
+    _add_check(checks, "session_start", "PASS", f"SessionStart & PreInvocation healthy ({len(msg)} chars)")
 
 
 def _check_instruction_budget(repo: Path, kit_root: Path, is_kit: bool, checks: list[dict]) -> None:
