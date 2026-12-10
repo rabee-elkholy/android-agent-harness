@@ -18,8 +18,8 @@
   <a href="#quick-start"><b>Quick Start</b></a> ·
   <a href="#best-way-to-work-with-the-harness"><b>Best Way to Work</b></a> ·
   <a href="#v2-architecture"><b>v2 Architecture</b></a> ·
-  <a href="#deterministic-android-kmp-gates"><b>CLI Reference</b></a> ·
-  <a href="#9-domain-skills"><b>9 Domain Skills</b></a> ·
+  <a href="#cli-reference"><b>CLI Reference</b></a> ·
+  <a href="#10-domain-skills"><b>10 Domain Skills</b></a> ·
   <a href="#docs"><b>Docs</b></a>
 </p>
 
@@ -103,10 +103,10 @@ You do **not** need to micromanage the checks—just ask for your feature or fix
 | File | Automatically Injected? | Who Updates It & When | Purpose |
 |---|---|---|---|
 | `HANDOFF.md` | **Yes** (`SessionStart` & compaction `CHECKPOINT`) | Agent via `context memory-write` (or direct edit) at end of multi-step sessions | Achieved work, dead ends not to repeat, last verified gates, exact next step |
-| `current-status.md` | **Yes** (`SessionStart` & compaction `CHECKPOINT`) | Agent when finishing a milestone/epic or tracking open QA bugs (`<= 2.5 KB`) | Active feature status and open bug/blocker snapshot |
+| `current-status.md` | **Yes** (`SessionStart` & compaction `CHECKPOINT`) | Agent when finishing a milestone/epic or tracking open QA bugs | Active feature status and open bug/blocker snapshot |
 | `decision-log.md` | Referenced on demand (`0` per-turn overhead) | Developer request (`"Record this in decision-log.md"`) | Permanent ADRs and explicitly rejected alternatives |
 
-> **Tip:** Before closing a long chat, tell the agent **"Update `HANDOFF.md`"** (or **"Update memory bank"**). Your next chat will resume in seconds with full context and zero re-discovery.
+> **Tip (`end chat` / `refresh memory`):** Before closing a long chat, say **`end chat`** or **`refresh memory`** (powered by the `session-handoff` skill + `context memory-audit`). The agent audits placeholders/stale paths/duplicates/conflicts, shows you a clean preview of `HANDOFF.md`, `current-status.md`, and optional `decision-log.md` updates, and writes only after your approval.
 
 ### 4. On-Demand Real-Phone QA & Batch Triage
 
@@ -138,7 +138,7 @@ python .agents/harness.py workspace add ../my-backend --label backend --git-poli
 | **Rules & Memory Anchor** | Zero-drop `SessionStart` (`<= 7,500` chars) + compaction-aware mid-turn `PreInvocation` drift guard (`35` steps, `session_start_context.py`) + `HANDOFF.md` / `current-status.md` digests + `.agents/rules/*.md` discovery | `0` extra tokens on cached turns; prevents long-chat drift & cross-chat amnesia |
 | **Security Boundary** | Scoped stateless `PreToolUse` (`pre_tool_safety.py` via `.agents/hooks.json`) on shell & file-mutation tools only: blocks secrets, traversals, mixed CRLF, destructive `rm`/`git`/`adb`; permits user-owned memory/glob-rule/custom-lint files & pure read-only cross-workspace reads | Single fast check, exit `0` protojson; `0 ms` on reads, MCP, & browser calls |
 | **Deterministic Gates** | `check` (lint, Compose modularization, `perf_guard`, `custom-lint-rules.json`, EN/AR strings, git-HEAD-aware `room_guard`, KMP purity, exported components, architecture drift), `test --impacted`/`--all`, `compile`, `gradle`, `assemble`, `android-ui`, `roborazzi`, `health`, `device`, `debug`, `e2e`, `maestro` | `0` LLM tokens |
-| **Always-On Context** | Lean `harness-rules.md`, `AGENTS.md`, `GEMINI.md` (~5.2 KB combined vs 8 KB ceiling) + 9 on-demand Android/KMP domain skills | Minimal prompt footprint |
+| **Always-On Context** | Lean `harness-rules.md`, `AGENTS.md`, `GEMINI.md` (~5.2 KB combined vs 8 KB ceiling) + 10 on-demand Android/KMP domain skills + batch session-handoff discipline | Minimal prompt footprint |
 
 See [ADR-025](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/adr/025-v2-lean-orchestrator-native-architecture.md) and [Architecture Overview](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/architecture.md).
 
@@ -179,6 +179,7 @@ python .agents/harness.py maestro export-e2e --session qa-audit
 
 # Repo memory bank, instruction pruning, context refresh & diagnostics
 python .agents/harness.py context memory-init
+python .agents/harness.py context memory-audit --json
 python .agents/harness.py context memory-write --file HANDOFF.md --content-file handoff.md
 python .agents/harness.py context glob-rule --name design-system --glob "**/ui/**" --content-file ds.md
 python .agents/harness.py context prune-instructions
@@ -191,7 +192,7 @@ python .agents/harness.py repair
 
 ---
 
-## 9 Domain Skills
+## 10 Domain Skills
 
 1. `android-code-review` — High-signal on-demand review checklist & parallel split guide (bugs, concurrency, blast-radius, security, 4-pillar ANR/16 KB performance, Design System parity, `@Preview` coverage, Compose Multiplatform `%` & EN/AR parity, RTL/Edge-to-Edge UI, spec & tests)
 2. `android-security-billing` — Auth, crypto, Keystore, BillingClient, and exported component safety
@@ -201,7 +202,8 @@ python .agents/harness.py repair
 6. `kotlin-coroutines-expert` — Structured concurrency, `CancellationException` propagation, and `Flow` lifecycles
 7. `phone-e2e` — Physical device QA profiles (per-app locale/dark/font-scale snapshot & restore), XML-first `montage`, `ADBKeyboard`/`FLAG_SECURE` handling, issue/logcat reporting, Maestro flows, and batch triage
 8. `phone-qa-audit` — On-request multi-profile real-phone QA matrix, zero-token A11Y/RTL audit, batch triage & delta re-testing, logcat/LeakCanary verification, and regression export
-9. `systematic-debugging` — Hypothesis-driven ADB/logcat/JVM root-cause analysis
+9. `session-handoff` — Interactive `end chat` / `refresh memory` workflow with 0-token `context memory-audit`, conflict & duplicate checks, preview-before-write confirmation, and clean memory-bank persistence
+10. `systematic-debugging` — Hypothesis-driven ADB/logcat/JVM root-cause analysis
 
 ---
 

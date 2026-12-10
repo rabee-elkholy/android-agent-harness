@@ -206,6 +206,7 @@ def _summarize_memory_bank(repo: Path, max_total_chars: int = 900) -> list[str]:
         except OSError:
             continue
         lines: list[str] = []
+        pending_heading: str | None = None
         for raw_ln in raw.splitlines():
             ln = raw_ln.strip()
             if not ln or ln.startswith("<!--") or ln.startswith("# "):
@@ -214,8 +215,12 @@ def _summarize_memory_bank(repo: Path, max_total_chars: int = 900) -> list[str]:
                 continue
             cleaned = re.sub(r"\s+", " ", ln.lstrip("-* ").strip())
             if cleaned.startswith("## "):
-                cleaned = cleaned[3:].strip() + ":"
+                pending_heading = cleaned[3:].strip() + ":"
+                continue
             if cleaned:
+                if pending_heading:
+                    lines.append(pending_heading)
+                    pending_heading = None
                 lines.append(cleaned)
         if not lines:
             continue

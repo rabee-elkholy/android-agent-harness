@@ -1049,6 +1049,24 @@ class PreToolSafetyTests(unittest.TestCase):
                 blk_res = pts.check_write_safety(repo, blocked, tool_name="write_to_file", content="# hack\n")
                 self.assertEqual(blk_res["decision"], "BLOCK", (blocked, blk_res))
 
+    def test_19_empty_starter_memory_templates_not_injected(self) -> None:
+        import generate_project_context
+        import session_start_context
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_android_repo(Path(tmp) / "empty-mem", git_policy="never")
+            self.assertEqual(generate_project_context.main(["memory-init", "--repo", str(repo)]), 0)
+            self.assertEqual(session_start_context._summarize_memory_bank(repo), [])
+
+            (repo / ".agents" / "project-context" / "HANDOFF.md").write_text(
+                "# Session Handoff\n\n## Achieved\n- <!-- template placeholder -->\n\n## Next Action\n- Wire push notifications.\n",
+                encoding="utf-8",
+            )
+            digest = session_start_context._summarize_memory_bank(repo)
+            self.assertEqual(len(digest), 1)
+            self.assertNotIn("Achieved:", digest[0])
+            self.assertIn("Next Action: | Wire push notifications.", digest[0])
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)

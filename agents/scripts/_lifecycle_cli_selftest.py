@@ -198,7 +198,7 @@ class LifecycleAndCliTests(unittest.TestCase):
             out_dir = Path(tmp) / "plugin-out"
             res = build_antigravity_plugin.build_plugin_bundle(out_dir)
             self.assertEqual(res["status"], "PASS")
-            self.assertEqual(res["skills_count"], 9)
+            self.assertEqual(res["skills_count"], 10)
             self.assertEqual(res["agents_count"], 0)
             self.assertFalse((out_dir / "agents").exists())
             self.assertTrue((out_dir / "scripts" / "run_hook.sh").is_file())

@@ -883,7 +883,7 @@ def cmd_memory_init(args: argparse.Namespace) -> int:
         "current-status.md": (
             "# Current Project Status\n\n"
             "## Active Epic / Milestone\n"
-            "- <!-- template placeholder: current goal (keep file <= 2.5 KB) -->\n\n"
+            "- <!-- template placeholder: current goal or milestone summary -->\n\n"
             "## Known Open QA Bugs / Blockers\n"
             "- <!-- template placeholder: active bugs, flaky tests, or device blocks -->\n"
         ),
@@ -1068,6 +1068,190 @@ def cmd_custom_lint(args: argparse.Namespace) -> int:
     return 0
 
 
+def _norm_audit_tokens(text: str) -> tuple[str, set[str]]:
+    import re
+    norm = re.sub(r"[`*_\[\]()'\"]+", "", text).strip().lower()
+    norm = re.sub(r"\s+", " ", norm)
+    tokens = {
+        tok
+        for tok in re.findall(r"[a-z0-9_]{3,}", norm)
+        if tok not in {"the", "and", "for", "with", "from", "that", "this", "when", "into", "only", "use", "via"}
+    }
+    return norm, tokens
+
+
+def cmd_memory_audit(args: argparse.Namespace) -> int:
+    """Zero-token health, staleness, and duplicate audit across repo memory bank files."""
+    import re
+    import subprocess
+
+    repo = Path(args.repo).resolve()
+    ctx = repo / ".agents" / "project-context"
+    file_names = ("HANDOFF.md", "current-status.md", "decision-log.md")
+
+    warnings: list[dict[str, Any]] = []
+    file_stats: dict[str, dict[str, Any]] = {}
+    memory_bullets: list[tuple[str, str, set[str]]] = []
+
+    path_re = re.compile(
+        r"(?<![A-Za-z0-9_:/.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:kt|kts|java|xml|gradle|json|md|yaml|yml|swift))\b"
+    )
+
+    for fname in file_names:
+        fp = ctx / fname
+        if not fp.is_file():
+            file_stats[fname] = {"exists": False, "bytes": 0, "content_lines": 0, "has_placeholders": False}
+            warnings.append({"code": "MISSING_MEMORY_FILE", "file": fname, "detail": f"Missing .agents/project-context/{fname}; run `context memory-init`."})
+            continue
+        raw = fp.read_text(encoding="utf-8", errors="replace")
+        byte_len = len(raw.encode("utf-8"))
+        has_placeholder = False
+        content_lines = 0
+        seen_stale_for_file: set[str] = set()
+
+        for line_no, raw_ln in enumerate(raw.splitlines(), start=1):
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            if "template placeholder" in ln.lower() or ln in {"- TBD", "- None yet"}:
+                has_placeholder = True
+                continue
+            if ln.startswith("<!--") or ln.startswith("#"):
+                continue
+            content_lines += 1
+
+            for m_path in path_re.finditer(raw_ln):
+                cand = m_path.group(1)
+                if cand.startswith((".agents/", "http/", "https/")) or "*" in cand or cand.startswith("com/example/"):
+                    continue
+                if cand in seen_stale_for_file:
+                    continue
+                if not (repo / cand).exists():
+                    # Also handle paths nested inside module/src/main/kotlin/... if repo-relative fails only when exact segment missing
+                    seen_stale_for_file.add(cand)
+                    warnings.append({
+                        "code": "STALE_PATH",
+                        "file": fname,
+                        "line": line_no,
+                        "path": cand,
+                        "detail": f"{fname}:{line_no} references missing repo path `{cand}`.",
+                    })
+
+            if ln.startswith(("-", "*")) and len(ln) >= 24:
+                norm, toks = _norm_audit_tokens(ln.lstrip("-* ").strip())
+                if len(toks) >= 4:
+                    memory_bullets.append((f"{fname}:{line_no}", norm, toks))
+
+        if has_placeholder and content_lines > 0:
+            warnings.append({
+                "code": "UNFILLED_PLACEHOLDER",
+                "file": fname,
+                "detail": f"{fname} still contains unfilled template placeholders alongside real entries.",
+            })
+
+        file_stats[fname] = {
+            "exists": True,
+            "bytes": byte_len,
+            "content_lines": content_lines,
+            "has_placeholders": has_placeholder,
+        }
+
+    # Build comparison corpus from ACTIVE instructions and project-notes.md
+    corpus_refs: list[tuple[str, str, set[str]]] = []
+    inst_file = ctx / "developer-instructions.json"
+    if inst_file.is_file():
+        try:
+            inst_data = json.loads(inst_file.read_text(encoding="utf-8-sig"))
+            for item in inst_data.get("instructions") or []:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("status") or "ACTIVE").strip().upper() != "ACTIVE":
+                    continue
+                txt = str(item.get("text") or "").strip()
+                norm, toks = _norm_audit_tokens(txt)
+                if len(toks) >= 4:
+                    corpus_refs.append((f"instruction:{item.get('id', '?')}", norm, toks))
+        except (OSError, ValueError):
+            pass
+
+    notes_file = ctx / "project-notes.md"
+    if notes_file.is_file():
+        try:
+            for lno, raw_ln in enumerate(notes_file.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                ln = raw_ln.strip()
+                if ln.startswith(("-", "*")) and len(ln) >= 24:
+                    norm, toks = _norm_audit_tokens(ln.lstrip("-* ").strip())
+                    if len(toks) >= 4:
+                        corpus_refs.append((f"project-notes.md:{lno}", norm, toks))
+        except OSError:
+            pass
+
+    # Compare memory bullets against instructions/notes and against each other
+    reported_dups: set[tuple[str, str]] = set()
+    for idx_a, (src_a, norm_a, toks_a) in enumerate(memory_bullets):
+        for ref_id, norm_b, toks_b in corpus_refs:
+            union = len(toks_a | toks_b)
+            jacc = (len(toks_a & toks_b) / union) if union else 0.0
+            if norm_a == norm_b or (len(toks_a) >= 5 and len(toks_b) >= 5 and jacc >= 0.72):
+                pair = (src_a, ref_id)
+                if pair not in reported_dups:
+                    reported_dups.add(pair)
+                    warnings.append({
+                        "code": "DUPLICATE_OF_RULE_OR_NOTE",
+                        "source": src_a,
+                        "matches": ref_id,
+                        "similarity": round(1.0 if norm_a == norm_b else jacc, 2),
+                        "detail": f"{src_a} duplicates/overlaps {ref_id}.",
+                    })
+        for src_b, norm_b, toks_b in memory_bullets[idx_a + 1 :]:
+            if src_a.split(":", 1)[0] == src_b.split(":", 1)[0]:
+                # Exact dup inside same file or cross-file
+                pass
+            union = len(toks_a | toks_b)
+            jacc = (len(toks_a & toks_b) / union) if union else 0.0
+            if norm_a == norm_b or (len(toks_a) >= 5 and len(toks_b) >= 5 and jacc >= 0.75):
+                pair = (src_a, src_b)
+                if pair not in reported_dups:
+                    reported_dups.add(pair)
+                    warnings.append({
+                        "code": "DUPLICATE_MEMORY_ENTRY",
+                        "source": src_a,
+                        "matches": src_b,
+                        "similarity": round(1.0 if norm_a == norm_b else jacc, 2),
+                        "detail": f"{src_a} duplicates {src_b}.",
+                    })
+
+    # Compact Git state
+    git_info: dict[str, Any] = {"branch": "", "head_sha": "", "uncommitted_count": 0}
+    try:
+        br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        hd = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True, check=False)
+        if br.returncode == 0:
+            git_info["branch"] = br.stdout.strip()
+        if hd.returncode == 0:
+            git_info["head_sha"] = hd.stdout.strip()
+        if st.returncode == 0:
+            git_info["uncommitted_count"] = len([ln for ln in st.stdout.splitlines() if ln.strip()])
+    except OSError:
+        pass
+
+    payload = {
+        "status": "WARNINGS" if warnings else "CLEAN",
+        "warning_count": len(warnings),
+        "warnings": warnings[:30],
+        "files": file_stats,
+        "git": git_info,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"MEMORY_AUDIT={payload['status']} warnings={len(warnings)} git={git_info['branch']}@{git_info['head_sha']} dirty={git_info['uncommitted_count']}")
+        for w in warnings[:20]:
+            print(f"  - [{w['code']}] {w['detail']}")
+    return 0
+
+
 def cmd_drift_report(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     report = check_living_context_drift(repo)
@@ -1196,6 +1380,10 @@ def main(argv: list[str] | None = None) -> int:
     p_cl.add_argument("--repo", default=".")
     p_cl.add_argument("--json", action="store_true")
 
+    p_ma = sub.add_parser("memory-audit", help="Zero-token audit of HANDOFF.md, current-status.md, and decision-log.md")
+    p_ma.add_argument("--repo", default=".")
+    p_ma.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.command == "preview":
         return cmd_preview(args)
@@ -1222,6 +1410,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_glob_rule(args)
     if args.command == "custom-lint":
         return cmd_custom_lint(args)
+    if args.command == "memory-audit":
+        return cmd_memory_audit(args)
     return 1
 
 

@@ -313,6 +313,52 @@ class GraphAndContextTests(unittest.TestCase):
                 0,
             )
 
+    def test_06_memory_audit_detects_size_placeholders_stale_paths_and_duplicates(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import generate_project_context
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "audit-repo"
+            ctx = repo / ".agents" / "project-context"
+            ctx.mkdir(parents=True)
+            (ctx / "developer-instructions.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "instructions": [{
+                        "id": "pi-dup1",
+                        "status": "ACTIVE",
+                        "scope": {"kind": "GLOBAL", "value": "*"},
+                        "text": "Keep domain logic inside commonMain without importing Android framework APIs.",
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            (ctx / "HANDOFF.md").write_text(
+                "# Session Handoff\n\n## Achieved\n"
+                "- Fixed missing file `shared/src/commonMain/kotlin/ghost/MissingScreen.kt` cleanly.\n"
+                "- Keep domain logic inside commonMain without importing Android framework APIs.\n",
+                encoding="utf-8",
+            )
+            (ctx / "current-status.md").write_text(
+                "# Current Status\n\n## Active Epic\n- Feature X progress notes\n" + ("x " * 1500) + "\n",
+                encoding="utf-8",
+            )
+            (ctx / "decision-log.md").write_text(
+                "# Decisions\n\n## Locked\n- <!-- template placeholder: old -->\n- Feature X architectural choice confirmed.\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = generate_project_context.main(["memory-audit", "--repo", str(repo), "--json"])
+            self.assertEqual(rc, 0)
+            out = json.loads(buf.getvalue())
+            codes = {w["code"] for w in out["warnings"]}
+            self.assertEqual(out["status"], "WARNINGS")
+            self.assertNotIn("SIZE_EXCEEDED", codes)
+            self.assertGreater(out["files"]["current-status.md"]["bytes"], 3000)
+            self.assertTrue({"STALE_PATH", "UNFILLED_PLACEHOLDER", "DUPLICATE_OF_RULE_OR_NOTE"}.issubset(codes), out)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)
