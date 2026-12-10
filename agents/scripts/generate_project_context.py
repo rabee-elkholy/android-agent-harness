@@ -413,7 +413,61 @@ _VALID_INSTRUCTION_SCOPE_KINDS = (
     "FEATURE",
     "ARCH_FAMILY",
     "PATH",
+    "BRANCH",
+    "BRANCH_ONLY",
 )
+
+
+def _git_current_branch(repo: Path) -> str:
+    import subprocess
+    try:
+        p = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        if p.returncode == 0:
+            br = p.stdout.strip()
+            return "" if br == "HEAD" else br
+    except OSError:
+        pass
+    return ""
+
+
+def _git_head_sha(repo: Path) -> str:
+    import subprocess
+    try:
+        p = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        if p.returncode == 0:
+            return p.stdout.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _git_is_ancestor(repo: Path, commit_sha: str) -> bool:
+    import subprocess
+    if not commit_sha:
+        return True
+    try:
+        p = subprocess.run(["git", "merge-base", "--is-ancestor", commit_sha, "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        return p.returncode == 0
+    except OSError:
+        return False
+
+
+def _git_local_branch_exists(repo: Path, branch: str) -> bool:
+    import subprocess
+    if not branch:
+        return False
+    try:
+        p = subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=str(repo), capture_output=True, text=True, check=False)
+        return p.returncode == 0
+    except OSError:
+        return False
+
+
+def _branch_slug(branch: str) -> str:
+    import re
+    cleaned = branch.strip().replace("/", "--").replace("\\", "--")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", cleaned).strip(".-_")
+    return cleaned[:80] or "default"
 
 
 def _parse_instruction_scope(raw_scope: str, scope_val_arg: str | None = None) -> tuple[str, str]:
@@ -432,7 +486,7 @@ def _parse_instruction_scope(raw_scope: str, scope_val_arg: str | None = None) -
     elif raw.upper() in ("GLOBAL", "*"):
         scope_kind = "GLOBAL"
         scope_val = "*"
-    elif raw.upper() in ("MODULE", "PACKAGE", "FEATURE", "SOURCE_SET", "ARCH_FAMILY", "PATH"):
+    elif raw.upper() in ("MODULE", "PACKAGE", "FEATURE", "SOURCE_SET", "ARCH_FAMILY", "PATH", "BRANCH", "BRANCH_ONLY"):
         scope_kind = raw.upper()
         scope_val = "*"
     else:
@@ -603,6 +657,8 @@ def _build_instruction_record(
     rationale: str = "",
     alternatives_rejected: str = "",
     summary: str = "",
+    origin_branch: str = "",
+    origin_commit: str = "",
 ) -> dict[str, Any]:
     import hashlib
 
@@ -628,6 +684,10 @@ def _build_instruction_record(
     }
     if summary:
         rec["summary"] = summary
+    if origin_branch:
+        rec["origin_branch"] = origin_branch
+    if origin_commit:
+        rec["origin_commit"] = origin_commit
     if rationale:
         rec["rationale"] = rationale
     if alternatives_rejected:
@@ -646,6 +706,8 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
         context_dir.mkdir(parents=True, exist_ok=True)
 
     remove_id = (getattr(args, "remove", None) or "").strip()
+    promote_id = (getattr(args, "promote", None) or "").strip()
+    branch_scoped = bool(getattr(args, "branch_scoped", False))
     text = (getattr(args, "instruction", None) or getattr(args, "text", None) or "").strip()
     has_batch_flags = bool(
         getattr(args, "entry", None)
@@ -662,6 +724,9 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
         print("[ERROR] Mandatory --proof-reference cannot be empty.", file=sys.stderr)
         return 1
 
+    if promote_id and (remove_id or has_batch_flags):
+        print("[ERROR] Cannot combine --promote with --remove or batch flags.", file=sys.stderr)
+        return 1
     if has_batch_flags and remove_id:
         print("[ERROR] Cannot combine --remove with batch flags (--entry, --batch-json, --batch-file).", file=sys.stderr)
         return 1
@@ -678,7 +743,7 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
             return 1
 
     single_spec: dict[str, Any] | None = None
-    if not remove_id and not batch_specs:
+    if not remove_id and not promote_id and not batch_specs:
         if not text:
             print("[ERROR] Instruction text cannot be empty.", file=sys.stderr)
             return 1
@@ -740,8 +805,38 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
             print(f"[INSTRUCT] Removed persistent instruction '{found}'")
         return ret_payload
 
+    if promote_id:
+        promoted: dict[str, Any] | None = None
+        for inst in existing_store["instructions"]:
+            if inst.get("id") == promote_id and str(inst.get("status") or "ACTIVE").upper() == "ACTIVE":
+                inst["promoted_from"] = {
+                    "scope": inst.get("scope"),
+                    "origin_branch": inst.get("origin_branch", ""),
+                    "origin_commit": inst.get("origin_commit", ""),
+                }
+                inst["scope"] = {"kind": "GLOBAL", "value": "*"}
+                inst.pop("origin_branch", None)
+                inst.pop("origin_commit", None)
+                inst["promoted_at"] = time.time()
+                inst["promoted_source"] = source
+                inst["promoted_proof_reference"] = str(proof_ref)
+                promoted = inst
+                break
+        if not promoted:
+            print(f"[ERROR] Active instruction '{promote_id}' not found in {inst_file}", file=sys.stderr)
+            return 1
+        atomic_write_json(inst_file, existing_store)
+        ret_payload = {"status": "PASS", "action": "PROMOTED", "id": promote_id, "instruction": promoted, "path": str(inst_file)}
+        if getattr(args, "json", False):
+            print(json.dumps(ret_payload, ensure_ascii=False))
+        else:
+            print(f"[INSTRUCT] Promoted '{promote_id}' to GLOBAL:*")
+        return ret_payload
+
     specs_to_write = batch_specs if batch_specs is not None else ([single_spec] if single_spec else [])
     now_ts = time.time()
+    cur_branch = _git_current_branch(repo)
+    cur_head = _git_head_sha(repo)
     recorded: list[dict[str, Any]] = []
     instructions = list(existing_store["instructions"])
     for spec in specs_to_write:
@@ -750,10 +845,26 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
             for old_inst in instructions:
                 if old_inst.get("id") == supersedes_id:
                     old_inst["status"] = "SUPERSEDED"
+        skind = spec["scope_kind"]
+        sval = spec["scope_val"]
+        orig_branch = ""
+        orig_commit = ""
+        if skind == "BRANCH":
+            if sval in ("", "*") and cur_branch:
+                sval = cur_branch
+            orig_branch = sval if sval != "*" else cur_branch
+            orig_commit = cur_head
+        elif skind == "BRANCH_ONLY":
+            if sval in ("", "*") and cur_branch:
+                sval = cur_branch
+            orig_branch = sval if sval != "*" else cur_branch
+        elif branch_scoped:
+            orig_branch = cur_branch
+            orig_commit = cur_head
         new_inst = _build_instruction_record(
             text=spec["text"],
-            scope_kind=spec["scope_kind"],
-            scope_val=spec["scope_val"],
+            scope_kind=skind,
+            scope_val=sval,
             strength=spec["strength"],
             applies_to=spec["applies_to"],
             source=source,
@@ -762,6 +873,8 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
             rationale=spec.get("rationale", ""),
             alternatives_rejected=spec.get("alternatives_rejected", ""),
             summary=spec.get("summary") or " ".join(str(getattr(args, "summary", "") or "").split()),
+            origin_branch=orig_branch,
+            origin_commit=orig_commit,
         )
         inst_id = new_inst["id"]
         instructions = [i for i in instructions if i.get("id") != inst_id]
@@ -967,8 +1080,17 @@ def cmd_memory_write(args: argparse.Namespace) -> int:
         print(f"[ERROR] {err}", file=sys.stderr)
         return 1
     ctx = repo / ".agents" / "project-context"
-    ctx.mkdir(parents=True, exist_ok=True)
-    target = ctx / allowed[key]
+    raw_branch_arg = str(getattr(args, "branch", "") or "").strip()
+    if raw_branch_arg and allowed[key] == "HANDOFF.md":
+        br_name = _git_current_branch(repo) if raw_branch_arg == "auto" else raw_branch_arg
+        if not br_name:
+            print("[ERROR] Cannot resolve current Git branch for --branch.", file=sys.stderr)
+            return 1
+        target = ctx / "branches" / _branch_slug(br_name) / "HANDOFF.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        ctx.mkdir(parents=True, exist_ok=True)
+        target = ctx / allowed[key]
     norm_body = body.replace("\r\n", "\n").rstrip() + "\n"
     if getattr(args, "append", False) and target.is_file():
         existing = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").rstrip()
@@ -1097,8 +1219,13 @@ def cmd_memory_audit(args: argparse.Namespace) -> int:
         r"(?<![A-Za-z0-9_:/.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:kt|kts|java|xml|gradle|json|md|yaml|yml|swift))\b"
     )
 
+    cur_branch = _git_current_branch(repo)
+    branch_handoff = (ctx / "branches" / _branch_slug(cur_branch) / "HANDOFF.md") if cur_branch else None
+    active_handoff = branch_handoff if (branch_handoff is not None and branch_handoff.is_file()) else (ctx / "HANDOFF.md")
+    active_handoff_rel = str(active_handoff.relative_to(repo).as_posix()) if active_handoff.is_relative_to(repo) else ".agents/project-context/HANDOFF.md"
+
     for fname in file_names:
-        fp = ctx / fname
+        fp = active_handoff if fname == "HANDOFF.md" else (ctx / fname)
         if not fp.is_file():
             file_stats[fname] = {"exists": False, "bytes": 0, "content_lines": 0, "has_placeholders": False}
             warnings.append({"code": "MISSING_MEMORY_FILE", "file": fname, "detail": f"Missing .agents/project-context/{fname}; run `context memory-init`."})
@@ -1221,14 +1348,48 @@ def cmd_memory_audit(args: argparse.Namespace) -> int:
                         "detail": f"{src_a} duplicates {src_b}.",
                     })
 
+    # Check ACTIVE branch-scoped rules for deleted/squash-merged origin branches
+    head_sha_cur = _git_head_sha(repo)
+    if inst_file.is_file() and head_sha_cur:
+        try:
+            inst_data = json.loads(inst_file.read_text(encoding="utf-8-sig"))
+            for item in inst_data.get("instructions") or []:
+                if not isinstance(item, dict) or str(item.get("status") or "ACTIVE").strip().upper() != "ACTIVE":
+                    continue
+                iid = str(item.get("id") or "?")
+                raw_sc = item.get("scope") if isinstance(item.get("scope"), dict) else {}
+                skind = str(raw_sc.get("kind") or "GLOBAL").upper()
+                orig_br = str(item.get("origin_branch") or (raw_sc.get("value") if skind in ("BRANCH", "BRANCH_ONLY") else "") or "").strip()
+                orig_sha = str(item.get("origin_commit") or "").strip()
+                if orig_sha:
+                    if not _git_is_ancestor(repo, orig_sha) and orig_br and not _git_local_branch_exists(repo, orig_br):
+                        warnings.append({
+                            "code": "ORPHANED_BRANCH_RULE",
+                            "id": iid,
+                            "origin_branch": orig_br,
+                            "origin_commit": orig_sha[:10],
+                            "detail": (
+                                f"Rule {iid} originated on branch '{orig_br}' ({orig_sha[:8]}) which is not in HEAD "
+                                f"and branch no longer exists locally (squash-merged or deleted). "
+                                f"Run `--promote {iid}` to promote to GLOBAL or `--remove {iid}` to archive."
+                            ),
+                        })
+                elif skind == "BRANCH_ONLY" and orig_br and orig_br != "*" and cur_branch and orig_br != cur_branch:
+                    if not _git_local_branch_exists(repo, orig_br):
+                        warnings.append({
+                            "code": "ORPHANED_BRANCH_RULE",
+                            "id": iid,
+                            "origin_branch": orig_br,
+                            "detail": f"BRANCH_ONLY rule {iid} targets deleted branch '{orig_br}'. Remove via `--remove {iid}`.",
+                        })
+        except (OSError, ValueError):
+            pass
+
     # Compact Git state
-    git_info: dict[str, Any] = {"branch": "", "head_sha": "", "uncommitted_count": 0}
+    git_info: dict[str, Any] = {"branch": cur_branch, "head_sha": "", "uncommitted_count": 0}
     try:
-        br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
         hd = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
         st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True, check=False)
-        if br.returncode == 0:
-            git_info["branch"] = br.stdout.strip()
         if hd.returncode == 0:
             git_info["head_sha"] = hd.stdout.strip()
         if st.returncode == 0:
@@ -1240,6 +1401,8 @@ def cmd_memory_audit(args: argparse.Namespace) -> int:
         "status": "WARNINGS" if warnings else "CLEAN",
         "warning_count": len(warnings),
         "warnings": warnings[:30],
+        "current_branch": cur_branch,
+        "active_handoff_path": active_handoff_rel,
         "files": file_stats,
         "git": git_info,
     }
@@ -1327,7 +1490,7 @@ def main(argv: list[str] | None = None) -> int:
     p_inst.add_argument(
         "--scope",
         default="GLOBAL",
-        help="Instruction scope kind/value: GLOBAL:* | MODULE::name | PACKAGE:pkg | FEATURE:name | PATH:rel | SOURCE_SET:name | ARCH_FAMILY:id",
+        help="Instruction scope kind/value: GLOBAL:* | MODULE::name | PACKAGE:pkg | FEATURE:name | PATH:rel | SOURCE_SET:name | ARCH_FAMILY:id | BRANCH[:name] | BRANCH_ONLY[:name]",
     )
     p_inst.add_argument("--scope-value", default=None, help="Instruction scope value (optional when encoded in --scope)")
     p_inst.add_argument("--source", choices=("conversation", "developer_terminal", "host_native"), default=None, help="Explicit developer authority source")
@@ -1336,6 +1499,8 @@ def main(argv: list[str] | None = None) -> int:
     p_inst.add_argument("--applies-to", default="ANY", help="Comma-separated applicable intents (ANY, PRESERVE, NEW, REFACTOR, MIGRATION)")
     p_inst.add_argument("--supersedes", default=None, help="Prior instruction ID to supersede")
     p_inst.add_argument("--remove", default=None, help="Instruction ID or text substring to remove/deactivate")
+    p_inst.add_argument("--promote", default=None, help="Promote a branch-scoped instruction ID to GLOBAL:* (e.g. after squash merge)")
+    p_inst.add_argument("--branch-scoped", action="store_true", help="Bind this rule to current commit ancestry so child branches and merged bases inherit it automatically")
     p_inst.add_argument("--summary", default="", help="Optional compact 1-line SessionStart summary (prevents truncation)")
     p_inst.add_argument("--rationale", default="", help="Optional decision rationale explaining why this instruction exists")
     p_inst.add_argument("--alternatives-rejected", default="", help="Optional alternatives considered and rejected")
@@ -1362,6 +1527,7 @@ def main(argv: list[str] | None = None) -> int:
     p_mw.add_argument("--content", default="", help="Markdown text to write/append")
     p_mw.add_argument("--content-file", default="", help="UTF-8 file containing markdown text")
     p_mw.add_argument("--append", action="store_true", help="Append to existing file instead of overwriting")
+    p_mw.add_argument("--branch", nargs="?", const="auto", default="", help="Write branch-isolated HANDOFF.md under .agents/project-context/branches/<slug>/")
     p_mw.add_argument("--repo", default=".")
     p_mw.add_argument("--json", action="store_true")
 

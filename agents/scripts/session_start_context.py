@@ -149,6 +149,40 @@ def _format_scope(raw_scope: Any) -> str:
     return s or "GLOBAL"
 
 
+def _branch_slug(branch: str) -> str:
+    cleaned = str(branch or "").strip().replace("/", "--").replace("\\", "--")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", cleaned).strip(".-_")
+    return cleaned[:80] or "default"
+
+
+def _git_current_branch(repo: Path) -> str:
+    import subprocess
+    try:
+        p = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        if p.returncode == 0:
+            br = p.stdout.strip()
+            return "" if br == "HEAD" else br
+    except OSError:
+        pass
+    return ""
+
+
+def _git_is_ancestor(repo: Path, commit_sha: str, cache: dict[str, bool]) -> bool:
+    import subprocess
+    sha = str(commit_sha or "").strip()
+    if not sha:
+        return True
+    if sha in cache:
+        return cache[sha]
+    try:
+        p = subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=str(repo), capture_output=True, text=True, check=False)
+        res = p.returncode == 0
+    except OSError:
+        res = False
+    cache[sha] = res
+    return res
+
+
 def _load_active_instruction_items(repo: Path) -> list[dict[str, str]]:
     inst_file = repo / ".agents" / "project-context" / "developer-instructions.json"
     if not inst_file.is_file():
@@ -160,6 +194,18 @@ def _load_active_instruction_items(repo: Path) -> list[dict[str, str]]:
     items = data.get("instructions") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return []
+
+    has_branch_filter = any(
+        isinstance(it, dict)
+        and (
+            bool(it.get("origin_commit"))
+            or (isinstance(it.get("scope"), dict) and str(it["scope"].get("kind") or "").upper() in ("BRANCH", "BRANCH_ONLY"))
+        )
+        for it in items
+    )
+    cur_branch = _git_current_branch(repo) if has_branch_filter else ""
+    anc_cache: dict[str, bool] = {}
+
     active: list[dict[str, str]] = []
     for idx, item in enumerate(items, start=1):
         if not isinstance(item, dict):
@@ -167,13 +213,23 @@ def _load_active_instruction_items(repo: Path) -> list[dict[str, str]]:
         status = str(item.get("status") or ("REVOKED" if item.get("active") is False else "ACTIVE")).strip().upper()
         if status != "ACTIVE":
             continue
+        raw_scope = item.get("scope")
+        scope_kind = str(raw_scope.get("kind") or "GLOBAL").upper() if isinstance(raw_scope, dict) else "GLOBAL"
+        scope_val = str(raw_scope.get("value") or "*").strip() if isinstance(raw_scope, dict) else "*"
+        origin_commit = str(item.get("origin_commit") or "").strip()
+
+        if scope_kind == "BRANCH_ONLY":
+            if cur_branch and scope_val not in ("", "*") and cur_branch != scope_val:
+                continue
+        elif origin_commit:
+            if not _git_is_ancestor(repo, origin_commit, anc_cache):
+                continue
+
         text = " ".join(str(item.get("text") or "").split())
         summary = " ".join(str(item.get("summary") or "").split())
         display = summary or text
         if not display:
             continue
-        raw_scope = item.get("scope")
-        scope_kind = str(raw_scope.get("kind") or "GLOBAL").upper() if isinstance(raw_scope, dict) else "GLOBAL"
         active.append({
             "id": str(item.get("id") or f"r{idx}"),
             "scope": _format_scope(raw_scope),
@@ -190,12 +246,24 @@ def _load_active_instructions(repo: Path) -> list[tuple[str, str]]:
     return [(item["scope"], item["display"]) for item in _load_active_instruction_items(repo)]
 
 
+def _active_handoff_path(repo: Path) -> Path:
+    ctx = repo / ".agents" / "project-context"
+    branches_dir = ctx / "branches"
+    if branches_dir.is_dir():
+        cur_branch = _git_current_branch(repo)
+        if cur_branch:
+            b_handoff = branches_dir / _branch_slug(cur_branch) / "HANDOFF.md"
+            if b_handoff.is_file():
+                return b_handoff
+    return ctx / "HANDOFF.md"
+
+
 def _summarize_memory_bank(repo: Path, max_total_chars: int = 900) -> list[str]:
-    """Read compact digest from HANDOFF.md and current-status.md under .agents/project-context/."""
+    """Read compact digest from active (branch or root) HANDOFF.md and current-status.md."""
     ctx = repo / ".agents" / "project-context"
     out: list[str] = []
     files = (
-        ("HANDOFF", ctx / "HANDOFF.md", 480),
+        ("HANDOFF", _active_handoff_path(repo), 480),
         ("STATUS", ctx / "current-status.md", 380),
     )
     for label, path, cap in files:
@@ -468,6 +536,15 @@ def _compute_rules_fingerprint(repo: Path) -> str:
                 h.update(b"<ERR>")
         else:
             h.update(b"<MISSING>")
+    handoff_path = _active_handoff_path(repo)
+    h.update(str(handoff_path).encode("utf-8"))
+    if handoff_path.is_file():
+        try:
+            h.update(handoff_path.read_bytes())
+        except OSError:
+            h.update(b"<ERR>")
+    for item in _load_active_instruction_items(repo):
+        h.update(item["id"].encode("utf-8"))
     rules_dir = repo / ".agents" / "rules"
     if rules_dir.is_dir():
         for rp in sorted(rules_dir.glob("*.md")):

@@ -1067,6 +1067,22 @@ class PreToolSafetyTests(unittest.TestCase):
             self.assertNotIn("Achieved:", digest[0])
             self.assertIn("Next Action: | Wire push notifications.", digest[0])
 
+            # Branch-isolated HANDOFF path allowed by pre_tool_safety, while traversal stays blocked
+            ok_br = pts.check_write_safety(
+                repo,
+                ".agents/project-context/branches/feature--auth/HANDOFF.md",
+                tool_name="write_to_file",
+                content="# Branch Handoff\n",
+            )
+            self.assertEqual(ok_br["decision"], "ALLOW", ok_br)
+            bad_br = pts.check_write_safety(
+                repo,
+                ".agents/project-context/branches/feature--auth/sub/HANDOFF.md",
+                tool_name="write_to_file",
+                content="# Nested\n",
+            )
+            self.assertEqual(bad_br["decision"], "BLOCK", bad_br)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)

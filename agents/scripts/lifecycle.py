@@ -173,6 +173,7 @@ PRESERVE_GLOBS = (
     ".agents/project-context/project-notes.md",
     # Written by `context instruct` / `context memory-init` / `workspace` / `preflight_check`; preserve across updates.
     ".agents/project-context/HANDOFF.md",
+    ".agents/project-context/branches/*/*",
     ".agents/project-context/current-status.md",
     ".agents/project-context/decision-log.md",
     ".agents/project-context/developer-instructions.json",

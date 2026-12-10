@@ -16,7 +16,7 @@ Never mutate memory files silently before previewing changes and receiving expli
    `python .agents/harness.py context memory-audit --json`
    Inspect unfilled placeholders, stale repo file paths, exact/near duplicates, and current Git status (`branch`, `head_sha`, `uncommitted_count`).
 2. Read the existing memory files under `.agents/project-context/` using **absolute paths**:
-   - `HANDOFF.md`
+   - Active `HANDOFF.md` (`branches/<branch-slug>/HANDOFF.md` if reported by `memory-audit`, else root `HANDOFF.md` — use branch-isolated paths when working on concurrent unmerged branches)
    - `current-status.md`
    - `decision-log.md`
    *(Skip re-reading `developer-instructions.json` when its active rules are already anchored in context unless you need full text to verify a specific conflict.)*
@@ -30,6 +30,9 @@ Before drafting edits, enforce these hygiene rules:
   - a locked decision in `decision-log.md`
   - an item in `current-status.md` (e.g., an open bug that was fixed in this session)
   For each conflict, ask the developer explicitly whether to update code, supersede the rule (`context instruct --supersedes <id>`), or record it as a follow-up item.
+- **Branch-ancestry & squash-merged rules (`ORPHANED_BRANCH_RULE`):**
+  - If `memory-audit` reports `ORPHANED_BRANCH_RULE` (a branch-scoped rule whose commit is not in `HEAD` and whose original branch was deleted/squash-merged), surface it explicitly and ask whether to promote it (`context instruct --promote <id>`) or archive it (`context instruct --remove <id>`).
+  - Remind when proposing new permanent rules whether the rule belongs everywhere (`GLOBAL`), follows commit history (`--scope BRANCH` / `--branch-scoped` — inherited by child branches and `main` on merge), or stays strictly isolated to one temporary branch (`--scope BRANCH_ONLY`).
 - **Strict separation of concerns (no artificial file size caps):**
   - `HANDOFF.md`: rolling state for the next chat (`## Achieved` with branch/commit hash or uncommitted status, `## Dead Ends / Do Not Repeat`, `## Last Verification`, `## Next Action`).
   - `current-status.md`: active milestone/epic + open QA bugs/blockers only (remove fixed bugs cleanly).
@@ -47,6 +50,6 @@ Ask the developer to confirm (e.g., *"Approve these updates, or let me know what
 
 ## 4. Direct Clean Write (After Confirmation)
 Once approved:
-- Prefer direct file tools (`write_file` / `edit_file`) with **absolute paths** on `HANDOFF.md`, `current-status.md`, and `decision-log.md` (user-owned `.agents/project-context/` memory files are allowlisted in `pre_tool_safety.py`, avoiding temporary scratch files and `--help` probes).
+- Prefer direct file tools (`write_file` / `edit_file`) with **absolute paths** on `HANDOFF.md` (or `.agents/project-context/branches/<slug>/HANDOFF.md` — or `context memory-write --file HANDOFF.md --branch`), `current-status.md`, and `decision-log.md` (user-owned `.agents/project-context/` paths are allowlisted in `pre_tool_safety.py`, avoiding temporary scratch files and `--help` probes).
 - Never use `context memory-write` without `--append` on `decision-log.md`.
 - Keep line endings LF (`\n`), report updated clickable links, and confirm final `memory-audit` status (`CLEAN` or resolved warnings).

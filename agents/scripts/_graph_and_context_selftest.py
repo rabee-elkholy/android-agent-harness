@@ -359,6 +359,119 @@ class GraphAndContextTests(unittest.TestCase):
             self.assertGreater(out["files"]["current-status.md"]["bytes"], 3000)
             self.assertTrue({"STALE_PATH", "UNFILLED_PLACEHOLDER", "DUPLICATE_OF_RULE_OR_NOTE"}.issubset(codes), out)
 
+    def test_07_branch_ancestry_rules_squash_orphan_promote_and_branch_handoff(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import generate_project_context
+        import session_start_context
+
+        def _g(repo: Path, *args: str) -> str:
+            proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.strip()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "branch-rules-repo"
+            (repo / ".agents" / "project-context").mkdir(parents=True)
+            (repo / "app").mkdir(parents=True)
+            (repo / "build.gradle.kts").write_text('plugins { id("com.android.application") }\n', encoding="utf-8")
+            (repo / "settings.gradle.kts").write_text('include(":app")\n', encoding="utf-8")
+            (repo / "app" / "Main.kt").write_text("fun main() {}\n", encoding="utf-8")
+            _g(repo, "init")
+            _g(repo, "config", "user.email", "t@example.com")
+            _g(repo, "config", "user.name", "Tester")
+            _g(repo, "branch", "-M", "main")
+            _g(repo, "add", "build.gradle.kts", "settings.gradle.kts", "app/Main.kt")
+            _g(repo, "commit", "-q", "-m", "base")
+
+            # Unrelated hotfix branch off main
+            _g(repo, "checkout", "-q", "-b", "hotfix-b")
+            # Feature branch off main with commit C_A
+            _g(repo, "checkout", "-q", "main")
+            _g(repo, "checkout", "-q", "-b", "feature/a")
+            (repo / "app" / "FeatA.kt").write_text("class FeatA\n", encoding="utf-8")
+            _g(repo, "add", "app/FeatA.kt")
+            _g(repo, "commit", "-q", "-m", "feat a")
+
+            # Record commit-ancestry BRANCH rule and strict BRANCH_ONLY rule + branch-isolated HANDOFF
+            self.assertEqual(
+                generate_project_context.main([
+                    "instruct", "Use StreakRepo v2 API", "--scope", "BRANCH",
+                    "--source", "developer_terminal", "--proof-reference", "ok", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertEqual(
+                generate_project_context.main([
+                    "instruct", "Disable Bluetooth check on feature/a only", "--scope", "BRANCH_ONLY",
+                    "--source", "developer_terminal", "--proof-reference", "ok", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertEqual(
+                generate_project_context.main([
+                    "memory-write", "--file", "HANDOFF.md", "--branch",
+                    "--content", "## Achieved\n- Built FeatA\n\n## Next Action\n- Merge feature/a\n", "--repo", str(repo),
+                ]),
+                0,
+            )
+
+            # On feature/a -> both rules and branch HANDOFF active
+            msg_feat = session_start_context.build_session_message(repo)
+            self.assertIn("Use StreakRepo v2 API", msg_feat)
+            self.assertIn("Disable Bluetooth check on feature/a only", msg_feat)
+            self.assertIn("Built FeatA", msg_feat)
+
+            # Child branch off feature/a -> inherits BRANCH rule, hides BRANCH_ONLY
+            _g(repo, "checkout", "-q", "-b", "feature/a-child")
+            msg_child = session_start_context.build_session_message(repo)
+            self.assertIn("Use StreakRepo v2 API", msg_child)
+            self.assertNotIn("Disable Bluetooth check on feature/a only", msg_child)
+
+            # Unrelated hotfix-b -> hides BOTH rules and hides feature/a HANDOFF
+            _g(repo, "checkout", "-q", "hotfix-b")
+            msg_hot = session_start_context.build_session_message(repo)
+            self.assertEqual(msg_hot, "")
+
+            # Merging feature/a into main -> BRANCH rule transfers automatically to main!
+            _g(repo, "checkout", "-q", "main")
+            _g(repo, "merge", "--no-ff", "-q", "feature/a", "-m", "merge feat a")
+            msg_main = session_start_context.build_session_message(repo)
+            self.assertIn("Use StreakRepo v2 API", msg_main)
+            self.assertNotIn("Disable Bluetooth check on feature/a only", msg_main)
+
+            # Deleted/squash-merged branch -> memory-audit emits ORPHANED_BRANCH_RULE, then --promote promotes to GLOBAL
+            _g(repo, "checkout", "-q", "-b", "squash-temp")
+            (repo / "app" / "Squash.kt").write_text("class Squash\n", encoding="utf-8")
+            _g(repo, "add", "app/Squash.kt")
+            _g(repo, "commit", "-q", "-m", "squash work")
+            self.assertEqual(
+                generate_project_context.main([
+                    "instruct", "Squash-merged architecture rule", "--scope", "BRANCH",
+                    "--source", "developer_terminal", "--proof-reference", "ok", "--repo", str(repo),
+                ]),
+                0,
+            )
+            store = json.loads((repo / ".agents" / "project-context" / "developer-instructions.json").read_text(encoding="utf-8"))
+            squash_id = next(r["id"] for r in store["instructions"] if "Squash-merged" in r["text"])
+            _g(repo, "checkout", "-q", "main")
+            _g(repo, "branch", "-D", "squash-temp")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                generate_project_context.main(["memory-audit", "--repo", str(repo), "--json"])
+            audit = json.loads(buf.getvalue())
+            self.assertTrue(any(w["code"] == "ORPHANED_BRANCH_RULE" and w["id"] == squash_id for w in audit["warnings"]), audit)
+
+            self.assertEqual(
+                generate_project_context.main([
+                    "instruct", "--promote", squash_id,
+                    "--source", "developer_terminal", "--proof-reference", "squash merged", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertIn("Squash-merged architecture rule", session_start_context.build_session_message(repo))
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)

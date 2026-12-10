@@ -143,6 +143,7 @@ USER_OWNED_AGENTS_EXACT = frozenset({
     ".agents/project-context/roborazzi-preview-template.kt.txt",
 })
 USER_OWNED_GLOB_RULE_RE = re.compile(r"^\.agents/rules/[a-z0-9][a-z0-9_-]*\.md$")
+USER_OWNED_BRANCH_HANDOFF_RE = re.compile(r"^\.agents/project-context/branches/[a-z0-9][a-z0-9._-]{0,79}/handoff\.md$")
 
 
 def _is_user_owned_agents_path(norm_rel: str) -> bool:
@@ -151,7 +152,7 @@ def _is_user_owned_agents_path(norm_rel: str) -> bool:
         return True
     if low == ".agents/rules/harness-rules.md":
         return False
-    return bool(USER_OWNED_GLOB_RULE_RE.fullmatch(low))
+    return bool(USER_OWNED_GLOB_RULE_RE.fullmatch(low) or USER_OWNED_BRANCH_HANDOFF_RE.fullmatch(low))
 
 PROTECTED_SHELL_PATH_RE = re.compile(
     r"""(?:^|[/\\\s'"(=])(?:\.agents/(?:scripts|hooks\.json|rules|harness\.py)|\.agents|\.harness-setup|\.gemini/settings\.json|\.claude/settings(?:\.local)?\.json|\.codex/hooks\.json)(?:[/\\\s'")\]|,;]|$)""",

@@ -88,6 +88,9 @@ python .agents/harness.py maestro init
 - **Keep permanent rules sharp (`--summary`):** Record permanent architectural rules with `context instruct --summary "<1-line invariant>"` so `SessionStart` never clips or drops them (up to `7,500` chars with **zero dropped active rules**). Run `context prune-instructions` periodically to archive superseded rules cleanly.
 - **Move deep domain checklists into glob rules:** Put feature/design-system/copy guidelines in `.agents/rules/<topic>.md` (`trigger: glob`, e.g. `context glob-rule --name design-system --glob "**/ui/**"`) so they inject only when touching matching files.
 - **Encode mechanical bans in `custom-lint-rules.json`:** Move banned APIs (e.g., raw Material3 `Surface`, hardcoded hex colors outside design system, horizontal `feature.A -> feature.B` imports, `%%` in Compose resources) into `.agents/project-context/custom-lint-rules.json` so `check` catches them at **0 tokens**.
+- **Branch-isolated rules & handoffs (`BRANCH` / `--branch-scoped` / `BRANCH_ONLY`):**
+  - Bind rules to the current commit via `--scope BRANCH` or `--branch-scoped` so child branches inherit them automatically, unrelated branches stay clean before merge, and normal merges promote them to `main` automatically (`context instruct --promote <id>` handles squash-merged branches). Use `--scope BRANCH_ONLY` for temporary single-branch overrides.
+  - Keep unmerged branches isolated with `python .agents/harness.py context memory-write --file HANDOFF.md --branch ...` (`branches/<slug>/HANDOFF.md`), while `HANDOFF.md` / `current-status.md` continue injecting automatically per branch.
 
 ### 2. Daily Feature & Bug-Fix Flow (Default Loop)
 
@@ -180,7 +183,9 @@ python .agents/harness.py maestro export-e2e --session qa-audit
 # Repo memory bank, instruction pruning, context refresh & diagnostics
 python .agents/harness.py context memory-init
 python .agents/harness.py context memory-audit --json
-python .agents/harness.py context memory-write --file HANDOFF.md --content-file handoff.md
+python .agents/harness.py context memory-write --file HANDOFF.md --branch --content-file handoff.md
+python .agents/harness.py context instruct "Temp branch rule" --scope BRANCH --source developer_terminal --proof-reference "approved"
+python .agents/harness.py context instruct --promote pi-xxxxxxxx --source developer_terminal --proof-reference "squash merged"
 python .agents/harness.py context glob-rule --name design-system --glob "**/ui/**" --content-file ds.md
 python .agents/harness.py context prune-instructions
 python .agents/harness.py context refresh --update-policy --json
