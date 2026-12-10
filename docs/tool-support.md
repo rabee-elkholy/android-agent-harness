@@ -34,6 +34,6 @@ python .agents/harness.py graph --module :app
 ```
 
 Pinned operator prompts (pinned to release tag `v2.0.0`):
-- `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/install-or-update-prompt.md`
-- `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/diagnostic-prompt.md`
-- `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/rollback-prompt.md`
+- `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.1.0/docs/install-or-update-prompt.md`
+- `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.1.0/docs/diagnostic-prompt.md`
+- `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.1.0/docs/rollback-prompt.md`

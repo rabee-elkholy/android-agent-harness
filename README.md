@@ -40,7 +40,7 @@ Unlike heavy v1 wrappers that slowed down agents with state machines and `Stop` 
 Open your Android or KMM/KMP repository root and paste:
 
 ```text
-Read https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.0.2/docs/install-or-update-prompt.md and follow all instructions.
+Read https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.1.0/docs/install-or-update-prompt.md and follow all instructions.
 ```
 
 ### Terminal installation & upgrades

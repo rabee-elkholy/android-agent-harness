@@ -4,7 +4,8 @@
 
 | Version line | Supported |
 |---|---|
-| **v2.0.x** | Yes |
+| **v2.1.x** | Yes |
+| **v2.0.x** | Security fixes / upgrade to v2.1.x |
 | v1.6.x | Security fixes / upgrade to v2.0.x |
 | v1.5.x | No, upgrade to v2.0.x |
 | v1.4.x | No, upgrade to v2.0.x |

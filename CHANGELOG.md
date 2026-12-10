@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.1.0] - 2026-12-10
+
+### Real-Phone QA Suite, Zero-Drop Memory Bank, KMP Multi-Module Test Scope & Custom Lint
+
+- **Real-Phone QA & Regression Suite (`phone_e2e.py`, `_png_montage.py`, `logcat_doctor.py`, `maestro_bridge.py`, `phone-e2e/SKILL.md`, `phone-qa-audit/SKILL.md`)**:
+  - Added non-destructive device QA profile switching (`e2e profile set|restore|status`) with automatic original-setting snapshot and auto-restore on `e2e finish` (API 33+ per-app locale via `cmd locale`, UI night mode, bounded `font_scale` `0.85..2.0`, high contrast).
+  - Added zero-token deterministic accessibility audit in `e2e observe` (`SMALL_TOUCH_TARGET`, `MISSING_A11Y_LABEL`, `BOUNDS_ANOMALY`, `TEXT_OVERLAP`, `UNTRANSLATED_TEXT`, `EMPTY_UI_TREE`), pure-stdlib XML-first contact-sheet rendering (`e2e montage`), raised `MAX_NODES = 250` with interactive-first ordering, `FLAG_SECURE` detection (`flag_secure_protected`), `ADBKeyboard` state diagnostics, structured defect logging (`e2e issue` -> `issues.json`), session-window Logcat crash/ANR scanning on `e2e finish`, and upgraded `report.md`.
+  - Added `maestro install-help`, `maestro init` (starter non-destructive `.maestro/` flows + CI snippet), and `Batch Triage & Delta Re-Testing` workflow guidance across `phone-e2e` and `phone-qa-audit`.
+- **KMP Multi-Module `test --impacted` & `:baselineprofile` Exclusion (`_installer_config.py`, `_product.py`, `run_tests_gate.py`, `android_ui.py`)**:
+  - Enabled `UNIT_TEST_SCOPE = "changed_modules"` by default, resolved both `:shared:testAndroidHostTest` + `:shared:jvmTest` (when `jvmMain`/JVM target exists) alongside `:androidApp:testDebugUnitTest`, excluded `:baselineprofile`/benchmark modules automatically, and auto-enabled `--include-dependencies` on KMP `android-ui list`.
+- **Zero-Drop `SessionStart`, Repo Memory Bank & Drift Guard (`session_start_context.py`, `generate_project_context.py`, `harness_doctor.py`, `pre_tool_safety.py`, `lifecycle.py`, `harness-rules.md`)**:
+  - Raised `MAX_CHARS = 7500` (doctor threshold `8000`), lowered `DRIFT_STEP_THRESHOLD = 35` with mid-turn re-anchors, guaranteed zero active rules omitted (`--summary` + compact scope packing), added `context prune-instructions`, `context memory-init`, `context memory-write`, `context glob-rule`, and `context custom-lint`, and allowed direct writes on user-owned memory/glob-rules/custom-lint files while preserving core harness protections.
+- **KMP Architecture Discovery, `perf_guard`, Custom Lint, Roborazzi Baseline, `room_guard` & Companion Ergonomics**:
+  - Fixed `commonMain` Koin `module { ... }` discovery, balanced `BaseMviViewModel` detection, camera/scanner signatures (`KScan`, `BarcodeScanner`, ML Kit), and `HIGH`-confidence `select_preferred_family` ranking (`project_context.py`, `_project_architecture.py`).
+  - Wired `perf_guard.py` and `.agents/project-context/custom-lint-rules.json` (`custom_lint_rules.py`) into `preflight_check.py`, fixed `room_guard.py` false positives under `check --all` via `HEAD` comparison, removed Roborazzi `.uitree.json` baseline truncation and 60-file scan cap (`roborazzi init|baseline|run`), and permitted pure read-only cross-workspace inspection (`companion_workspaces.py`).
+
 ## [2.0.2] - 2026-12-07
 
 ### Zero-Overhead Parallel Execution, Guard Hardening & Lifecycle/Gate Edge-Case Fixes
