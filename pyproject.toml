@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "android-agent-harness"
-version = "2.1.0"
+version = "2.1.1"
 description = "Lean, guard-only Orchestrator-native engineering harness and deterministic Android/KMP static & Gradle gates."
 readme = "README.md"
 requires-python = ">=3.10"

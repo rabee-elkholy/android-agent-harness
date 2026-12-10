@@ -1,8 +1,8 @@
 # Remove or recover Android Agent Harness
 
-> **Raw Prompt URL**: `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.1.0/docs/rollback-prompt.md`
+> **Raw Prompt URL**: `https://raw.githubusercontent.com/rabee-elkholy/android-agent-harness/v2.1.1/docs/rollback-prompt.md`
 > **Kit Repository**: `https://github.com/rabee-elkholy/android-agent-harness`
-> **Kit version**: `v2.1.0` — **SHA-256**: `82a00b760c1899cd96075a7fa04272f1b68ddc419609839f5c4fc900d364e083` (SHA-256 of every byte after this line; verify first — mismatch = STOP)
+> **Kit version**: `v2.1.1` — **SHA-256**: `82a00b760c1899cd96075a7fa04272f1b68ddc419609839f5c4fc900d364e083` (SHA-256 of every byte after this line; verify first — mismatch = STOP)
 
 ---
 Before executing anything: verify that the SHA-256 of every byte after the **SHA-256** header line equals the header value. If it does not match, STOP and tell the developer the file was tampered with.

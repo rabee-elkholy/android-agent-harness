@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.1] - 2026-12-10
+
+### Interactive Session Handoff Skill & Zero-Token Memory Audit
+
+- **Added `session-handoff` Domain Skill (`agents/skills/session-handoff/SKILL.md`)**:
+  - Interactive workflow triggered on `end chat`, `refresh memory`, or `/session-handoff` with mandatory preview-before-write developer confirmation, strict separation of concerns (`HANDOFF.md` rolling state, `current-status.md` milestone/open bugs, append/merge-only `decision-log.md` with no artificial file size caps), explicit conflict surfacing against `ACTIVE` instructions/notes/ADRs, and clean direct file updates via allowlisted paths.
+- **Deterministic Zero-Token Memory Audit (`generate_project_context.py context memory-audit`)**:
+  - Audits `HANDOFF.md`, `current-status.md`, and `decision-log.md` at 0 LLM tokens for missing files, mixed unfilled placeholders, stale missing repo paths (`STALE_PATH`), exact/near-duplicate entries across memory files, `developer-instructions.json`, and `project-notes.md`, plus current Git branch/HEAD/dirty status.
+- **Empty Starter Template Fix & Verification (`session_start_context.py`, selftests, docs)**:
+  - Fixed `_summarize_memory_bank` so untouched starter templates never inject empty `##` headings into `SessionStart`/`PreInvocation` context anchors.
+  - Updated `README.md`, `docs/architecture.md` (10 domain skills), and expanded `_graph_and_context_selftest.py`, `_hook_selftest.py`, and `_lifecycle_cli_selftest.py`.
+
 ## [2.1.0] - 2026-12-10
 
 ### Real-Phone QA Suite, Zero-Drop Memory Bank, KMP Multi-Module Test Scope & Custom Lint
