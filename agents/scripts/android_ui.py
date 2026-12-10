@@ -201,9 +201,36 @@ def output_files(directory: Path) -> list[dict]:
     return files
 
 
+def _is_kmp_repo(repo: Path) -> bool:
+    try:
+        import _product
+        if str(getattr(_product, "PROJECT_STRUCTURE", "") or "") == "kmp_multiplatform":
+            return True
+    except Exception:
+        pass
+    for marker in (repo / "shared" / "build.gradle.kts", repo / "shared" / "build.gradle"):
+        if marker.is_file():
+            return True
+    for b in (repo / "build.gradle.kts", repo / "build.gradle", repo / "androidApp" / "build.gradle.kts"):
+        if b.is_file():
+            try:
+                txt = b.read_text(encoding="utf-8", errors="replace")
+                if "kotlin.multiplatform" in txt or 'kotlin("multiplatform")' in txt:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def preview(repo: Path, args, executable: str, caps: dict, plan: dict) -> dict:
     reference, configured_task = preview_reference(repo, args.reference)
-    include_dependencies = getattr(args, "include_dependencies", False)
+    no_deps = bool(getattr(args, "no_dependencies", False))
+    explicit_deps = bool(getattr(args, "include_dependencies", False))
+    include_dependencies = (
+        False
+        if no_deps
+        else (explicit_deps or (args.action == "list" and _is_kmp_repo(repo)))
+    )
     name_filter = getattr(args, "filter", None) or ""
     if len(name_filter) > 256 or (name_filter and not name_filter.isprintable()):
         raise ValidationError("Preview filter must be a printable name substring, at most 256 characters.")
@@ -318,13 +345,14 @@ def main(argv=None) -> int:
     parser.add_argument("--image", action="store_true")
     parser.add_argument("--no-daemon", action="store_true")
     parser.add_argument("--refresh", action="store_true")
-    parser.add_argument("--include-dependencies", action="store_true", help="List previews from dependent modules too (CLI --all).")
+    parser.add_argument("--include-dependencies", action="store_true", help="List previews from dependent modules too (CLI --all; auto-enabled on KMP repos).")
+    parser.add_argument("--no-dependencies", action="store_true", help="Disable auto-enabled --include-dependencies on KMP preview list.")
     parser.add_argument("--filter", help="Case-sensitive substring filter on discovered preview FQNs; list only.")
     parser.add_argument("--serial")
     parser.add_argument("--json", action="store_true", help="Structured output (also the default).")
     args = parser.parse_args(argv)
-    if args.action != "list" and (args.include_dependencies or args.filter is not None):
-        parser.error("--include-dependencies and --filter require list.")
+    if args.action != "list" and (args.include_dependencies or args.no_dependencies or args.filter is not None):
+        parser.error("--include-dependencies, --no-dependencies and --filter require list.")
     if args.action not in {"list", "render"} and (args.reference or args.fqn or args.image or args.no_daemon or args.refresh):
         parser.error("Preview selection/options require list or render.")
     if args.action != "hub" and args.serial:

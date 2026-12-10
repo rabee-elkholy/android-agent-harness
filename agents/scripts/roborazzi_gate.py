@@ -268,16 +268,53 @@ def _overlap_ratio(b1: list[int | float], b2: list[int | float]) -> float:
     return inter / min(a1, a2)
 
 
-def inspect_uitree_files(repo: Path, uitree_paths: list[Path] | None = None) -> dict[str, Any]:
+BASELINE_REL_PATH = ".agents/project-context/roborazzi-uitree-baseline.json"
+DEFAULT_MATRIX_PRESETS = [
+    {"id": "compact_en_light", "width_dp": 360, "locale": "en", "night": False, "font_scale": 1.0},
+    {"id": "std_en_light", "width_dp": 412, "locale": "en", "night": False, "font_scale": 1.0},
+    {"id": "std_ar_rtl_light", "width_dp": 412, "locale": "ar", "night": False, "font_scale": 1.0},
+    {"id": "std_ar_rtl_dark", "width_dp": 412, "locale": "ar", "night": True, "font_scale": 1.0},
+    {"id": "compact_en_font135", "width_dp": 360, "locale": "en", "night": False, "font_scale": 1.35},
+]
+
+
+def _issue_fingerprint(issue: dict[str, Any]) -> str:
+    code = str(issue.get("code") or "")
+    file_rel = str(issue.get("file") or "")
+    target = str(issue.get("node") or "|".join(str(x) for x in (issue.get("nodes") or [])))
+    return f"{code}|{file_rel}|{target}"
+
+
+def _load_uitree_baseline(repo: Path) -> set[str]:
+    bp = repo / BASELINE_REL_PATH
+    if not bp.is_file():
+        return set()
+    try:
+        data = json.loads(bp.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    entries = data.get("ignored_fingerprints") if isinstance(data, dict) else []
+    if not isinstance(entries, list):
+        return set()
+    return {str(x) for x in entries if isinstance(x, str) and x}
+
+
+def inspect_uitree_files(
+    repo: Path,
+    uitree_paths: list[Path] | None = None,
+    *,
+    use_baseline: bool = True,
+    max_issues: int | None = 30,
+) -> dict[str, Any]:
     """Audit Roborazzi `.uitree.json` sidecars for deterministic bounds & clipping defects."""
     if uitree_paths is None:
         uitree_paths = _discover_uitree_files(repo)
 
-    issues: list[dict[str, Any]] = []
+    raw_issues: list[dict[str, Any]] = []
     digests: list[str] = []
     scanned = 0
 
-    for up in uitree_paths[:30]:
+    for up in uitree_paths:
         try:
             doc = json.loads(up.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
@@ -317,7 +354,7 @@ def inspect_uitree_files(repo: Path, uitree_paths: list[Path] | None = None) -> 
             if len(sample_nodes) < 6:
                 sample_nodes.append(f"`{lbl}`[{int(left)},{int(top)},{int(right)},{int(bottom)}]")
             if w <= 0 or h <= 0:
-                issues.append({
+                raw_issues.append({
                     "code": "ZERO_DIMENSION_NODE",
                     "file": rel,
                     "node": lbl,
@@ -325,7 +362,7 @@ def inspect_uitree_files(repo: Path, uitree_paths: list[Path] | None = None) -> 
                     "detail": f"Visible UI node '{lbl}' rendered with zero/negative size ({w}x{h}).",
                 })
             elif left < vp_left - 2 or right > vp_right + 2:
-                issues.append({
+                raw_issues.append({
                     "code": "HORIZONTAL_VIEWPORT_CLIP",
                     "file": rel,
                     "node": lbl,
@@ -348,7 +385,7 @@ def inspect_uitree_files(repo: Path, uitree_paths: list[Path] | None = None) -> 
                     lb, bb = clickables[idx_b]
                     ratio = _overlap_ratio(ba, bb)
                     if ratio > 0.25:
-                        issues.append({
+                        raw_issues.append({
                             "code": "CLICKABLE_SIBLING_COLLISION",
                             "file": rel,
                             "nodes": [la, lb],
@@ -358,11 +395,79 @@ def inspect_uitree_files(repo: Path, uitree_paths: list[Path] | None = None) -> 
 
         digests.append(f"{Path(rel).name}: " + (", ".join(sample_nodes) if sample_nodes else "clean root"))
 
+    baseline = _load_uitree_baseline(repo) if use_baseline else set()
+    issues = [iss for iss in raw_issues if _issue_fingerprint(iss) not in baseline]
+    baseline_ignored = len(raw_issues) - len(issues)
+
     return {
         "status": "FAIL" if issues else ("PASS" if scanned > 0 else "NO_UITREE_FILES"),
         "scanned_files": scanned,
-        "issues": issues[:30],
+        "total_issues": len(issues),
+        "issues": issues if max_issues is None else issues[:max_issues],
+        "baseline_ignored_count": baseline_ignored,
         "digests": digests[:12],
+    }
+
+
+def record_uitree_baseline(repo: Path, uitree_paths: list[Path] | None = None) -> dict[str, Any]:
+    """Snapshot ALL current `.uitree.json` warning fingerprints so only new regressions fail CI."""
+    from _vnext_common import atomic_write_json
+
+    audit = inspect_uitree_files(repo, uitree_paths, use_baseline=False, max_issues=None)
+    fps = sorted({_issue_fingerprint(iss) for iss in audit["issues"]})
+    out_path = repo / BASELINE_REL_PATH
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(
+        out_path,
+        {
+            "schema_version": 1,
+            "scanned_files": audit["scanned_files"],
+            "ignored_count": len(fps),
+            "ignored_fingerprints": fps,
+        },
+    )
+    return {
+        "status": "PASS",
+        "baseline_file": BASELINE_REL_PATH,
+        "scanned_files": audit["scanned_files"],
+        "recorded_fingerprints": len(fps),
+    }
+
+
+def scaffold_roborazzi_setup(repo: Path, *, write_test: bool = False) -> dict[str, Any]:
+    """Scaffold Roborazzi matrix configuration & optional Compose Preview Scanner test template."""
+    from _vnext_common import atomic_write_json
+
+    matrix_path = repo / ".agents" / "project-context" / "roborazzi-matrix.json"
+    matrix_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(
+        matrix_path,
+        {
+            "schema_version": 1,
+            "gradle_flag": "-Proborazzi.dumpUiTree=true",
+            "presets": DEFAULT_MATRIX_PRESETS,
+        },
+    )
+    pkg = "com.example.app"
+    try:
+        import _product
+        pkg = str(getattr(_product, "APPLICATION_ID", pkg) or pkg)
+    except Exception:
+        pass
+    kt_snippet = (
+        f"package {pkg}.ui\n\n"
+        "// Requires io.github.takahirom.roborazzi + sergio-sastre ComposablePreviewScanner\n"
+        "// Run: ./gradlew verifyRoborazziDebug -Proborazzi.dumpUiTree=true\n"
+        "// Matrix presets: 360dp / 412dp, en / ar (RTL), light / dark, fontScale 1.0f / 1.35f\n"
+    )
+    tpl_path = repo / ".agents" / "project-context" / "roborazzi-preview-template.kt.txt"
+    tpl_path.write_text(kt_snippet, encoding="utf-8", newline="\n")
+    return {
+        "status": "PASS",
+        "matrix_file": ".agents/project-context/roborazzi-matrix.json",
+        "template_file": ".agents/project-context/roborazzi-preview-template.kt.txt",
+        "gradle_flag": "-Proborazzi.dumpUiTree=true",
+        "presets": DEFAULT_MATRIX_PRESETS,
     }
 
 
@@ -434,10 +539,11 @@ def auto_collect_after_unit_tests(repo: Path, surfaces: list[str] | set[str]) ->
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("capabilities", "verify", "inspect-tree"))
+    parser.add_argument("action", choices=("capabilities", "verify", "run", "inspect-tree", "baseline", "init"))
     parser.add_argument("--repo", type=Path, default=Path(os.environ.get("HARNESS_REPO") or Path(__file__).resolve().parents[2]))
     parser.add_argument("--module", help="Optional Gradle module path (e.g. :app or :feature:food)")
     parser.add_argument("--paths", nargs="*", help="Optional explicit .uitree.json file paths")
+    parser.add_argument("--no-baseline", action="store_true", help="Ignore roborazzi-uitree-baseline.json filtering")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -446,9 +552,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "capabilities":
             print(json.dumps(detect_roborazzi(repo), ensure_ascii=False, indent=2))
             return 0
+        if args.action == "init":
+            print(json.dumps(scaffold_roborazzi_setup(repo), ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "baseline":
+            explicit = [Path(p) if Path(p).is_absolute() else (repo / p) for p in args.paths] if args.paths else None
+            print(json.dumps(record_uitree_baseline(repo, explicit), ensure_ascii=False, indent=2))
+            return 0
         if args.action == "inspect-tree":
             explicit = [Path(p) if Path(p).is_absolute() else (repo / p) for p in args.paths] if args.paths else None
-            audit = inspect_uitree_files(repo, explicit)
+            audit = inspect_uitree_files(repo, explicit, use_baseline=not args.no_baseline)
             print(json.dumps(audit, ensure_ascii=False, indent=2))
             return 1 if audit["status"] == "FAIL" else 0
         rc, payload = run_roborazzi_verify(repo, args.module)

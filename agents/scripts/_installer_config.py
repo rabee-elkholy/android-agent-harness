@@ -83,6 +83,7 @@ def product_values(repo: Path, answers: dict) -> dict:
         "PACKAGE_PREFIX": ".".join(application_id.split(".")[:2]),
         "ASSEMBLE_TASK": assemble_task,
         "UNIT_TEST_TASK": unit_test_task,
+        "UNIT_TEST_SCOPE": str(answers.get("unit_test_scope") or "changed_modules").strip().lower(),
         "APK_RELATIVE": answers.get("apk_path") or default_apk,
         "ANDROID_SRC": tuple(str(item) for item in configured_src),
         "ACTIVE_FLAVOR": "" if answers.get("flavor_mode") == "custom_variant" else answers.get("flavor") or "",

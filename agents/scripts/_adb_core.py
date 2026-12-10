@@ -36,7 +36,7 @@ from _repo_files import repo_glob  # noqa: E402
 from _product import APPLICATION_ID, LAUNCHER  # noqa: E402
 from _vnext_common import ValidationError as _ExpectedArtifactError
 
-BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
 # Step actions the engine understands. Anything outside these is a validation
 # error (never silently ignored).

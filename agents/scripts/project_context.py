@@ -58,7 +58,19 @@ TECHNICAL_CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "signatures": ("androidx.media3", "exoplayer", "SoundPool", "MediaPlayer"),
     },
     "camera": {
-        "signatures": ("androidx.camera", "camera-camera2", "camera-lifecycle", "camera-view"),
+        "signatures": (
+            "androidx.camera",
+            "camera-camera2",
+            "camera-lifecycle",
+            "camera-view",
+            "KScan",
+            "BarcodeScanner",
+            "QrScanner",
+            "com.google.mlkit.vision.barcode",
+            "com.google.mlkit",
+            "com.journeyapps.barcodescanner",
+            "android.hardware.camera2",
+        ),
     },
     "bluetooth": {
         "signatures": ("android.bluetooth", "BluetoothAdapter", "BluetoothDevice", "BluetoothGatt", "BLUETOOTH_CONNECT"),
@@ -225,6 +237,88 @@ def _strip_comments_and_strings(text: str) -> str:
             res.append(text[i])
             i += 1
     return "".join(res)
+
+
+def scan_base_viewmodel_candidates(text: str) -> list[tuple[str, str]]:
+    """Detect abstract/open base ViewModel classes handling multiline generics and primary constructors."""
+    if "ViewModel" not in text and "ScreenModel" not in text:
+        return []
+    clean = _strip_comments_and_strings(text)
+    candidates: list[tuple[str, str]] = []
+    for m in re.finditer(r"\b(?:abstract|open)\s+(?:sealed\s+)?class\s+([A-Za-z0-9_]+)", clean):
+        cls_name = m.group(1)
+        idx = m.end()
+        n = len(clean)
+        generics = ""
+        while idx < n and clean[idx].isspace():
+            idx += 1
+        if idx < n and clean[idx] == "<":
+            g_start = idx
+            depth = 0
+            while idx < n:
+                if clean[idx] == "<":
+                    depth += 1
+                elif clean[idx] == ">":
+                    depth -= 1
+                    if depth == 0:
+                        idx += 1
+                        generics = clean[g_start:idx].strip()
+                        break
+                idx += 1
+        # Skip annotations / visibility / constructor keyword / primary constructor (...)
+        while idx < n:
+            while idx < n and clean[idx].isspace():
+                idx += 1
+            if idx >= n:
+                break
+            if clean[idx] == "@":
+                idx += 1
+                while idx < n and (clean[idx].isalnum() or clean[idx] in "._"):
+                    idx += 1
+                if idx < n and clean[idx] == "(":
+                    d = 0
+                    while idx < n:
+                        if clean[idx] == "(":
+                            d += 1
+                        elif clean[idx] == ")":
+                            d -= 1
+                            if d == 0:
+                                idx += 1
+                                break
+                        idx += 1
+                continue
+            matched_kw = False
+            for kw in ("private", "protected", "internal", "public", "constructor"):
+                if clean[idx:].startswith(kw) and (idx + len(kw) >= n or not (clean[idx + len(kw)].isalnum() or clean[idx + len(kw)] == "_")):
+                    idx += len(kw)
+                    matched_kw = True
+                    break
+            if matched_kw:
+                continue
+            if clean[idx] == "(":
+                d = 0
+                while idx < n:
+                    if clean[idx] == "(":
+                        d += 1
+                    elif clean[idx] == ")":
+                        d -= 1
+                        if d == 0:
+                            idx += 1
+                            break
+                    idx += 1
+                continue
+            break
+        if idx < n and clean[idx] == ":":
+            idx += 1
+            brace_or_where = len(clean)
+            for ch in ("{", " where "):
+                pos = clean.find(ch, idx)
+                if pos != -1 and pos < brace_or_where:
+                    brace_or_where = pos
+            inherit_clause = clean[idx:brace_or_where]
+            if re.search(r"\b(?:androidx\.lifecycle\.)?(?:Android)?ViewModel\b|\bScreenModel\b", inherit_clause):
+                candidates.append((cls_name, generics))
+    return candidates
 
 
 def scan_viewmodel_declarations(text: str) -> list[tuple[str, str]]:
@@ -695,18 +789,21 @@ def extract_project_facts(repo: Path, *, in_memory_graph: bool = True, cache_dir
             m_cls = re.search(r"(?:abstract\s+)?(?:class|object|interface)\s+([A-Za-z0-9_]+)", txt)
             if m_cls:
                 di_modules.append({"name": m_cls.group(1), "path": rel, "framework": "hilt"})
-        if ("koin" in di_frameworks or di_framework == "koin") and re.search(r"module\s*\{", txt):
-            m_koin = re.search(r"val\s+([A-Za-z0-9_]+Module)\s*=", txt)
-            if m_koin:
-                di_modules.append({"name": m_koin.group(1), "path": rel, "framework": "koin"})
+        if ("koin" in di_frameworks or di_framework == "koin") and re.search(r"module\s*(?:\([^)]*\))?\s*\{", txt):
+            seen_koin_names: set[str] = set()
+            for m_koin in re.finditer(
+                r"(?:val|var|fun)\s+([A-Za-z0-9_]+)\s*(?:\([^)]*\))?\s*(?::\s*[A-Za-z0-9_.<>?\s,*]+)?\s*(?:=|get\s*\(\s*\)\s*=)\s*(?:org\.koin\.dsl\.)?module\s*(?:\([^)]*\))?\s*\{",
+                txt,
+            ):
+                k_name = m_koin.group(1)
+                if k_name not in seen_koin_names:
+                    seen_koin_names.add(k_name)
+                    di_modules.append({"name": k_name, "path": rel, "framework": "koin"})
 
-        # ViewModel Candidates
-        m_vms = re.finditer(r"(?:abstract|open)\s+class\s+([A-Za-z0-9_]+)(<[^>]+>)?\s*:\s*(?:androidx\.lifecycle\.)?ViewModel\s*\([^)]*\)", txt)
-        for m_vm in m_vms:
-            cls_name = m_vm.group(1)
-            generics = (m_vm.group(2) or "").strip()
-            pkg_m = re.search(r"package\s+([a-zA-Z0-9_.]+)", txt)
-            pkg = pkg_m.group(1) if pkg_m else ""
+        # ViewModel Candidates (handles BaseMviViewModel<...>(initialState) : ViewModel())
+        pkg_m = re.search(r"package\s+([a-zA-Z0-9_.]+)", txt)
+        pkg = pkg_m.group(1) if pkg_m else ""
+        for cls_name, generics in scan_base_viewmodel_candidates(txt):
             vm_candidates.append({
                 "symbol": cls_name,
                 "package": pkg,

@@ -171,10 +171,16 @@ INTERNAL_EXCLUDE_PATTERNS = (
 )
 PRESERVE_GLOBS = (
     ".agents/project-context/project-notes.md",
-    # Written by `context instruct` / `workspace` / `exported_component_guard`; preserve across updates.
+    # Written by `context instruct` / `context memory-init` / `workspace` / `preflight_check`; preserve across updates.
+    ".agents/project-context/HANDOFF.md",
+    ".agents/project-context/current-status.md",
+    ".agents/project-context/decision-log.md",
     ".agents/project-context/developer-instructions.json",
+    ".agents/project-context/developer-instructions-archive.json",
     ".agents/project-context/companion-workspaces.json",
     ".agents/project-context/exported-components-accepted.json",
+    ".agents/project-context/custom-lint-rules.json",
+    ".agents/project-context/roborazzi-uitree-baseline.json",
     ".agents/project-context/architecture-policy.json",
     ".agents/project-context/project-facts.json",
     # Rendered from project-facts.json; doctor requires them after every update.
@@ -1199,8 +1205,15 @@ def _install_engine(repo: Path, kit: Path, answers: dict, *, init_context: bool 
             views = render_project_context(facts_payload)
             write_project_context(repo, facts_payload, views)
             from architecture_policy import create_architecture_policy, write_architecture_policy
+            from _project_architecture import select_preferred_family
             pref_family = answers.get("preferred_new_code_family")
-            target_family = None if (not pref_family or pref_family == "none") else pref_family
+            if pref_family == "none":
+                target_family = None
+            elif pref_family:
+                target_family = pref_family
+            else:
+                facts_inner = facts_payload.get("facts") if isinstance(facts_payload.get("facts"), dict) else facts_payload
+                target_family = select_preferred_family((facts_inner.get("architecture") or {}).get("families") or [])
             write_architecture_policy(
                 repo,
                 create_architecture_policy(preferred_new_code_family=target_family),

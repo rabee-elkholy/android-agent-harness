@@ -241,6 +241,10 @@ class PreToolSafetyTests(unittest.TestCase):
             self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "adb uninstall com.example.app"}}, cwd=repo_never)["decision"], "ASK")
             self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "adb shell pm clear com.example.app"}}, cwd=repo_never)["decision"], "ASK")
             self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "adb shell monkey -p com.example 500"}}, cwd=repo_never)["decision"], "BLOCK")
+            self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "python .agents/harness.py e2e profile set --locale ar --theme dark --font-scale 1.5"}}, cwd=repo_never)["decision"], "ALLOW")
+            self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "python .agents/harness.py e2e montage --session qa-audit"}}, cwd=repo_never)["decision"], "ALLOW")
+            self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "python .agents/harness.py e2e issue --severity MAJOR --category RTL --title \"Clipped\" --repro \"Open\""}}, cwd=repo_never)["decision"], "ALLOW")
+            self.assertEqual(pts.evaluate_payload({"tool_name": "run_command", "tool_input": {"CommandLine": "python .agents/harness.py maestro install-help"}}, cwd=repo_never)["decision"], "ALLOW")
 
     def test_08_mcp_batch_friendliness_and_companion_workspaces(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -907,12 +911,143 @@ class PreToolSafetyTests(unittest.TestCase):
             r_drift_rules = _run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 60})
             self.assertIn("Require @CuraFitPreview on screens.", r_drift_rules["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 5. Long-session step threshold (>= 150 steps since last inject) emits compact reminder once
+            # 5. Long-session step threshold emits compact reminder once
             r_step = _run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 220})
             msg_step = r_step["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("Long-Session Rules Reminder", msg_step)
             self.assertLessEqual(len(msg_step), 500)
             self.assertEqual(_run_hook({**base_payload, "hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 225}), {})
+
+    def test_16_zero_drop_36_rules_memory_bank_and_midturn_drift_guard(self) -> None:
+        import session_start_context
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            repo = _make_android_repo(root / "curafit-sim", git_policy="never")
+            ctx = repo / ".agents" / "project-context"
+            ctx.mkdir(parents=True, exist_ok=True)
+            rules_dir = repo / ".agents" / "rules"
+            rules_dir.mkdir(parents=True, exist_ok=True)
+            (rules_dir / "design-system.md").write_text(
+                '---\ntrigger: glob\nglobs: "**/*Screen.kt"\n---\n# Design System\n',
+                encoding="utf-8",
+            )
+            (ctx / "HANDOFF.md").write_text("# Session Handoff\n\n## Next Action\n- Fix dark-mode RTL contrast on DiaryScreen\n", encoding="utf-8")
+            (ctx / "current-status.md").write_text("# Current Status\n\n## Known Open QA Bugs\n- ISS-4 badge overlap\n", encoding="utf-8")
+            instructions = [
+                {
+                    "id": f"pi-{i:02d}",
+                    "status": "ACTIVE",
+                    "scope": {"kind": "GLOBAL" if i % 4 == 0 else "FEATURE", "value": "*" if i % 4 == 0 else f"feat{i}"},
+                    "text": f"Rule {i} verbose explanation " + ("details " * 40),
+                    "summary": f"Anchor-{i:02d}: invariant_{i}",
+                }
+                for i in range(1, 39)
+            ]
+            (ctx / "developer-instructions.json").write_text(json.dumps({"schema_version": 1, "instructions": instructions}), encoding="utf-8")
+
+            msg = session_start_context.build_session_message(repo)
+            self.assertLessEqual(len(msg), session_start_context.MAX_CHARS)
+            self.assertNotIn("more rule(s)", msg)
+            self.assertIn("Anchor-01:", msg)
+            self.assertIn("Anchor-38:", msg)
+            self.assertIn("DiaryScreen", msg)
+            self.assertIn("ISS-4", msg)
+            self.assertIn("design-system.md", msg)
+
+            # Mid-turn drift check fires at step delta >= 35 even when invocationNum != 0
+            art_dir = root / "art"
+            art_dir.mkdir()
+            transcript = root / "transcript.jsonl"
+            transcript.write_text("", encoding="utf-8")
+            base = {
+                "cwd": str(repo),
+                "workspacePaths": [str(repo)],
+                "conversationId": "c-mid",
+                "artifactDirectoryPath": str(art_dir),
+                "transcriptPath": str(transcript),
+            }
+            ss = session_start_context.evaluate_session_start({**base, "hookEventName": "SessionStart"})
+            self.assertIn("injectSteps", ss)
+            self.assertEqual(
+                session_start_context.evaluate_session_start({**base, "hookEventName": "PreInvocation", "invocationNum": 3, "initialNumSteps": 10}),
+                {},
+            )
+            drift = session_start_context.evaluate_session_start({**base, "hookEventName": "PreInvocation", "invocationNum": 5, "initialNumSteps": 45})
+            self.assertIn("injectSteps", drift)
+            drift_msg = drift["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Long-Session Rules Reminder", drift_msg)
+            self.assertLessEqual(len(drift_msg), 500)
+
+    def test_17_companion_readonly_cross_workspace_inspection(self) -> None:
+        import companion_workspaces
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            repo = _make_android_repo(root / "app-primary", git_policy="never")
+            comp = root / "backend-cf"
+            comp.mkdir()
+            (comp / "index.ts").write_text("export {}\n", encoding="utf-8")
+            companion_workspaces.add_companion_workspace(
+                repo, str(comp), label="backend", source="developer_terminal", proof_reference="approved"
+            )
+
+            ok_gci, matched, _ = companion_workspaces.evaluate_companion_command(
+                repo, f'Get-ChildItem "{repo}" , "{comp}"'
+            )
+            self.assertTrue(ok_gci)
+            self.assertIsNotNone(matched)
+
+            ok_rg, _, _ = companion_workspaces.evaluate_companion_command(
+                repo, f'rg "endpoint" "{repo}" "{comp}"'
+            )
+            self.assertTrue(ok_rg)
+
+            # Mutating / redirection / secret / .agents commands stay strictly BLOCKED
+            for bad_cmd in (
+                f'Get-Content "{repo}" > "{comp}/out.txt"',
+                f'Remove-Item "{repo}/x" ; ls "{comp}"',
+                f'cat "{repo}/.env" "{comp}/index.ts"',
+                f'cat "{repo}/.agents/rules/harness-rules.md" "{comp}/index.ts"',
+                f'git -C "{comp}" commit -m "x" ; git -C "{repo}" status',
+            ):
+                bad_ok, _, _reason = companion_workspaces.evaluate_companion_command(repo, bad_cmd)
+                self.assertFalse(bad_ok, bad_cmd)
+
+    def test_18_user_owned_agents_memory_glob_rules_and_custom_lint_writes(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_android_repo(Path(tmp) / "mem-app", git_policy="never")
+            for allowed in (
+                ".agents/project-context/HANDOFF.md",
+                ".agents/project-context/current-status.md",
+                ".agents/project-context/decision-log.md",
+                ".agents/project-context/custom-lint-rules.json",
+                ".agents/rules/design-system.md",
+            ):
+                res = pts.check_write_safety(repo, allowed, tool_name="write_to_file", content="# clean\n")
+                self.assertEqual(res["decision"], "ALLOW", (allowed, res))
+
+            # Secrets inside user-owned files are still blocked
+            sec_res = pts.check_write_safety(
+                repo,
+                ".agents/project-context/HANDOFF.md",
+                tool_name="write_to_file",
+                content="-----BEGIN " + "PRIVATE KEY-----\n",
+            )
+            self.assertEqual(sec_res["decision"], "BLOCK")
+
+            # Managed harness files remain strictly protected
+            for blocked in (
+                ".agents/rules/harness-rules.md",
+                ".agents/hooks.json",
+                ".agents/harness.py",
+                ".agents/scripts/pre_tool_safety.py",
+                ".agents/project-context/developer-instructions.json",
+                ".agents/project-context/architecture-policy.json",
+                ".agents/project-context/companion-workspaces.json",
+            ):
+                blk_res = pts.check_write_safety(repo, blocked, tool_name="write_to_file", content="# hack\n")
+                self.assertEqual(blk_res["decision"], "BLOCK", (blocked, blk_res))
 
 
 def main() -> int:

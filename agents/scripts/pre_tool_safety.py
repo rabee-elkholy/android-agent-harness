@@ -132,6 +132,26 @@ PROTECTED_EXACT_OR_PREFIXES = (
     ".claude/settings.local.json",
     ".codex/hooks.json",
 )
+# User-owned repo memory bank, domain glob rules, and custom lint rules editable on demand
+# (never core harness scripts, hooks, managed harness-rules.md, or developer-instructions.json).
+USER_OWNED_AGENTS_EXACT = frozenset({
+    ".agents/project-context/handoff.md",
+    ".agents/project-context/current-status.md",
+    ".agents/project-context/decision-log.md",
+    ".agents/project-context/custom-lint-rules.json",
+    ".agents/project-context/roborazzi-matrix.json",
+    ".agents/project-context/roborazzi-preview-template.kt.txt",
+})
+USER_OWNED_GLOB_RULE_RE = re.compile(r"^\.agents/rules/[a-z0-9][a-z0-9_-]*\.md$")
+
+
+def _is_user_owned_agents_path(norm_rel: str) -> bool:
+    low = _norm_rel(norm_rel).lower()
+    if low in USER_OWNED_AGENTS_EXACT:
+        return True
+    if low == ".agents/rules/harness-rules.md":
+        return False
+    return bool(USER_OWNED_GLOB_RULE_RE.fullmatch(low))
 
 PROTECTED_SHELL_PATH_RE = re.compile(
     r"""(?:^|[/\\\s'"(=])(?:\.agents/(?:scripts|hooks\.json|rules|harness\.py)|\.agents|\.harness-setup|\.gemini/settings\.json|\.claude/settings(?:\.local)?\.json|\.codex/hooks\.json)(?:[/\\\s'")\]|,;]|$)""",
@@ -318,6 +338,8 @@ def _is_sensitive_filename(rel: str) -> str | None:
     for prefix in PROTECTED_EXACT_OR_PREFIXES:
         if prefix.endswith("/"):
             if low == prefix[:-1] or low.startswith(prefix):
+                if prefix == ".agents/" and _is_user_owned_agents_path(norm):
+                    continue
                 return f"Protected internal path '{norm}'"
         elif low == prefix:
             return f"Protected hook/settings file '{norm}'"

@@ -17,8 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-MAX_CHARS = 5000
-DRIFT_STEP_THRESHOLD = 150
+MAX_CHARS = 7500
+DRIFT_STEP_THRESHOLD = 35
 
 
 def _configure_utf8_stdio() -> None:
@@ -149,7 +149,7 @@ def _format_scope(raw_scope: Any) -> str:
     return s or "GLOBAL"
 
 
-def _load_active_instructions(repo: Path) -> list[tuple[str, str]]:
+def _load_active_instruction_items(repo: Path) -> list[dict[str, str]]:
     inst_file = repo / ".agents" / "project-context" / "developer-instructions.json"
     if not inst_file.is_file():
         return []
@@ -160,17 +160,105 @@ def _load_active_instructions(repo: Path) -> list[tuple[str, str]]:
     items = data.get("instructions") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return []
-    active: list[tuple[str, str]] = []
-    for item in items:
+    active: list[dict[str, str]] = []
+    for idx, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             continue
         status = str(item.get("status") or ("REVOKED" if item.get("active") is False else "ACTIVE")).strip().upper()
         if status != "ACTIVE":
             continue
         text = " ".join(str(item.get("text") or "").split())
-        if text:
-            active.append((_format_scope(item.get("scope")), text))
+        summary = " ".join(str(item.get("summary") or "").split())
+        display = summary or text
+        if not display:
+            continue
+        raw_scope = item.get("scope")
+        scope_kind = str(raw_scope.get("kind") or "GLOBAL").upper() if isinstance(raw_scope, dict) else "GLOBAL"
+        active.append({
+            "id": str(item.get("id") or f"r{idx}"),
+            "scope": _format_scope(raw_scope),
+            "scope_kind": scope_kind,
+            "summary": summary,
+            "text": text or display,
+            "display": display,
+            "strength": str(item.get("strength") or "REQUIREMENT").upper(),
+        })
     return active
+
+
+def _load_active_instructions(repo: Path) -> list[tuple[str, str]]:
+    return [(item["scope"], item["display"]) for item in _load_active_instruction_items(repo)]
+
+
+def _summarize_memory_bank(repo: Path, max_total_chars: int = 900) -> list[str]:
+    """Read compact digest from HANDOFF.md and current-status.md under .agents/project-context/."""
+    ctx = repo / ".agents" / "project-context"
+    out: list[str] = []
+    files = (
+        ("HANDOFF", ctx / "HANDOFF.md", 480),
+        ("STATUS", ctx / "current-status.md", 380),
+    )
+    for label, path, cap in files:
+        if not path.is_file():
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lines: list[str] = []
+        for raw_ln in raw.splitlines():
+            ln = raw_ln.strip()
+            if not ln or ln.startswith("<!--") or ln.startswith("# "):
+                continue
+            if "template placeholder" in ln.lower() or ln in {"- TBD", "- None yet"}:
+                continue
+            cleaned = re.sub(r"\s+", " ", ln.lstrip("-* ").strip())
+            if cleaned.startswith("## "):
+                cleaned = cleaned[3:].strip() + ":"
+            if cleaned:
+                lines.append(cleaned)
+        if not lines:
+            continue
+        digest = " | ".join(lines)
+        if len(digest) > cap:
+            digest = digest[: cap - 3].rstrip() + "..."
+        out.append(f"{label} ({path.name}): {digest}")
+    joined = "\n".join(out)
+    if len(joined) > max_total_chars:
+        trimmed: list[str] = []
+        used = 0
+        for line in out:
+            rem = max_total_chars - used - 4
+            if rem <= 40:
+                break
+            if len(line) > rem:
+                trimmed.append(line[:rem].rstrip() + "...")
+                break
+            trimmed.append(line)
+            used += len(line) + 1
+        return trimmed
+    return out
+
+
+def _discover_glob_rules(repo: Path) -> list[str]:
+    """List scoped `.agents/rules/*.md` files with trigger: glob so agents know domain files exist."""
+    rules_dir = repo / ".agents" / "rules"
+    if not rules_dir.is_dir():
+        return []
+    entries: list[str] = []
+    for path in sorted(rules_dir.glob("*.md")):
+        if path.name == "harness-rules.md":
+            continue
+        try:
+            head = path.read_text(encoding="utf-8", errors="ignore")[:800]
+        except OSError:
+            continue
+        globs_m = re.search(r"(?im)^(?:globs?|paths?)\s*:\s*(.+)$", head)
+        glob_str = globs_m.group(1).strip().strip("[]'\"") if globs_m else "scoped"
+        if len(glob_str) > 48:
+            glob_str = glob_str[:45].rstrip() + "..."
+        entries.append(f"{path.name} ({glob_str})")
+    return entries[:12]
 
 
 def _summarize_notes(repo: Path) -> tuple[bool, list[str]]:
@@ -198,11 +286,75 @@ def _summarize_notes(repo: Path) -> tuple[bool, list[str]]:
     return True, highlights[:10]
 
 
+def _pack_zero_drop_rules(items: list[dict[str, str]], budget: int) -> list[str]:
+    """Pack EVERY active rule within budget without silently omitting any rule."""
+    n = len(items)
+    if n == 0:
+        return []
+    # 1. Try generous or balanced single-line entries for all rules.
+    full_entries = [f"{idx}. [{it['scope']}] {it['display']}" for idx, it in enumerate(items, start=1)]
+    if sum(len(e) + 1 for e in full_entries) <= budget:
+        return full_entries
+
+    # 2. Allocate tighter caps prioritizing GLOBAL + newest rules while guaranteeing every rule gets a slot.
+    newest_floor = max(0, n - max(4, n // 4))
+    weights: list[float] = []
+    for idx, it in enumerate(items):
+        w = 1.0
+        if it["scope_kind"] == "GLOBAL":
+            w += 0.35
+        if idx >= newest_floor:
+            w += 0.35
+        if it["strength"] == "REQUIREMENT":
+            w += 0.15
+        weights.append(w)
+    total_weight = sum(weights) or float(n)
+
+    per_entry_overhead = 18
+    usable = max(n * 24, budget - n * per_entry_overhead)
+    line_entries: list[str] = []
+    for idx, (it, w) in enumerate(zip(items, weights), start=1):
+        share = max(28, min(220, int(usable * (w / total_weight))))
+        disp = it["display"]
+        clipped = disp if len(disp) <= share else disp[: max(12, share - 3)].rstrip() + "..."
+        line_entries.append(f"{idx}. [{it['scope']}] {clipped}")
+
+    if sum(len(e) + 1 for e in line_entries) <= budget:
+        return line_entries
+
+    # 3. Uniform squeeze for large rule counts: pack ultra-compact numbered anchors (multi-item lines if needed)
+    # so ZERO active rules are ever omitted.
+    per_rule_total = max(24, budget // n)
+    compact_items: list[str] = []
+    for idx, it in enumerate(items, start=1):
+        prefix = f"#{idx}[{it['scope']}]"
+        text_cap = max(12, per_rule_total - len(prefix) - 4)
+        disp = it["display"]
+        clipped = disp if len(disp) <= text_cap else disp[: max(8, text_cap - 2)].rstrip() + ".."
+        compact_items.append(f"{prefix} {clipped}")
+
+    packed_lines: list[str] = []
+    cur_line = ""
+    for token in compact_items:
+        candidate = token if not cur_line else f"{cur_line} | {token}"
+        if len(candidate) <= 180 and (sum(len(l) + 1 for l in packed_lines) + len(candidate) + 1 <= budget):
+            cur_line = candidate
+        else:
+            if cur_line:
+                packed_lines.append(cur_line)
+            cur_line = token
+    if cur_line:
+        packed_lines.append(cur_line)
+    return packed_lines
+
+
 def build_session_message(repo: Path) -> str:
-    """Build a compact rules digest strictly <= MAX_CHARS, or empty string when none exist."""
-    active_rules = _load_active_instructions(repo)
+    """Build a zero-drop rules & memory digest strictly <= MAX_CHARS, or empty string when none exist."""
+    active_items = _load_active_instruction_items(repo)
     has_notes, note_highlights = _summarize_notes(repo)
-    if not active_rules and not has_notes:
+    memory_lines = _summarize_memory_bank(repo)
+    glob_rules = _discover_glob_rules(repo)
+    if not active_items and not has_notes and not memory_lines and not glob_rules:
         return ""
 
     version = _read_version(repo)
@@ -230,27 +382,42 @@ def build_session_message(repo: Path) -> str:
         for h in note_highlights:
             notes_block.append(f"- {h}")
 
+    memory_block: list[str] = []
+    if memory_lines:
+        memory_block.append("Repo Memory (.agents/project-context/HANDOFF.md + current-status.md):")
+        memory_block.extend(f"- {m}" for m in memory_lines)
+
+    glob_block = (
+        f"Scoped Rules (.agents/rules/): {', '.join(glob_rules)}"
+        if glob_rules
+        else ""
+    )
+
     header_txt = "\n".join(header_lines)
     notes_txt = "\n".join(notes_block)
-    overhead = len(header_txt) + len(notes_txt) + len(footer) + 120
+    memory_txt = "\n".join(memory_block)
+    if len(notes_txt) > 850:
+        notes_txt = notes_txt[:847].rstrip() + "..."
+    overhead = (
+        len(header_txt)
+        + len(notes_txt)
+        + len(memory_txt)
+        + len(glob_block)
+        + len(footer)
+        + 140
+    )
 
     parts: list[str] = [header_txt]
-    if active_rules:
-        avail = max(400, MAX_CHARS - overhead)
-        per_rule_cap = max(80, min(220, (avail // len(active_rules)) - 18))
-        parts.append(f"Active Developer Instructions ({len(active_rules)} rules — full file: .agents/project-context/developer-instructions.json):")
-        used = sum(len(p) + 1 for p in parts) + len(notes_txt) + len(footer) + 80
-        omitted = 0
-        for idx, (scope, text) in enumerate(active_rules, start=1):
-            clipped = text if len(text) <= per_rule_cap else text[: per_rule_cap - 3].rstrip() + "..."
-            entry = f"{idx}. [{scope}] {clipped}"
-            if used + len(entry) + 1 > MAX_CHARS - 60:
-                omitted = len(active_rules) - idx + 1
-                break
-            parts.append(entry)
-            used += len(entry) + 1
-        if omitted:
-            parts.append(f"... (+{omitted} more rule(s); read .agents/project-context/developer-instructions.json)")
+    if memory_txt:
+        parts.append(memory_txt)
+    if glob_block:
+        parts.append(glob_block)
+    if active_items:
+        rules_budget = max(900, MAX_CHARS - overhead)
+        parts.append(
+            f"Active Developer Instructions ({len(active_items)} rules — zero omitted; full file: .agents/project-context/developer-instructions.json):"
+        )
+        parts.extend(_pack_zero_drop_rules(active_items, rules_budget))
 
     if notes_txt:
         parts.append(notes_txt)
@@ -278,7 +445,15 @@ def _wrap_system_message(msg: str) -> dict[str, Any]:
 def _compute_rules_fingerprint(repo: Path) -> str:
     h = hashlib.sha256()
     ctx = repo / ".agents" / "project-context"
-    for name in ("developer-instructions.json", "project-notes.md", "companion-workspaces.json"):
+    for name in (
+        "developer-instructions.json",
+        "project-notes.md",
+        "companion-workspaces.json",
+        "HANDOFF.md",
+        "current-status.md",
+        "decision-log.md",
+        "custom-lint-rules.json",
+    ):
         p = ctx / name
         h.update(name.encode("utf-8"))
         if p.is_file():
@@ -288,6 +463,10 @@ def _compute_rules_fingerprint(repo: Path) -> str:
                 h.update(b"<ERR>")
         else:
             h.update(b"<MISSING>")
+    rules_dir = repo / ".agents" / "rules"
+    if rules_dir.is_dir():
+        for rp in sorted(rules_dir.glob("*.md")):
+            h.update(rp.name.encode("utf-8"))
     h.update(_read_git_policy(repo).encode("utf-8"))
     return h.hexdigest()
 
@@ -360,30 +539,46 @@ def _scan_checkpoint_count(transcript_path: str, prev_offset: int, prev_count: i
 
 
 def build_drift_reminder(repo: Path) -> str:
-    """Compact (<380 chars) long-session reminder without duplicating the full rules anchor."""
+    """Compact (<490 chars) project-specific Top Regression Checklist for long sessions."""
     git_policy = _read_git_policy(repo)
-    msg = (
-        f"[Android Agent Harness — Long-Session Rules Reminder] ({repo.name}, Mobile GIT_POLICY={git_policy}) "
-        "Re-check active directives in `.agents/project-context/developer-instructions.json` "
-        "(design system, `@Preview` coverage, MVI, clinical/RTL) and apply delta-only pipeline: "
-        "`python .agents/harness.py check` -> `test --impacted`/`compile` -> parallel `research` review on 3+ delta files -> "
-        "`device install-start --build` if connected."
+    items = _load_active_instruction_items(repo)
+    top_checks: list[str] = []
+    # Prioritize GLOBAL + newest REQUIREMENT rules for a concrete checklist.
+    prioritized = sorted(
+        enumerate(items),
+        key=lambda pair: (
+            1 if pair[1]["scope_kind"] == "GLOBAL" else 0,
+            1 if pair[1]["strength"] == "REQUIREMENT" else 0,
+            pair[0],
+        ),
+        reverse=True,
     )
-    if len(msg) > 380:
-        msg = msg[:377].rstrip() + "..."
+    for _, it in prioritized[:3]:
+        snippet = it["display"][:72].rstrip()
+        if len(it["display"]) > 72:
+            snippet += "..."
+        top_checks.append(f"[{it['scope']}] {snippet}")
+    header = f"[Android Agent Harness — Long-Session Rules Reminder] ({repo.name}, GIT_POLICY={git_policy}) "
+    pipeline = "Gate: `check` -> `test --impacted` -> `research` review."
+    if top_checks:
+        body = "Top checks: " + " ; ".join(top_checks) + " | " + pipeline
+    else:
+        body = "Re-check `.agents/project-context/developer-instructions.json` + HANDOFF.md | " + pipeline
+    msg = header + body
+    if len(msg) > 490:
+        msg = msg[:487].rstrip() + "..."
     return msg
 
 
 def evaluate_session_start(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     data = payload if isinstance(payload, dict) else {}
     event = str(data.get("hookEventName") or "SessionStart").strip() or "SessionStart"
+    inv_num = 0
     if event == "PreInvocation":
         try:
             inv_num = int(data.get("invocationNum", 0) or 0)
         except (TypeError, ValueError):
             inv_num = 0
-        if inv_num != 0:
-            return {}
 
     repo = _resolve_repo_root(data)
     if _installed_repo_from_script() is None and not _is_android_or_harness_dir(repo):
@@ -396,23 +591,28 @@ def evaluate_session_start(payload: dict[str, Any] | None = None) -> dict[str, A
     if event == "PreInvocation":
         if state_file is None or not conv_id:
             return {}
-        active_rules = _load_active_instructions(repo)
-        has_notes, _note_highlights = _summarize_notes(repo)
-        if not active_rules and not has_notes:
-            return {}
-
         all_state, entry = _read_anchor_state(state_file, conv_id)
-        rules_sha = _compute_rules_fingerprint(repo)
         try:
             cur_step = int(data.get("initialNumSteps", 0) or 0)
         except (TypeError, ValueError):
             cur_step = 0
+        last_step = int(entry.get("last_injected_step", 0) or 0) if entry else 0
+        # Fast-path skip during inner steps unless drift threshold reached or periodic checkpoint check (every 8th call).
+        if inv_num != 0 and entry is not None and (cur_step - last_step) < DRIFT_STEP_THRESHOLD and (inv_num % 8 != 0):
+            return {}
+
+        active_items = _load_active_instruction_items(repo)
+        has_notes, _note_highlights = _summarize_notes(repo)
+        memory_lines = _summarize_memory_bank(repo)
+        if not active_items and not has_notes and not memory_lines:
+            return {}
+
+        rules_sha = _compute_rules_fingerprint(repo)
 
         prev_offset = int(entry.get("last_transcript_offset", 0) or 0) if entry else 0
         prev_cp = int(entry.get("checkpoint_count", 0) or 0) if entry else 0
         new_offset, cp_count = _scan_checkpoint_count(transcript_path, prev_offset, prev_cp)
 
-        last_step = int(entry.get("last_injected_step", 0) or 0) if entry else 0
         need_full = (
             entry is None
             or str(entry.get("rules_sha") or "") != rules_sha

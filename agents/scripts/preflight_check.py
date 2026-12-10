@@ -23,7 +23,9 @@ from _live_process import enable_line_buffered_stdio, live_print  # noqa: E402
 from _repo_files import REPO, changed_paths  # noqa: E402
 from _vnext_common import ValidationError, atomic_write_json, canonical_sha256  # noqa: E402
 from architecture_drift import check_repo_drift  # noqa: E402
+from custom_lint_rules import RULES_REL_PATH, run_custom_rules, scaffold_starter_custom_rules  # noqa: E402
 from exported_component_guard import check as check_exported  # noqa: E402
+from perf_guard import scan_paths as scan_perf_paths  # noqa: E402
 from roborazzi_gate import auto_collect_after_unit_tests  # noqa: E402
 from room_guard import check_room_working_tree  # noqa: E402
 from static_health_bridge import check_task_static_health  # noqa: E402
@@ -243,16 +245,25 @@ def run_checks(
             "detail": "clean working tree (skipped heavy checks cleanly)",
         }
 
+    custom_rules_path = repo_res / RULES_REL_PATH
+    custom_rules_sha = ""
+    if custom_rules_path.is_file():
+        try:
+            custom_rules_sha = hashlib.sha256(custom_rules_path.read_bytes()).hexdigest()
+        except OSError:
+            custom_rules_sha = "err"
+
     prod_fp, test_only_paths = _prod_fingerprint(repo_res, rel_paths)
     c_path = _cache_path(repo_res)
     cache_key = canonical_sha256(
         {
-            "v": 2,
+            "v": 3,
             "git_head": git_head,
             "staged": staged,
             "all_files": all_files,
             "explicit_files": sorted(explicit_files) if explicit_files else [],
             "prod_fp": prod_fp,
+            "custom_rules_sha": custom_rules_sha,
             "strict_kdoc": os.environ.get("HARNESS_STRICT_KDOC", ""),
             "strict_unused": os.environ.get("HARNESS_STRICT_UNUSED", ""),
         }
@@ -293,12 +304,14 @@ def run_checks(
         steps["architecture_drift"] = True
         steps["exported_components"] = True
         steps["kmp_expect_actual"] = True
+        steps["perf_guard"] = True
         checks.extend(
             [
                 ("string parity", True),
                 ("Room migrations", True),
                 ("architecture drift", True),
                 ("exported components", True),
+                ("perf guard", True),
             ]
         )
         if verbose:
@@ -414,6 +427,43 @@ def run_checks(
         except (ImportError, OSError, ValueError, ValidationError):
             pass
 
+        # 8. Performance & ANR static guard (Kotlin delta)
+        try:
+            perf_ok, perf_msg, perf_details = scan_perf_paths(repo_res, rel_paths)
+            steps["perf_guard"] = perf_ok
+            checks.append(("perf guard", perf_ok))
+            if not perf_ok:
+                diagnostics["perf guard"] = perf_msg
+            elif verbose and perf_details.get("warnings"):
+                live_print(f"[WARN] perf guard ({perf_details['warnings']} advisory):\n{perf_msg}")
+            elif verbose:
+                live_print(f"[OK] Perf guard: {perf_msg}")
+        except (ImportError, OSError, ValueError) as exc:
+            steps["perf_guard"] = False
+            checks.append(("perf guard", False))
+            diagnostics["perf guard"] = f"PERF_GUARD_ERROR: {exc}"
+
+    # 9. Project-local custom lint rules (.agents/project-context/custom-lint-rules.json)
+    try:
+        cust_ok, cust_msg, cust_details = run_custom_rules(repo_res, rel_paths)
+        if cust_details.get("active"):
+            steps["custom_lint_rules"] = cust_ok
+            checks.append(("custom lint rules", cust_ok))
+            if not cust_ok:
+                diagnostics["custom lint rules"] = cust_msg
+            elif verbose and cust_details.get("warnings"):
+                live_print(f"[WARN] custom lint rules ({cust_details['warnings']} advisory):\n{cust_msg}")
+            elif verbose:
+                live_print(f"[OK] Custom lint rules: {cust_msg}")
+        elif "error" in str(cust_msg).lower():
+            steps["custom_lint_rules"] = False
+            checks.append(("custom lint rules", False))
+            diagnostics["custom lint rules"] = cust_msg
+    except (OSError, ValueError) as exc:
+        steps["custom_lint_rules"] = False
+        checks.append(("custom lint rules", False))
+        diagnostics["custom lint rules"] = f"CUSTOM_RULES_ERROR: {exc}"
+
     failed = [name for name, ok in checks if not ok]
     overall_pass = not failed
     if overall_pass and not no_cache and not all_files:
@@ -457,9 +507,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--all", action="store_true", help="Scan all repository source/resource files")
     parser.add_argument("--files", nargs="+", help="Explicit file paths to inspect")
     parser.add_argument("--no-cache", action="store_true", help="Disable TEST_ONLY / production-fingerprint cache")
+    parser.add_argument("--init-custom-rules", action="store_true", help="Scaffold starter .agents/project-context/custom-lint-rules.json and exit")
     parser.add_argument("--diagnostic", action="store_true", help="Compatibility flag (no-op in stateless v2)")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON summary")
     args, _unknown = parser.parse_known_args(argv)
+
+    if args.init_custom_rules:
+        import re as _re
+        target_repo = Path(args.repo).resolve()
+        pkg_prefix = ""
+        target_prod = target_repo / ".agents" / "scripts" / "_product.py"
+        if target_prod.is_file():
+            try:
+                prod_txt = target_prod.read_text(encoding="utf-8", errors="ignore")
+                m_app = _re.search(r'^APPLICATION_ID\s*=\s*["\']([^"\']*)["\']', prod_txt, _re.M)
+                if m_app and m_app.group(1).strip() and m_app.group(1).strip() != "com.example.app":
+                    pkg_prefix = _re.sub(r"\.debug$", "", m_app.group(1).strip())
+                else:
+                    m_pkg = _re.search(r'^PACKAGE_PREFIX\s*=\s*["\']([^"\']*)["\']', prod_txt, _re.M)
+                    if m_pkg:
+                        pkg_prefix = m_pkg.group(1).strip()
+            except OSError:
+                pass
+        out_path, created = scaffold_starter_custom_rules(target_repo, package_prefix=pkg_prefix)
+        payload = {"status": "PASS", "created": created, "path": str(out_path)}
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            print(f"[CUSTOM-RULES] {'Created' if created else 'Already exists'}: {out_path}")
+        return 0
 
     result = run_checks(
         Path(args.repo),

@@ -1,17 +1,25 @@
 """Gradle, test gate, device runner, debug, E2E, Maestro, and UI selftest suite."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import _adb_core  # noqa: E402
+import _png_montage  # noqa: E402
+import _repo_files  # noqa: E402
 import debug_device  # noqa: E402
+import logcat_doctor  # noqa: E402
+import maestro_bridge  # noqa: E402
+import phone_e2e  # noqa: E402
 import run_device  # noqa: E402
 import run_gradle_task  # noqa: E402
 import run_tests_gate  # noqa: E402
@@ -171,6 +179,700 @@ class GradleAndDeviceTests(unittest.TestCase):
 
             self.assertEqual(resolved, [app_apk.resolve()])
             self.assertTrue(label.endswith("*.apk"))
+
+    def test_07_phone_e2e_profile_snapshot_restore_and_api_guard(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+            adb_calls: list[list[str]] = []
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                adb_calls.append(list(args))
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return str(state["api"])
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Google"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "Pixel 8"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 420"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2400"
+                if args[:2] == ["shell", "date"]:
+                    return "12-09 14:00:00.000"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    return "topResumedActivity=ActivityRecord{1 u0 com.example.app/.MainActivity t1}"
+                if args[:4] == ["shell", "cmd", "locale", "get-app-locales"]:
+                    return "Locales for com.example.app for user 0 are []"
+                if args[:4] == ["shell", "cmd", "uimode", "night"] and len(args) == 4:
+                    return "Night mode: no"
+                if args[:5] == ["shell", "settings", "get", "system", "font_scale"]:
+                    return "1.0"
+                if args[:5] == ["shell", "settings", "get", "secure", "high_text_contrast_enabled"]:
+                    return "0"
+                return ""
+
+            state = {"api": 34}
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=["SER12345"]),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+                mock.patch.object(
+                    logcat_doctor,
+                    "check_session_logcat",
+                    return_value={"status": "PASS", "crash_count": 0, "anr_count": 0, "total_fatals": 0, "fatals": [], "warnings": [], "window": "12-09 14:00:00.000"},
+                ),
+            ):
+                rc = phone_e2e.main(["--repo", str(repo), "--session", "prof", "start"])
+                self.assertEqual(rc, 0)
+
+                # Invalid font scale fails validation
+                rc_bad = phone_e2e.main(["--repo", str(repo), "--session", "prof", "profile", "set", "--font-scale", "2.5"])
+                self.assertEqual(rc_bad, 1)
+
+                # First profile set snapshots original profile
+                rc_set1 = phone_e2e.main([
+                    "--repo", str(repo), "--session", "prof", "profile", "set",
+                    "--locale", "ar", "--theme", "dark", "--font-scale", "1.5", "--high-contrast", "on",
+                ])
+                self.assertEqual(rc_set1, 0)
+                sess_path = repo / ".agents" / "state" / "e2e" / "prof" / "session.json"
+                sess1 = json.loads(sess_path.read_text(encoding="utf-8"))
+                self.assertEqual(sess1["original_device_profile"], {"locale": "default", "theme": "light", "font_scale": "1.0", "high_contrast": "off"})
+                self.assertEqual(sess1["profiles_tested"], ["ar/dark/1.5+hc"])
+
+                # Second profile set must NOT overwrite original_device_profile
+                rc_set2 = phone_e2e.main([
+                    "--repo", str(repo), "--session", "prof", "profile", "set",
+                    "--locale", "en", "--theme", "light", "--font-scale", "2.0", "--high-contrast", "off",
+                ])
+                self.assertEqual(rc_set2, 0)
+                sess2 = json.loads(sess_path.read_text(encoding="utf-8"))
+                self.assertEqual(sess2["original_device_profile"], {"locale": "default", "theme": "light", "font_scale": "1.0", "high_contrast": "off"})
+                self.assertEqual(sess2["profiles_tested"], ["ar/dark/1.5+hc", "en/light/2.0"])
+
+                # Finish with --keep-profile skips restore
+                adb_calls.clear()
+                rc_keep = phone_e2e.main(["--repo", str(repo), "--session", "prof", "finish", "--keep-profile", "--force"])
+                self.assertEqual(rc_keep, 0)
+                self.assertFalse(any("uimode" in c for c in adb_calls))
+
+                # Start fresh session on API 31: --locale reports UNSUPPORTED_API_LEVEL cleanly, finish auto-restores
+                state["api"] = 31
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "api31", "start"]), 0)
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "api31", "profile", "set", "--locale", "ar", "--theme", "dark"]), 0)
+                sess31 = json.loads((repo / ".agents" / "state" / "e2e" / "api31" / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(sess31["original_device_profile"]["locale"], "UNSUPPORTED_API_LEVEL")
+                self.assertFalse(any("set-app-locales" in c for c in adb_calls))
+
+                adb_calls.clear()
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "api31", "finish", "--force"]), 0)
+                self.assertTrue(any(c == ["shell", "cmd", "uimode", "night", "no"] for c in adb_calls))
+                sess31_done = json.loads((repo / ".agents" / "state" / "e2e" / "api31" / "session.json").read_text(encoding="utf-8"))
+                self.assertTrue(sess31_done["profile_restored"])
+
+    def test_08_phone_e2e_a11y_audit_and_negative_bounds(self) -> None:
+        xml = """<hierarchy rotation="0">
+          <node index="0" text="" resource-id="com.android.systemui:id/status_bar" class="android.widget.FrameLayout" package="com.android.systemui" clickable="true" enabled="true" focusable="false" scrollable="false" bounds="[0,0][1080,60]" />
+          <node index="1" text="" resource-id="com.example.app:id/btn_compose" class="android.view.View" package="com.example.app" clickable="true" enabled="true" focusable="true" scrollable="false" bounds="[40,200][440,360]">
+            <node index="0" text="Continue" resource-id="" class="android.widget.TextView" package="com.example.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[80,240][380,320]" />
+          </node>
+          <node index="2" text="" resource-id="com.example.app:id/icon_tiny" class="android.widget.ImageButton" package="com.example.app" clickable="true" enabled="true" focusable="true" scrollable="false" bounds="[20,400][80,460]" />
+          <node index="3" text="Clipped" resource-id="com.example.app:id/clipped_lbl" class="android.widget.TextView" package="com.example.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[-12,500][200,560]" />
+          <node index="4" text="Offscreen" resource-id="com.example.app:id/offscreen" class="android.widget.TextView" package="com.example.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[900,600][1150,660]" />
+          <node index="5" text="Zero" resource-id="com.example.app:id/zero_lbl" class="android.widget.TextView" package="com.example.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[100,700][100,740]" />
+        </hierarchy>"""
+        nodes = _adb_core.parse_ui_hierarchy(xml)
+        self.assertEqual(len(nodes), 6)
+        self.assertEqual(nodes[3].bounds, (-12, 500, 200, 560))
+
+        # 48dp at 420dpi = 126px. icon_tiny is 60x60px (~22.9dp) and has no label/desc.
+        warnings, total = phone_e2e.audit_a11y_nodes(nodes, density_dpi=420, screen_size=(1080, 2400), app_package="com.example.app")
+        codes_by_id = [(w["code"], w["id"]) for w in warnings]
+        self.assertEqual(total, len(warnings))
+        self.assertIn(("SMALL_TOUCH_TARGET", "com.example.app:id/icon_tiny"), codes_by_id)
+        self.assertIn(("MISSING_A11Y_LABEL", "com.example.app:id/icon_tiny"), codes_by_id)
+        self.assertIn(("BOUNDS_ANOMALY", "com.example.app:id/clipped_lbl"), codes_by_id)
+        self.assertIn(("BOUNDS_ANOMALY", "com.example.app:id/offscreen"), codes_by_id)
+        self.assertIn(("BOUNDS_ANOMALY", "com.example.app:id/zero_lbl"), codes_by_id)
+        # System UI status bar and Compose button with child TextView must NOT be flagged
+        self.assertFalse(any(w["id"] == "com.android.systemui:id/status_bar" for w in warnings))
+        self.assertFalse(any(w["id"] == "com.example.app:id/btn_compose" for w in warnings))
+
+    def test_09_phone_e2e_issues_logcat_report_and_cli_parity(self) -> None:
+        raw_logcat = (
+            "12-09 14:00:01.000 111 111 E AndroidRuntime: FATAL EXCEPTION: main\n"
+            "12-09 14:00:01.001 111 111 E AndroidRuntime: Process: com.other.app, PID: 111\n"
+            "12-09 14:00:01.002 111 111 E AndroidRuntime: java.lang.RuntimeException: foreign crash\n"
+            "12-09 14:00:05.000 222 222 E AndroidRuntime: FATAL EXCEPTION: main\n"
+            "12-09 14:00:05.001 222 222 E AndroidRuntime: Process: com.demo.myapp, PID: 222\n"
+            "12-09 14:00:05.002 222 222 E AndroidRuntime: java.lang.IllegalStateException: app crash\n"
+            "12-09 14:00:08.000 333 333 E ActivityManager: ANR in com.demo.myapp\n"
+        )
+        with mock.patch.object(
+            logcat_doctor.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["adb"], 0, raw_logcat, ""),
+        ):
+            lc = logcat_doctor.check_session_logcat("SER1", app_id="com.demo.myapp", since_timestamp="12-09 14:00:00.000")
+        self.assertEqual(lc["status"], "CRASH_DETECTED")
+        self.assertEqual(lc["crash_count"], 1)
+        self.assertEqual(lc["anr_count"], 1)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+            ime_state = {"has_adb_keyboard": False}
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "34"
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Samsung"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "SM-S921B"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 420"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2340"
+                if args[:2] == ["shell", "date"]:
+                    return "12-09 14:00:00.000"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    return "topResumedActivity=ActivityRecord{1 u0 com.example.app/.HomeActivity t1}"
+                if args[:4] == ["shell", "ime", "list", "-s"]:
+                    return "com.android.adbkeyboard/.AdbIME\n" if ime_state["has_adb_keyboard"] else "com.google.android.inputmethod.latin/.LatinIME\n"
+                return ""
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=["SER12345"]),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+                mock.patch.object(logcat_doctor, "check_session_logcat", return_value=lc),
+            ):
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "qa", "start"]), 0)
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "qa", "add", "--title", "Happy Path"]), 0)
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "qa", "add", "--title", "RTL Layout"]), 0)
+
+                # Backwards-compatible `result --verdict --evidence` alias works alongside `step --status --observed`
+                self.assertEqual(
+                    phone_e2e.main([
+                        "--repo", str(repo), "--session", "qa", "result",
+                        "--scenario", "S1", "--verdict", "PASS", "--evidence", "Saw 'Dashboard' loaded",
+                    ]),
+                    0,
+                )
+                self.assertEqual(
+                    phone_e2e.main([
+                        "--repo", str(repo), "--session", "qa", "step",
+                        "--scenario", "S2", "--status", "FAIL", "--observed", "Arabic icon clipped",
+                    ]),
+                    0,
+                )
+
+                # Unicode type fails cleanly when ADBKeyboard is absent, succeeds via B64 when present
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "qa", "type", "--value", "مرحبا"]), 1)
+                ime_state["has_adb_keyboard"] = True
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "qa", "type", "--value", "مرحبا"]), 0)
+
+                # Log two issues (MINOR first, BLOCKER second -> report groups BLOCKER -> MAJOR -> MINOR)
+                self.assertEqual(
+                    phone_e2e.main([
+                        "--repo", str(repo), "--session", "qa", "issue",
+                        "--severity", "MINOR", "--category", "A11Y", "--title", "Small icon button",
+                        "--repro", "Inspect home toolbar", "--scenario", "S1",
+                    ]),
+                    0,
+                )
+                self.assertEqual(
+                    phone_e2e.main([
+                        "--repo", str(repo), "--session", "qa", "issue",
+                        "--severity", "BLOCKER", "--category", "RTL", "--title", "Back arrow mirrored incorrectly",
+                        "--repro", "Switch locale to ar and open details",
+                        "--expected", "Arrow points right in RTL",
+                        "--actual", "Arrow points left and text clips",
+                        "--screenshot", "screens/0001.png", "--scenario", "S2",
+                    ]),
+                    0,
+                )
+
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "qa", "finish"]), 0)
+                report_md = (repo / ".agents" / "state" / "e2e" / "qa" / "report.md").read_text(encoding="utf-8")
+                self.assertIn("# Phone QA Report — `qa`", report_md)
+                self.assertIn("**Verdict**: **FAIL**", report_md)
+                self.assertIn("Samsung SM-S921B", report_md)
+                self.assertIn("1 crash(es), 1 ANR(s)", report_md)
+                self.assertIn("| # | Profile | Scenario | Verdict | Observed | Screenshot |", report_md)
+                self.assertLess(report_md.index("### BLOCKER"), report_md.index("### MINOR"))
+                self.assertIn("ISS-2: Back arrow mirrored incorrectly", report_md)
+                self.assertIn("IllegalStateException: app crash", report_md)
+
+    def test_10_maestro_windows_detection_install_help_and_export(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            bin_dir = home / ".maestro" / "bin"
+            bin_dir.mkdir(parents=True)
+            bat = bin_dir / "maestro.bat"
+            bat.write_text("@echo off\r\n", encoding="utf-8")
+
+            # Detects Windows .bat shim in ~/.maestro/bin and via HARNESS_MAESTRO_BIN
+            found_home = maestro_bridge.maestro_executable(platform_name="nt", env={"PATH": ""}, home=home)
+            self.assertEqual(found_home, str(bat))
+
+            custom_cmd = root / "custom" / "maestro.cmd"
+            custom_cmd.parent.mkdir(parents=True)
+            custom_cmd.write_text("@echo off\r\n", encoding="utf-8")
+            found_env = maestro_bridge.maestro_executable(
+                platform_name="nt",
+                env={"PATH": "", "HARNESS_MAESTRO_BIN": str(custom_cmd)},
+                home=home,
+            )
+            self.assertEqual(found_env, str(custom_cmd))
+
+            help_win = maestro_bridge.build_install_help(root, platform_name="nt", sys_platform="win32", env={"PATH": ""}, home=home)
+            self.assertEqual(help_win["os"], "windows")
+            self.assertTrue(help_win["maestro_cli_available"])
+            self.assertTrue(any("Invoke-WebRequest" in s["command"] for s in help_win["steps"]))
+            self.assertFalse(any("&&" in s["command"] for s in help_win["steps"]))
+
+            help_mac = maestro_bridge.build_install_help(root, platform_name="posix", sys_platform="darwin", env={"PATH": ""}, home=home)
+            self.assertEqual(help_mac["os"], "macos")
+
+            # Export with assertions + --no-assertions + destructive guard
+            session = {
+                "session_id": "reg1",
+                "application_id": "com.example.app",
+                "profiles_tested": ["en/light/1.0"],
+                "actions": [
+                    {"action": "tap", "target": {"id": "com.example.app:id/btn_go"}},
+                    {"action": "wait", "found": True, "query": {"text": "Welcome"}},
+                ],
+                "scenarios": [
+                    {"id": "S1", "title": "Login", "status": "PASS", "observed": "Verified 'Dashboard' visible"},
+                ],
+            }
+            yaml_with = maestro_bridge.render_maestro_yaml_from_session(session, include_assertions=True)
+            self.assertIn("- assertVisible:", yaml_with)
+            self.assertIn('"Welcome"', yaml_with)
+            self.assertIn('"Dashboard"', yaml_with)
+            yaml_without = maestro_bridge.render_maestro_yaml_from_session(session, include_assertions=False)
+            self.assertNotIn("- assertVisible:", yaml_without)
+
+            bad_flow = root / "bad.yaml"
+            bad_flow.write_text("appId: com.example.app\n---\n- clearState\n", encoding="utf-8")
+            with self.assertRaises(maestro_bridge.ValidationError):
+                maestro_bridge.validate_maestro_yaml_safety(bad_flow)
+
+    def test_11_zero_token_overlap_untranslated_ui_hash_and_montage(self) -> None:
+        import struct
+        import zlib
+
+        # 1. Overlap + Untranslated Arabic + safe units/acronyms
+        xml = """<hierarchy rotation="0">
+          <node index="0" text="Checkout Settings" resource-id="com.demo.app:id/lbl_en" class="android.widget.TextView" package="com.demo.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[100,200][500,300]" />
+          <node index="1" text="الإعدادات" resource-id="com.demo.app:id/lbl_ar" class="android.widget.TextView" package="com.demo.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[300,220][700,320]" />
+          <node index="2" text="120 kcal" resource-id="com.demo.app:id/lbl_unit" class="android.widget.TextView" package="com.demo.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[100,400][300,480]" />
+          <node index="3" text="BMI" resource-id="com.demo.app:id/lbl_acr" class="android.widget.TextView" package="com.demo.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[400,400][560,480]" />
+        </hierarchy>"""
+        nodes = _adb_core.parse_ui_hierarchy(xml)
+        warnings, _ = phone_e2e.audit_a11y_nodes(
+            nodes,
+            density_dpi=420,
+            screen_size=(1080, 2400),
+            app_package="com.demo.app",
+            active_locale="ar",
+        )
+        codes = [(w["code"], w["id"]) for w in warnings]
+        self.assertIn(("UNTRANSLATED_TEXT", "com.demo.app:id/lbl_en"), codes)
+        self.assertIn(("TEXT_OVERLAP", "com.demo.app:id/lbl_en"), codes)
+        self.assertFalse(any(w["code"] == "UNTRANSLATED_TEXT" and w["id"] in {"com.demo.app:id/lbl_ar", "com.demo.app:id/lbl_unit", "com.demo.app:id/lbl_acr"} for w in warnings))
+
+        # 2. Pure-stdlib PNG decoder across Sub/Up/Average/Paeth + RGBA alpha + montage CLI
+        def make_filtered_rgba_png(path: Path, w: int, h: int, rgba_pixel: tuple[int, int, int, int]) -> None:
+            # 5 scanlines cycling filter types 0, 1, 2, 3, 4 on a solid RGBA image
+            r, g, b, a = rgba_pixel
+            rows = []
+            prev = bytes([0] * (w * 4))
+            for y in range(h):
+                ftype = y % 5
+                plain = bytes([r, g, b, a]) * w
+                filt = bytearray(1 + len(plain))
+                filt[0] = ftype
+                for i, val in enumerate(plain):
+                    left = plain[i - 4] if i >= 4 else 0
+                    up = prev[i]
+                    up_left = prev[i - 4] if i >= 4 else 0
+                    if ftype == 0:
+                        filt[1 + i] = val
+                    elif ftype == 1:
+                        filt[1 + i] = (val - left) & 0xFF
+                    elif ftype == 2:
+                        filt[1 + i] = (val - up) & 0xFF
+                    elif ftype == 3:
+                        filt[1 + i] = (val - ((left + up) >> 1)) & 0xFF
+                    else:
+                        filt[1 + i] = (val - _png_montage._paeth(left, up, up_left)) & 0xFF
+                rows.append(bytes(filt))
+                prev = plain
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+            idat = zlib.compress(b"".join(rows))
+            raw_png = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_montage._png_chunk(b"IHDR", ihdr)
+                + _png_montage._png_chunk(b"IDAT", idat)
+                + _png_montage._png_chunk(b"IEND", b"")
+            )
+            path.write_bytes(raw_png)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+            shot_a = repo / "shot_a.png"
+            shot_b = repo / "shot_b.png"
+            make_filtered_rgba_png(shot_a, 120, 200, (200, 80, 40, 255))
+            make_filtered_rgba_png(shot_b, 120, 200, (40, 120, 220, 128))
+            w_a, h_a, rgb_a = _png_montage.read_png_rgb(shot_a)
+            self.assertEqual((w_a, h_a), (120, 200))
+            self.assertEqual(tuple(rgb_a[:3]), (200, 80, 40))
+
+            sheet = repo / "sheet.png"
+            meta = _png_montage.build_contact_sheet(
+                [("en/light/1.0", shot_a), ("ar/dark/1.0", shot_b)],
+                sheet,
+                tile_width=80,
+                tile_height=160,
+            )
+            self.assertEqual(meta["tile_count"], 2)
+            self.assertTrue(sheet.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+            # End-to-end ui_hash + ui_freeze_hint + e2e montage
+            png_bytes = sheet.read_bytes()
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "34"
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Google"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "Pixel 8"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 420"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2400"
+                if args[:2] == ["shell", "date"]:
+                    return "12-09 14:00:00.000"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    return "topResumedActivity=ActivityRecord{1 u0 com.demo.app/.MainActivity t1}"
+                if args[:3] == ["exec-out", "uiautomator", "dump"]:
+                    return xml
+                if args[:2] == ["exec-out", "screencap"]:
+                    return png_bytes
+                return ""
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=["SER12345"]),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+            ):
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "m1", "start"]), 0)
+                obs1 = phone_e2e.cmd_observe(
+                    repo,
+                    type("A", (), {"session": "m1", "task_id": "", "action": "observe", "screenshot": "1", "label": "home"})(),
+                )
+                self.assertTrue(obs1["ui_changed"])
+                self.assertTrue(obs1["ui_hash"])
+                # Tap then observe identical tree -> ui_changed=False and ui_freeze_hint set
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "m1", "tap", "--resource-id", "com.demo.app:id/lbl_en"]), 0)
+                obs2 = phone_e2e.cmd_observe(
+                    repo,
+                    type("A", (), {"session": "m1", "task_id": "", "action": "observe", "screenshot": "1", "label": "home"})(),
+                )
+                self.assertFalse(obs2["ui_changed"])
+                self.assertEqual(obs1["ui_hash"], obs2["ui_hash"])
+                self.assertIn("ui_freeze_hint", obs2)
+
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "m1", "montage", "--label", "home"]), 0)
+                sess_m1 = json.loads((repo / ".agents" / "state" / "e2e" / "m1" / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(len(sess_m1["montages"]), 1)
+                self.assertTrue(Path(sess_m1["montages"][0]["path"]).is_file())
+
+    def test_12_e2e_edge_cases_and_montage_security(self) -> None:
+        import struct
+        import zlib
+
+        # 1. Grayscale (color_type=0) & Indexed Palette (color_type=3) PNG decoding + corrupt PNG error
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            gray_png = root / "gray.png"
+            gray_data = zlib.compress(b"\x00\x80\x80\x00\x80\x80")
+            gray_png.write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                + _png_montage._png_chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
+                + _png_montage._png_chunk(b"IDAT", gray_data)
+                + _png_montage._png_chunk(b"IEND", b"")
+            )
+            gw, gh, grgb = _png_montage.read_png_rgb(gray_png)
+            self.assertEqual((gw, gh), (2, 2))
+            self.assertEqual(tuple(grgb[:3]), (128, 128, 128))
+
+            idx_png = root / "idx.png"
+            plte = bytes([10, 20, 30, 200, 100, 50])
+            idx_data = zlib.compress(b"\x00\x01\x00\x00\x00\x01")
+            idx_png.write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                + _png_montage._png_chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 3, 0, 0, 0))
+                + _png_montage._png_chunk(b"PLTE", plte)
+                + _png_montage._png_chunk(b"IDAT", idx_data)
+                + _png_montage._png_chunk(b"IEND", b"")
+            )
+            iw, ih, irgb = _png_montage.read_png_rgb(idx_png)
+            self.assertEqual((iw, ih), (2, 2))
+            self.assertEqual(tuple(irgb[:6]), (200, 100, 50, 10, 20, 30))
+
+            bad_png = root / "bad.png"
+            bad_png.write_bytes(b"not a png")
+            with self.assertRaises(_png_montage.ValidationError):
+                _png_montage.read_png_rgb(bad_png)
+
+        # 2. UNTRANSLATED_TEXT skips EditText and brand tokens (Google, Visa) while flagging Checkout Settings
+        xml_ar = """<hierarchy rotation="0">
+          <node index="0" text="user@example.com" resource-id="com.demo.app:id/et_email" class="android.widget.EditText" package="com.demo.app" clickable="true" enabled="true" focusable="true" scrollable="false" bounds="[40,100][800,200]" />
+          <node index="1" text="Google" resource-id="com.demo.app:id/lbl_google" class="android.widget.TextView" package="com.demo.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[40,240][300,320]" />
+          <node index="2" text="Checkout Settings" resource-id="com.demo.app:id/lbl_bad" class="android.widget.TextView" package="com.demo.app" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[40,360][600,440]" />
+        </hierarchy>"""
+        ar_nodes = _adb_core.parse_ui_hierarchy(xml_ar)
+        ar_warn, _ = phone_e2e.audit_a11y_nodes(ar_nodes, density_dpi=420, screen_size=(1080, 2400), active_locale="ar")
+        ar_untrans = [w["id"] for w in ar_warn if w["code"] == "UNTRANSLATED_TEXT"]
+        self.assertEqual(ar_untrans, ["com.demo.app:id/lbl_bad"])
+
+        # 3. OEM SecurityException on profile set, partial restore resilience, restore after finish,
+        #    montage path traversal block, type --clear, HOME key, MAJOR issue -> FAIL, bare --screenshot
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+            state = {"deny_hc": True, "serials": ["SER12345"], "fg": "com.android.launcher/.Launcher"}
+            calls: list[list[str]] = []
+
+            valid_png = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_montage._png_chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+                + _png_montage._png_chunk(b"IDAT", zlib.compress((b"\x00" + b"\x10\x20\x30" * 4) * 4))
+                + _png_montage._png_chunk(b"IEND", b"")
+            )
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                calls.append(list(args))
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "34"
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Xiaomi"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "23127PN0CG"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 440"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2400"
+                if args[:2] == ["shell", "date"]:
+                    return "12-09 15:00:00.000"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    return f"topResumedActivity=ActivityRecord{{1 u0 {state['fg']} t1}}"
+                if args[:4] == ["shell", "cmd", "locale", "get-app-locales"]:
+                    return "Locales for com.example.app for user 0 are []"
+                if args[:4] == ["shell", "cmd", "uimode", "night"] and len(args) == 4:
+                    return "Night mode: no"
+                if args[:5] == ["shell", "settings", "get", "system", "font_scale"]:
+                    return "1.0"
+                if args[:5] == ["shell", "settings", "get", "secure", "high_text_contrast_enabled"]:
+                    return "0"
+                if "high_text_contrast_enabled" in args and "put" in args and state["deny_hc"]:
+                    raise phone_e2e.ValidationError("ENV_BLOCKED: SecurityException: Permission denial: writing to settings requires WRITE_SECURE_SETTINGS")
+                if args[:3] == ["exec-out", "uiautomator", "dump"]:
+                    return xml_ar
+                if args[:2] == ["exec-out", "screencap"]:
+                    return valid_png
+                return ""
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", side_effect=lambda **kw: list(state["serials"])),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+                mock.patch.object(
+                    logcat_doctor,
+                    "check_session_logcat",
+                    return_value={"status": "PASS", "crash_count": 0, "anr_count": 0, "total_fatals": 0, "fatals": [], "warnings": [], "window": "12-09 15:00:00.000"},
+                ),
+            ):
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "start"]), 0)
+                # OEM denies high_text_contrast_enabled, theme still succeeds -> PARTIAL and original snapshot saved
+                self.assertEqual(
+                    phone_e2e.main(["--repo", str(repo), "--session", "edge", "profile", "set", "--theme", "dark", "--high-contrast", "on"]),
+                    0,
+                )
+                sess = json.loads((repo / ".agents" / "state" / "e2e" / "edge" / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(sess["original_device_profile"]["theme"], "light")
+                self.assertEqual(sess["active_device_profile"]["theme"], "dark")
+
+                # Observe when foreground is launcher -> app_backgrounded=True
+                obs = phone_e2e.cmd_observe(repo, type("A", (), {"session": "edge", "task_id": "", "action": "observe", "screenshot": "1", "label": "bg"})())
+                self.assertTrue(obs["app_backgrounded"])
+
+                # HOME key + type --clear
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "key", "--name", "HOME"]), 0)
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "type", "--clear", "--value", "hello"]), 0)
+                self.assertTrue(any(c == ["shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"] for c in calls))
+
+                # Montage path traversal rejected
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "montage", "--out", "../../../escape.png"]), 1)
+
+                # Bare --screenshot auto-attaches latest screenshot; MAJOR issue makes finish verdict FAIL
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "add", "--title", "Background resume"]), 0)
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "step", "--scenario", "S1", "--status", "PASS", "--observed", "Resumed"]), 0)
+                self.assertEqual(
+                    phone_e2e.main([
+                        "--repo", str(repo), "--session", "edge", "issue",
+                        "--severity", "MAJOR", "--category", "FLOW", "--title", "State lost",
+                        "--repro", "Press HOME and return", "--screenshot", "--scenario", "S1",
+                    ]),
+                    0,
+                )
+                issues_doc = json.loads((repo / ".agents" / "state" / "e2e" / "edge" / "issues.json").read_text(encoding="utf-8"))
+                self.assertTrue(issues_doc["issues"][0]["screenshot"].endswith(".png"))
+
+                # Simulate phone disconnected during finish, then reconnected -> profile restore STILL works after FINISHED!
+                state["serials"] = []
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "finish"]), 0)
+                sess_fin = json.loads((repo / ".agents" / "state" / "e2e" / "edge" / "session.json").read_text(encoding="utf-8"))
+                self.assertEqual(sess_fin["verdict"], "FAIL")
+                self.assertFalse(sess_fin["profile_restored"])
+
+                # Reconnect with deny_hc=True -> PARTIAL_RESTORE still restores theme & font_scale
+                state["serials"] = ["SER12345"]
+                calls.clear()
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "profile", "restore"]), 0)
+                self.assertTrue(any(c == ["shell", "cmd", "uimode", "night", "no"] for c in calls))
+
+                # Reconnect with deny_hc=False -> full RESTORED even in FINISHED state
+                state["deny_hc"] = False
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "edge", "profile", "restore"]), 0)
+                sess_restored = json.loads((repo / ".agents" / "state" / "e2e" / "edge" / "session.json").read_text(encoding="utf-8"))
+                self.assertTrue(sess_restored["profile_restored"])
+
+    def test_13_kmp_changed_modules_unit_test_scope_and_baselineprofile_exclusion(self) -> None:
+        import _installer_config
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "kmp-full"
+            (repo / "gradle").mkdir(parents=True)
+            (repo / "settings.gradle.kts").write_text(
+                'rootProject.name = "KmpFull"\ninclude(":androidApp", ":shared", ":baselineprofile")\n',
+                encoding="utf-8",
+            )
+            (repo / "gradle" / "libs.versions.toml").write_text(
+                '[plugins]\nandroidApplication = { id = "com.android.application" }\n'
+                'kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform" }\n'
+                'androidMultiplatformLibrary = { id = "com.android.kotlin.multiplatform.library" }\n'
+                'androidTest = { id = "com.android.test" }\n'
+                'baselineProfile = { id = "androidx.baselineprofile" }\n',
+                encoding="utf-8",
+            )
+            (repo / "androidApp" / "src" / "main").mkdir(parents=True)
+            (repo / "androidApp" / "build.gradle.kts").write_text(
+                'plugins { alias(libs.plugins.androidApplication) }\ndependencies { implementation(project(":shared")) }\n',
+                encoding="utf-8",
+            )
+            (repo / "shared" / "src" / "jvmMain").mkdir(parents=True)
+            (repo / "shared" / "build.gradle.kts").write_text(
+                'plugins {\n    alias(libs.plugins.kotlinMultiplatform)\n    alias(libs.plugins.androidMultiplatformLibrary)\n}\n',
+                encoding="utf-8",
+            )
+            (repo / "baselineprofile").mkdir(parents=True)
+            (repo / "baselineprofile" / "build.gradle.kts").write_text(
+                'plugins {\n    alias(libs.plugins.androidTest)\n    alias(libs.plugins.baselineProfile)\n}\n',
+                encoding="utf-8",
+            )
+            vals = _installer_config.product_values(repo, {"product": "KmpFull", "application_id": "com.kmp.full", "module": ":androidApp"})
+            self.assertEqual(vals["UNIT_TEST_SCOPE"], "changed_modules")
+
+            with mock.patch("baseline_capture._unit_test_task", return_value=":androidApp:testDebugUnitTest"), mock.patch(
+                "_repo_files.changed_paths",
+                return_value=[
+                    repo / "shared" / "src" / "commonMain" / "kotlin" / "A.kt",
+                    repo / "androidApp" / "src" / "main" / "kotlin" / "B.kt",
+                ],
+            ):
+                tasks = run_tests_gate.resolve_target_tasks(repo, None, all_modules=False)
+            self.assertIn(":shared:testAndroidHostTest", tasks, tasks)
+            self.assertIn(":shared:jvmTest", tasks, tasks)
+            self.assertIn(":androidApp:testDebugUnitTest", tasks, tasks)
+            self.assertFalse(any("baselineprofile" in t for t in tasks), tasks)
+
+            # Clean tree on multi-module KMP repo also includes all testable modules (never silently skips :shared)
+            with mock.patch("baseline_capture._unit_test_task", return_value=":androidApp:testDebugUnitTest"), mock.patch(
+                "_repo_files.changed_paths", return_value=[]
+            ):
+                clean_tasks = run_tests_gate.resolve_target_tasks(repo, None, all_modules=False)
+            self.assertIn(":shared:testAndroidHostTest", clean_tasks, clean_tasks)
+            self.assertIn(":androidApp:testDebugUnitTest", clean_tasks, clean_tasks)
+            self.assertFalse(any("baselineprofile" in t for t in clean_tasks), clean_tasks)
+
+    def test_14_phone_e2e_flag_secure_max_nodes_and_maestro_init(self) -> None:
+        import _repo_files
+        import maestro_bridge
+        import phone_e2e
+
+        self.assertGreaterEqual(phone_e2e.MAX_NODES, 250)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "qa-app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "34"
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Google"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "Pixel 8"
+                if args[:2] == ["shell", "date"]:
+                    return "12-09 16:00:00.000"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2400"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 420"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    return "topResumedActivity=ActivityRecord{123 u0 com.example.app/.SecureActivity t1}"
+                if args[:3] == ["shell", "dumpsys", "window"]:
+                    return "Window #1 Window{123 u0 com.example.app/.SecureActivity}:\n  mAttrs={(0,0)(fillxfill) flags=FLAG_SECURE}"
+                if args[:2] == ["shell", "uiautomator"]:
+                    return ""
+                if args[:3] == ["shell", "cat", "/sdcard/window_dump.xml"]:
+                    return '<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0"></hierarchy>'
+                if args[:3] == ["exec-out", "uiautomator", "dump"]:
+                    return '<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0"></hierarchy>'
+                if args[:4] == ["shell", "ime", "list", "-s"]:
+                    return "com.google.android.inputmethod.latin/.LatinIME"
+                if args[:4] == ["shell", "ime", "list", "-a"]:
+                    return "com.android.adbkeyboard/.AdbIME\ncom.google.android.inputmethod.latin/.LatinIME"
+                return ""
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=["SER12345"]),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+            ):
+                self.assertEqual(phone_e2e.main(["--repo", str(repo), "--session", "sec", "start"]), 0)
+                obs = phone_e2e.cmd_observe(
+                    repo,
+                    type("A", (), {"session": "sec", "task_id": "", "action": "observe", "screenshot": None, "label": "", "max_nodes": 250})(),
+                )
+                self.assertTrue(obs["flag_secure_protected"])
+                self.assertEqual(phone_e2e.Phone("SER12345", "com.example.app").adb_keyboard_state(), "installed_disabled")
+
+            init_res = maestro_bridge.cmd_init(repo, type("A", (), {"force": False, "with_ci": False})())
+            self.assertEqual(init_res["status"], "PASS")
+            self.assertTrue((repo / ".maestro" / "smoke-launch-and-tabs.yaml").is_file())
+            self.assertTrue((repo / ".maestro" / "smoke-rtl-dark.yaml").is_file())
+            self.assertIn("roborazzi run", init_res["ci_snippet"])
+            with self.assertRaises(phone_e2e.ValidationError):
+                maestro_bridge.cmd_init(repo, type("A", (), {"force": False, "with_ci": True})())
 
 
 def main() -> int:

@@ -24,7 +24,7 @@ from harness_shared.commands import split_command  # noqa: E402
 def _resolve_kit_root(repo: Path) -> tuple[Path, bool]:
     """Return (kit_root, is_kit_checkout)."""
     dot_agents = repo / ".agents"
-    if (dot_agents / "VERSION").is_file() or dot_agents.is_dir():
+    if (dot_agents / "VERSION").is_file():
         return dot_agents, False
     kit_agents = repo / "agents"
     if (kit_agents / "VERSION").is_file():
@@ -276,7 +276,7 @@ def _check_session_start(repo: Path, kit_root: Path, checks: list[dict]) -> None
         sm = steps[0].get("systemMessage")
         if isinstance(sm, dict):
             msg = str(sm.get("systemMessage") or "")
-    if len(msg) > 5500:
+    if len(msg) > 8000:
         _add_check(checks, "session_start", "FAIL", f"Injected SessionStart message too long ({len(msg)} chars)")
         return
     try:
@@ -337,6 +337,17 @@ def _check_toolchain_and_state(
     for tool in ("git", "adb"):
         loc = shutil.which(tool)
         _add_check(checks, f"tool_{tool}", "PASS" if loc else "INFO", loc or "not found on PATH")
+    try:
+        import maestro_bridge
+        maestro_loc = maestro_bridge.maestro_executable()
+    except ImportError:
+        maestro_loc = shutil.which("maestro")
+    _add_check(
+        checks,
+        "tool_maestro",
+        "PASS" if maestro_loc else "INFO",
+        maestro_loc or "not installed (optional; run 'python .agents/harness.py maestro install-help' for setup)",
+    )
     gradlew = repo / ("gradlew.bat" if os.name == "nt" else "gradlew")
     _add_check(checks, "gradlew", "PASS" if gradlew.is_file() else "INFO", str(gradlew) if gradlew.is_file() else "not present (expected for non-Gradle root)")
 

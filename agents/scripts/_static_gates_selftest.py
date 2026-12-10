@@ -210,6 +210,149 @@ class StaticGatesTests(unittest.TestCase):
             )
             self.assertEqual(res_iface["exit_code"], 0, res_iface)
 
+    def test_03_perf_guard_custom_rules_roborazzi_baseline_and_android_ui_kmp(self) -> None:
+        import android_ui
+        import custom_lint_rules
+        import roborazzi_gate
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "gates-v21"
+            (repo / "app" / "src" / "main" / "kotlin" / "demo" / "feature" / "home").mkdir(parents=True)
+            (repo / "app" / "src" / "main" / "res" / "values").mkdir(parents=True)
+            (repo / "app" / "src" / "main" / "res" / "values-ar").mkdir(parents=True)
+            (repo / "app" / "build.gradle.kts").write_text("plugins { id(\"com.android.application\") }\n", encoding="utf-8")
+            (repo / "settings.gradle.kts").write_text('include(":app")\n', encoding="utf-8")
+            (repo / "app" / "src" / "main" / "res" / "values" / "strings.xml").write_text('<resources><string name="app_name">App</string></resources>\n', encoding="utf-8")
+            (repo / "app" / "src" / "main" / "res" / "values-ar" / "strings.xml").write_text('<resources><string name="app_name">تطبيق</string></resources>\n', encoding="utf-8")
+
+            # 1. perf_guard catches CRITICAL runBlocking in preflight_check
+            bad_kt = repo / "app" / "src" / "main" / "kotlin" / "demo" / "feature" / "home" / "HomeBad.kt"
+            bad_kt.write_text("package demo.feature.home\n\nfun load() = runBlocking { }\n", encoding="utf-8")
+            res_perf = preflight_check.run_checks(
+                repo,
+                explicit_files=["app/src/main/kotlin/demo/feature/home/HomeBad.kt"],
+                no_cache=True,
+                verbose=False,
+            )
+            self.assertNotEqual(res_perf["exit_code"], 0, res_perf)
+            self.assertIn("perf guard", res_perf["failed_checks"])
+
+            # 2. custom_lint_rules catches horizontal import + Modifier.composed
+            self.assertEqual(preflight_check.main(["--repo", str(repo), "--init-custom-rules"]), 0)
+            self.assertTrue((repo / custom_lint_rules.RULES_REL_PATH).is_file())
+            bad_kt.write_text(
+                "package demo.feature.home\n\nimport demo.feature.nutrition.MealCard\n\nfun safe() = 1\n",
+                encoding="utf-8",
+            )
+            res_cust = preflight_check.run_checks(
+                repo,
+                explicit_files=["app/src/main/kotlin/demo/feature/home/HomeBad.kt"],
+                no_cache=True,
+                verbose=False,
+            )
+            self.assertNotEqual(res_cust["exit_code"], 0, res_cust)
+            self.assertIn("custom lint rules", res_cust["failed_checks"])
+
+            # 3. roborazzi baseline filters legacy uitree defects, fails only on new defects, and init writes matrix
+            setup_res = roborazzi_gate.scaffold_roborazzi_setup(repo)
+            self.assertEqual(setup_res["status"], "PASS")
+            self.assertTrue((repo / ".agents" / "project-context" / "roborazzi-matrix.json").is_file())
+            ut_dir = repo / "app" / "build" / "outputs"
+            ut_dir.mkdir(parents=True)
+            old_ut = ut_dir / "Legacy.uitree.json"
+            old_ut.write_text(
+                json.dumps({
+                    "screenWidth": 360,
+                    "screenHeight": 800,
+                    "root": {"n": 0, "bounds": [0, 0, 360, 800], "children": [{"n": 1, "testTag": "OldClip", "bounds": [0, 10, 420, 60]}]},
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(roborazzi_gate.inspect_uitree_files(repo, [old_ut])["status"], "FAIL")
+            base_res = roborazzi_gate.record_uitree_baseline(repo, [old_ut])
+            self.assertEqual(base_res["recorded_fingerprints"], 1)
+            self.assertEqual(roborazzi_gate.inspect_uitree_files(repo, [old_ut])["status"], "PASS")
+            new_ut = ut_dir / "NewRegression.uitree.json"
+            new_ut.write_text(
+                json.dumps({
+                    "screenWidth": 360,
+                    "screenHeight": 800,
+                    "root": {"n": 0, "bounds": [0, 0, 360, 800], "children": [{"n": 2, "testTag": "BrokenBtn", "bounds": [-20, 10, 120, 50]}]},
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(roborazzi_gate.inspect_uitree_files(repo, [old_ut, new_ut])["status"], "FAIL")
+
+            # 4. android_ui auto-detects KMP repo for dependency preview listing
+            self.assertFalse(android_ui._is_kmp_repo(repo))
+            (repo / "shared").mkdir()
+            (repo / "shared" / "build.gradle.kts").write_text('plugins { kotlin("multiplatform") }\n', encoding="utf-8")
+            self.assertTrue(android_ui._is_kmp_repo(repo))
+
+    def test_04_roborazzi_unbounded_baseline_room_guard_all_and_full_app_id_lint(self) -> None:
+        import roborazzi_gate
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "clean-room-robo"
+            (repo / ".agents" / "scripts").mkdir(parents=True)
+            (repo / ".agents" / "scripts" / "_product.py").write_text(
+                'APPLICATION_ID = "com.brightideas.curafit"\nPACKAGE_PREFIX = "com.brightideas"\n',
+                encoding="utf-8",
+            )
+            db_dir = repo / "shared" / "src" / "commonMain" / "kotlin" / "com" / "brightideas" / "curafit" / "db"
+            db_dir.mkdir(parents=True)
+            (db_dir / "MealEntity.kt").write_text(
+                "package com.brightideas.curafit.db\n@Entity data class MealEntity(val id: Long)\n",
+                encoding="utf-8",
+            )
+            (db_dir / "CuraFitDatabase.kt").write_text(
+                "package com.brightideas.curafit.db\n"
+                "@Database(entities = [MealEntity::class], version = 11)\n"
+                "abstract class CuraFitDatabase : RoomDatabase()\n",
+                encoding="utf-8",
+            )
+            _git(repo, "init")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Tester")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-q", "-m", "initial")
+
+            # 1. preflight_check --init-custom-rules uses full APPLICATION_ID
+            self.assertEqual(preflight_check.main(["--repo", str(repo), "--init-custom-rules"]), 0)
+            rules_doc = json.loads((repo / ".agents" / "project-context" / "custom-lint-rules.json").read_text(encoding="utf-8"))
+            horiz = next(r for r in rules_doc["rules"] if r["id"] == "no-horizontal-feature-imports")
+            self.assertIn("curafit", horiz["feature_package_regex"])
+
+            # 2. room_guard under preflight_check --all passes cleanly on committed unchanged entities
+            res_all = preflight_check.run_checks(repo, all_files=True, no_cache=True, verbose=False)
+            self.assertEqual(res_all["exit_code"], 0, res_all)
+            self.assertTrue(res_all["steps"]["room_migrations"])
+
+            # Editing MealEntity without bumping version fails
+            (db_dir / "MealEntity.kt").write_text(
+                "package com.brightideas.curafit.db\n@Entity data class MealEntity(val id: Long, val kcal: Int)\n",
+                encoding="utf-8",
+            )
+            res_dirty = preflight_check.run_checks(repo, all_files=True, no_cache=True, verbose=False)
+            self.assertNotEqual(res_dirty["exit_code"], 0, res_dirty)
+            self.assertIn("Room migrations", res_dirty["failed_checks"])
+
+            # 3. roborazzi_gate scans >60 files and baseline records >30 issues without truncation
+            ut_out = repo / "app" / "build" / "outputs" / "uitree"
+            ut_out.mkdir(parents=True)
+            children_40 = [{"n": i + 1, "testTag": f"ZeroNode_{i}", "bounds": [0, i * 2, 0, i * 2]} for i in range(40)]
+            for idx in range(70):
+                (ut_out / f"Screen_{idx:03d}.uitree.json").write_text(
+                    json.dumps({"screenWidth": 360, "screenHeight": 800, "root": {"n": 0, "bounds": [0, 0, 360, 800], "children": children_40 if idx == 69 else []}}),
+                    encoding="utf-8",
+                )
+            base = roborazzi_gate.record_uitree_baseline(repo)
+            self.assertEqual(base["scanned_files"], 70)
+            self.assertEqual(base["recorded_fingerprints"], 40)
+            post = roborazzi_gate.inspect_uitree_files(repo)
+            self.assertEqual(post["scanned_files"], 70)
+            self.assertEqual(post["status"], "PASS", post)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(StaticGatesTests)

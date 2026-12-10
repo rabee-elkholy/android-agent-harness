@@ -326,6 +326,64 @@ def _command_references_path(command: str, target_root: Path) -> bool:
     return False
 
 
+_READONLY_STAGE0_CMDS = frozenset({
+    "get-childitem", "gci", "dir", "ls", "get-content", "gc", "cat", "type",
+    "select-string", "sls", "rg", "grep", "findstr", "diff", "fc", "comp",
+    "test-path", "get-item", "gi", "stat", "wc", "head", "tail", "tree",
+})
+_READONLY_PIPE_CMDS = frozenset({
+    "select-object", "select", "select-string", "sls", "sort-object", "sort",
+    "measure-object", "measure", "head", "tail", "wc", "findstr",
+    "format-table", "ft", "format-list", "fl",
+})
+_READONLY_MUTATING_TOKENS = frozenset({
+    "-exec", "-execdir", "-delete", "--in-place", "-i", "-o", "--output",
+    "out-file", "set-content", "sc", "add-content", "ac", "remove-item",
+    "ri", "rm", "del", "copy-item", "cpi", "cp", "move-item", "mi", "mv",
+    "new-item", "ni", "clear-content", "clc",
+})
+
+
+def _is_pure_readonly_inspection(command: str) -> bool:
+    """Return True only when command is an unchained, read-only inspection over paths (no writes/exec/secrets)."""
+    raw = str(command or "").strip()
+    if not raw:
+        return False
+    # Reject chaining, redirections, subshells, newlines.
+    if re.search(r"[><;&`]|\$\(|\$\{|@\(|[\r\n]", raw):
+        return False
+    low = raw.lower()
+    if any(bad in low for bad in (".git", "local.properties", ".jks", ".keystore", ".p12", ".pem", ".key")):
+        return False
+    if re.search(r"(?:^|[\s\"'/\\])\.env(?:\.[A-Za-z0-9_.-]+)?(?:$|[\s\"'])", low):
+        return False
+    if re.search(r"\.\.[/\\]", raw):
+        return False
+
+    import shlex
+    stages = [s.strip() for s in raw.split("|")]
+    for idx, stage in enumerate(stages):
+        if not stage:
+            return False
+        try:
+            tokens = shlex.split(stage, posix=False)
+        except ValueError:
+            tokens = stage.split()
+        if not tokens:
+            return False
+        cmd_base = Path(tokens[0].strip("\"'")).name.lower()
+        if cmd_base.endswith(".exe"):
+            cmd_base = cmd_base[:-4]
+        allowed_set = _READONLY_STAGE0_CMDS if idx == 0 else _READONLY_PIPE_CMDS
+        if cmd_base not in allowed_set:
+            return False
+        for tok in tokens[1:]:
+            tlow = tok.strip("\"'").lower().split("=", 1)[0]
+            if tlow in _READONLY_MUTATING_TOKENS:
+                return False
+    return True
+
+
 def _command_touches_primary_or_secrets(repo: Path, command: str) -> str:
     """Return a denial reason if `command` references primary repo, harness roots, or OS secrets."""
     cmd_norm = str(command or "").replace("\\", "/")
@@ -333,25 +391,30 @@ def _command_touches_primary_or_secrets(repo: Path, command: str) -> str:
     for seg in _SECRET_SEGMENTS:
         if seg in cmd_low:
             return f"Command references protected secret path ({seg})."
+    if re.search(r"(?:^|[\s\"'/\\])\.env(?:\.[A-Za-z0-9_.-]+)?(?:$|[\s\"'])", cmd_low):
+        return "Command references protected `.env` secret file."
     if _DESTRUCTIVE_COMPANION_CMD_RE.search(command or ""):
         return "Catastrophic filesystem command is blocked even inside a companion workspace."
-    repo_root = repo.resolve()
-    if _command_references_path(command, repo_root):
-        return (
-            f"Command mixes companion workspace execution with primary Android repository '{repo_root}'; "
-            "run Android commands directly on the primary repository."
-        )
-    if re.search(r"\.\.[/\\]", cmd_norm) and repo_root.name.lower() in cmd_low:
-        return (
-            f"Command traverses via `..` toward primary Android repository '{repo_root.name}'; "
-            "run Android commands directly on the primary repository."
-        )
     home = Path.home().resolve()
     for prot in (home / ".android-harness", home / ".gemini"):
         if _command_references_path(command, prot):
             return f"Command references protected harness/runtime root '{prot}'."
     if re.search(r"(?:^|[\s\"'=/\\])(?:\.agents|\.harness-setup)(?:[/\\]|$|\s|\"|')", command or "", re.I):
         return "Command references `.agents` or `.harness-setup` which cannot be accessed via companion pass-through."
+    repo_root = repo.resolve()
+    if re.search(r"\.\.[/\\]", cmd_norm) and repo_root.name.lower() in cmd_low:
+        return (
+            f"Command traverses via `..` toward primary Android repository '{repo_root.name}'; "
+            "run Android commands directly on the primary repository."
+        )
+    if _command_references_path(command, repo_root):
+        if _is_pure_readonly_inspection(command):
+            return ""
+        return (
+            f"Command mixes companion workspace execution with primary Android repository '{repo_root}'; "
+            "run Android commands directly on the primary repository. "
+            "(Pure read-only inspection like Get-ChildItem/rg/diff is allowed; run writes/builds/git separately per workspace.)"
+        )
     return ""
 
 

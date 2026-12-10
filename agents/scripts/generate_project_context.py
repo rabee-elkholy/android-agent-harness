@@ -163,10 +163,42 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     views = render_project_context(new_payload)
     out_dir = write_project_context(repo, new_payload, views)
 
+    policy_updated = False
+    if getattr(args, "update_policy", False) or not (repo / ".agents" / "project-context" / "architecture-policy.json").is_file():
+        from architecture_policy import (
+            create_architecture_policy,
+            read_architecture_policy,
+            validate_architecture_policy,
+            write_architecture_policy,
+        )
+        from _project_architecture import select_preferred_family
+
+        facts_inner = new_payload.get("facts") if isinstance(new_payload.get("facts"), dict) else new_payload
+        families = (facts_inner.get("architecture") or {}).get("families") or []
+        best_id = select_preferred_family(families)
+        cur_pol = read_architecture_policy(repo)
+        cur_id = cur_pol.get("preferred_new_code_family") if isinstance(cur_pol, dict) else None
+        cur_fam = next((f for f in families if isinstance(f, dict) and f.get("id") == cur_id), None)
+        should_replace = (
+            cur_pol is None
+            or not validate_architecture_policy(cur_pol, new_payload)[0]
+            or cur_id is None
+            or (cur_fam is not None and cur_fam.get("confidence") != "HIGH" and best_id and best_id != cur_id)
+        )
+        if should_replace and best_id:
+            write_architecture_policy(
+                repo,
+                create_architecture_policy(preferred_new_code_family=best_id),
+                overwrite=True,
+            )
+            policy_updated = True
+
     if args.json:
-        print(json.dumps({"status": "PASS", "diff": diff, "path": str(out_dir)}, ensure_ascii=False, indent=2))
+        print(json.dumps({"status": "PASS", "diff": diff, "policy_updated": policy_updated, "path": str(out_dir)}, ensure_ascii=False, indent=2))
     else:
         print(f"[REFRESH] Project context refreshed at {out_dir} (diff: {diff.get('kind')})")
+        if policy_updated:
+            print("[REFRESH] Updated architecture-policy.json preferred_new_code_family from HIGH-confidence facts.")
         for d in diff.get("details", []):
             print(f"  - {d}")
     return 0
@@ -546,6 +578,7 @@ def _load_batch_instructions(repo: Path, args: argparse.Namespace) -> list[dict[
 
         normalized.append({
             "text": item_text,
+            "summary": " ".join(str(spec.get("summary") or "").split()),
             "scope_kind": scope_kind,
             "scope_val": scope_val,
             "strength": strength,
@@ -569,6 +602,7 @@ def _build_instruction_record(
     created_at: float,
     rationale: str = "",
     alternatives_rejected: str = "",
+    summary: str = "",
 ) -> dict[str, Any]:
     import hashlib
 
@@ -592,6 +626,8 @@ def _build_instruction_record(
         "created_at": created_at,
         "status": "ACTIVE",
     }
+    if summary:
+        rec["summary"] = summary
     if rationale:
         rec["rationale"] = rationale
     if alternatives_rejected:
@@ -725,6 +761,7 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
             created_at=now_ts,
             rationale=spec.get("rationale", ""),
             alternatives_rejected=spec.get("alternatives_rejected", ""),
+            summary=spec.get("summary") or " ".join(str(getattr(args, "summary", "") or "").split()),
         )
         inst_id = new_inst["id"]
         instructions = [i for i in instructions if i.get("id") != inst_id]
@@ -758,6 +795,277 @@ def cmd_instruct(args: argparse.Namespace) -> int | dict[str, Any]:
     else:
         print(f"[INSTRUCT] Recorded persistent instruction '{inst_id}' for scope {new_inst['scope']['kind']}:{new_inst['scope']['value']}")
     return ret_payload
+
+
+def cmd_prune_instructions(args: argparse.Namespace) -> int:
+    """Archive non-ACTIVE (SUPERSEDED / REMOVED / REVOKED) rules out of developer-instructions.json."""
+    from _vnext_common import atomic_write_json
+
+    repo = Path(args.repo).resolve()
+    ctx = repo / ".agents" / "project-context"
+    inst_file = ctx / "developer-instructions.json"
+    archive_file = ctx / "developer-instructions-archive.json"
+    if not inst_file.is_file():
+        payload = {"status": "PASS", "archived": 0, "remaining_active": 0, "path": str(inst_file)}
+        if getattr(args, "json", False):
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            print("[PRUNE] No developer-instructions.json found.")
+        return 0
+
+    store = json.loads(inst_file.read_text(encoding="utf-8-sig"))
+    items = store.get("instructions") if isinstance(store, dict) else []
+    if not isinstance(items, list):
+        items = []
+
+    kept: list[dict[str, Any]] = []
+    moved: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status") or ("REVOKED" if item.get("active") is False else "ACTIVE")).strip().upper()
+        if status == "ACTIVE":
+            kept.append(item)
+        else:
+            moved.append(item)
+
+    if moved:
+        archive_data: dict[str, Any] = {"schema_version": 1, "instructions": []}
+        if archive_file.is_file():
+            try:
+                loaded_arch = json.loads(archive_file.read_text(encoding="utf-8-sig"))
+                if isinstance(loaded_arch, dict) and isinstance(loaded_arch.get("instructions"), list):
+                    archive_data = loaded_arch
+            except (OSError, ValueError):
+                pass
+        existing_ids = {str(x.get("id") or "") for x in archive_data["instructions"] if isinstance(x, dict)}
+        for item in moved:
+            if str(item.get("id") or "") not in existing_ids:
+                archive_data["instructions"].append(item)
+        atomic_write_json(archive_file, archive_data)
+        store["instructions"] = kept
+        atomic_write_json(inst_file, store)
+
+    payload = {
+        "status": "PASS",
+        "archived": len(moved),
+        "remaining_active": len(kept),
+        "archive_path": str(archive_file),
+        "path": str(inst_file),
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"[PRUNE] Archived {len(moved)} inactive rule(s) to {archive_file.name}; {len(kept)} ACTIVE rule(s) remain.")
+    return 0
+
+
+def cmd_memory_init(args: argparse.Namespace) -> int:
+    """Scaffold repo memory bank files under .agents/project-context/ and optional glob-scoped rule."""
+    import re
+    repo = Path(args.repo).resolve()
+    ctx = repo / ".agents" / "project-context"
+    ctx.mkdir(parents=True, exist_ok=True)
+    force = bool(getattr(args, "force", False))
+
+    templates = {
+        "HANDOFF.md": (
+            "# Session Handoff\n\n"
+            "## Achieved\n"
+            "- <!-- template placeholder: summarize completed work and changed files -->\n\n"
+            "## Dead Ends / Do Not Repeat\n"
+            "- <!-- template placeholder: failed approaches or API traps to avoid -->\n\n"
+            "## Last Verification\n"
+            "- <!-- template placeholder: e.g. harness.py check + test --impacted PASS -->\n\n"
+            "## Next Action\n"
+            "- <!-- template placeholder: exact next step for the incoming session -->\n"
+        ),
+        "current-status.md": (
+            "# Current Project Status\n\n"
+            "## Active Epic / Milestone\n"
+            "- <!-- template placeholder: current goal (keep file <= 2.5 KB) -->\n\n"
+            "## Known Open QA Bugs / Blockers\n"
+            "- <!-- template placeholder: active bugs, flaky tests, or device blocks -->\n"
+        ),
+        "decision-log.md": (
+            "# Architecture & Product Decision Log\n\n"
+            "## Locked Decisions\n"
+            "- <!-- template placeholder: record permanent ADRs and rationale -->\n\n"
+            "## Rejected Alternatives\n"
+            "- <!-- template placeholder: approaches evaluated and explicitly rejected -->\n"
+        ),
+    }
+    created: list[str] = []
+    skipped: list[str] = []
+    for name, body in templates.items():
+        target = ctx / name
+        if target.exists() and not force:
+            skipped.append(str(target.relative_to(repo).as_posix()))
+            continue
+        target.write_text(body, encoding="utf-8", newline="\n")
+        created.append(str(target.relative_to(repo).as_posix()))
+
+    glob_topic = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(getattr(args, "glob_rule", "") or "").strip()).strip("-").lower()
+    if glob_topic:
+        if glob_topic == "harness-rules":
+            glob_topic = "custom-harness-rules"
+        glob_pattern = str(getattr(args, "glob", "") or "**/*.kt").strip()
+        rules_dir = repo / ".agents" / "rules"
+        rules_dir.mkdir(parents=True, exist_ok=True)
+        rule_path = rules_dir / f"{glob_topic}.md"
+        if not rule_path.exists() or force:
+            rule_path.write_text(
+                "---\n"
+                "trigger: glob\n"
+                f'globs: "{glob_pattern}"\n'
+                f'description: "Scoped domain rules for {glob_topic}"\n'
+                "---\n\n"
+                f"# {glob_topic.replace('-', ' ').title()} Rules\n\n"
+                "- Add domain-specific invariants here so they inject only when editing matching files.\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            created.append(str(rule_path.relative_to(repo).as_posix()))
+        else:
+            skipped.append(str(rule_path.relative_to(repo).as_posix()))
+
+    payload = {"status": "PASS", "created": created, "skipped": skipped}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"[MEMORY-INIT] Created: {len(created)} | Skipped existing: {len(skipped)}")
+    return 0
+
+
+def _read_cli_content(args: argparse.Namespace, flag_name: str = "content") -> tuple[str | None, str | None]:
+    raw_file = str(getattr(args, "content_file", "") or "").strip()
+    if raw_file:
+        fp = Path(raw_file)
+        if not fp.is_file():
+            return None, f"Content file not found: {raw_file}"
+        return fp.read_text(encoding="utf-8-sig"), None
+    raw_val = getattr(args, flag_name, None)
+    if raw_val is None or str(raw_val) == "":
+        return None, f"Provide --{flag_name.replace('_', '-')} or --content-file."
+    return str(raw_val), None
+
+
+def cmd_memory_write(args: argparse.Namespace) -> int:
+    """Sanctioned CLI writer for HANDOFF.md, current-status.md, and decision-log.md."""
+    repo = Path(args.repo).resolve()
+    allowed = {
+        "handoff.md": "HANDOFF.md",
+        "current-status.md": "current-status.md",
+        "decision-log.md": "decision-log.md",
+    }
+    key = Path(str(getattr(args, "file", "") or "")).name.lower()
+    if key not in allowed:
+        print("[ERROR] --file must be one of: HANDOFF.md, current-status.md, decision-log.md", file=sys.stderr)
+        return 1
+    body, err = _read_cli_content(args, "content")
+    if err or body is None:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 1
+    ctx = repo / ".agents" / "project-context"
+    ctx.mkdir(parents=True, exist_ok=True)
+    target = ctx / allowed[key]
+    norm_body = body.replace("\r\n", "\n").rstrip() + "\n"
+    if getattr(args, "append", False) and target.is_file():
+        existing = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").rstrip()
+        final_body = (existing + "\n\n" + norm_body.lstrip()) if existing else norm_body
+    else:
+        final_body = norm_body
+    target.write_text(final_body, encoding="utf-8", newline="\n")
+    payload = {"status": "PASS", "path": str(target), "bytes": len(final_body.encode("utf-8")), "append": bool(getattr(args, "append", False))}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"[MEMORY-WRITE] Updated {target}")
+    return 0
+
+
+def cmd_glob_rule(args: argparse.Namespace) -> int:
+    """Sanctioned CLI writer for user-owned scoped `.agents/rules/<topic>.md` files."""
+    import re
+    repo = Path(args.repo).resolve()
+    raw_name = str(getattr(args, "name", "") or "").strip()
+    if raw_name.lower().endswith(".md"):
+        raw_name = raw_name[:-3]
+    topic = re.sub(r"[^a-zA-Z0-9_-]+", "-", raw_name).strip("-_").lower()
+    if not topic or topic == "harness-rules":
+        print("[ERROR] --name must be a valid non-reserved rule topic (not 'harness-rules').", file=sys.stderr)
+        return 1
+    body, err = _read_cli_content(args, "content")
+    if err or body is None:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 1
+    norm_body = body.replace("\r\n", "\n").lstrip()
+    if norm_body.startswith("---\n"):
+        final_body = norm_body.rstrip() + "\n"
+    else:
+        glob_pat = str(getattr(args, "glob", "**/*.kt") or "**/*.kt").strip()
+        desc = str(getattr(args, "description", "") or f"Scoped domain rules for {topic}").strip()
+        final_body = (
+            "---\n"
+            "trigger: glob\n"
+            f'globs: "{glob_pat}"\n'
+            f'description: "{desc}"\n'
+            "---\n\n"
+            + norm_body.rstrip()
+            + "\n"
+        )
+    rules_dir = repo / ".agents" / "rules"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+    target = rules_dir / f"{topic}.md"
+    target.write_text(final_body, encoding="utf-8", newline="\n")
+    payload = {"status": "PASS", "path": str(target), "topic": topic, "bytes": len(final_body.encode("utf-8"))}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"[GLOB-RULE] Wrote {target}")
+    return 0
+
+
+def cmd_custom_lint(args: argparse.Namespace) -> int:
+    """Validate and write `.agents/project-context/custom-lint-rules.json` atomically."""
+    import re
+    from _vnext_common import atomic_write_json
+
+    repo = Path(args.repo).resolve()
+    raw_text, err = _read_cli_content(args, "content")
+    if err or raw_text is None:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 1
+    try:
+        doc = json.loads(raw_text)
+    except ValueError as exc:
+        print(f"[ERROR] Invalid JSON for custom-lint-rules.json: {exc}", file=sys.stderr)
+        return 1
+    if not isinstance(doc, dict) or not isinstance(doc.get("rules"), list):
+        print("[ERROR] custom-lint-rules.json must be an object with a 'rules' array.", file=sys.stderr)
+        return 1
+    for idx, rule in enumerate(doc["rules"], start=1):
+        if not isinstance(rule, dict):
+            print(f"[ERROR] Rule #{idx} must be a JSON object.", file=sys.stderr)
+            return 1
+        for key in ("pattern", "negative_pattern", "feature_package_regex"):
+            pat = rule.get(key)
+            if pat:
+                try:
+                    re.compile(str(pat))
+                except re.error as exc:
+                    print(f"[ERROR] Rule #{idx} ('{rule.get('id', idx)}') invalid regex in '{key}': {exc}", file=sys.stderr)
+                    return 1
+    doc.setdefault("schema_version", 1)
+    target = repo / ".agents" / "project-context" / "custom-lint-rules.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(target, doc)
+    payload = {"status": "PASS", "path": str(target), "rules_count": len(doc["rules"])}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"[CUSTOM-LINT] Validated & wrote {len(doc['rules'])} rule(s) to {target}")
+    return 0
 
 
 def cmd_drift_report(args: argparse.Namespace) -> int:
@@ -800,6 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_ref = sub.add_parser("refresh")
     p_ref.add_argument("--repo", default=".")
+    p_ref.add_argument("--update-policy", action="store_true", help="Recompute preferred_new_code_family if missing, stale, or lower confidence than dominant HIGH family")
     p_ref.add_argument("--json", action="store_true")
 
     p_note = sub.add_parser("note")
@@ -843,6 +1152,7 @@ def main(argv: list[str] | None = None) -> int:
     p_inst.add_argument("--applies-to", default="ANY", help="Comma-separated applicable intents (ANY, PRESERVE, NEW, REFACTOR, MIGRATION)")
     p_inst.add_argument("--supersedes", default=None, help="Prior instruction ID to supersede")
     p_inst.add_argument("--remove", default=None, help="Instruction ID or text substring to remove/deactivate")
+    p_inst.add_argument("--summary", default="", help="Optional compact 1-line SessionStart summary (prevents truncation)")
     p_inst.add_argument("--rationale", default="", help="Optional decision rationale explaining why this instruction exists")
     p_inst.add_argument("--alternatives-rejected", default="", help="Optional alternatives considered and rejected")
     p_inst.add_argument("--repo", default=".")
@@ -851,6 +1161,40 @@ def main(argv: list[str] | None = None) -> int:
     p_drift = sub.add_parser("drift-report", help="Audit project-notes.md and developer-instructions.json for stale file/module references")
     p_drift.add_argument("--repo", default=".")
     p_drift.add_argument("--json", action="store_true")
+
+    p_prune = sub.add_parser("prune-instructions", help="Move SUPERSEDED/REMOVED rules into developer-instructions-archive.json")
+    p_prune.add_argument("--repo", default=".")
+    p_prune.add_argument("--json", action="store_true")
+
+    p_mem = sub.add_parser("memory-init", help="Scaffold HANDOFF.md, current-status.md, decision-log.md, and optional glob rules")
+    p_mem.add_argument("--glob-rule", default="", help="Optional topic filename to scaffold under .agents/rules/<topic>.md")
+    p_mem.add_argument("--glob", default="**/*.kt", help="Glob pattern for --glob-rule frontmatter")
+    p_mem.add_argument("--force", action="store_true", help="Overwrite existing starter files")
+    p_mem.add_argument("--repo", default=".")
+    p_mem.add_argument("--json", action="store_true")
+
+    p_mw = sub.add_parser("memory-write", help="Write or append HANDOFF.md, current-status.md, or decision-log.md")
+    p_mw.add_argument("--file", required=True, choices=("HANDOFF.md", "current-status.md", "decision-log.md"))
+    p_mw.add_argument("--content", default="", help="Markdown text to write/append")
+    p_mw.add_argument("--content-file", default="", help="UTF-8 file containing markdown text")
+    p_mw.add_argument("--append", action="store_true", help="Append to existing file instead of overwriting")
+    p_mw.add_argument("--repo", default=".")
+    p_mw.add_argument("--json", action="store_true")
+
+    p_gr = sub.add_parser("glob-rule", help="Write a scoped domain rule file under .agents/rules/<name>.md")
+    p_gr.add_argument("--name", required=True, help="Rule topic filename (excluding .md; cannot be 'harness-rules')")
+    p_gr.add_argument("--glob", default="**/*.kt", help="Glob pattern when content does not include YAML frontmatter")
+    p_gr.add_argument("--description", default="", help="Short description for YAML frontmatter")
+    p_gr.add_argument("--content", default="", help="Markdown rule content (with or without YAML frontmatter)")
+    p_gr.add_argument("--content-file", default="", help="UTF-8 file containing rule markdown")
+    p_gr.add_argument("--repo", default=".")
+    p_gr.add_argument("--json", action="store_true")
+
+    p_cl = sub.add_parser("custom-lint", help="Validate and write .agents/project-context/custom-lint-rules.json")
+    p_cl.add_argument("--content", default="", help="JSON payload string")
+    p_cl.add_argument("--content-file", default="", help="UTF-8 JSON file path")
+    p_cl.add_argument("--repo", default=".")
+    p_cl.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
     if args.command == "preview":
@@ -868,6 +1212,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if (isinstance(ret, dict) and ret.get("status") == "PASS") or ret == 0 else 1
     if args.command == "drift-report":
         return cmd_drift_report(args)
+    if args.command == "prune-instructions":
+        return cmd_prune_instructions(args)
+    if args.command == "memory-init":
+        return cmd_memory_init(args)
+    if args.command == "memory-write":
+        return cmd_memory_write(args)
+    if args.command == "glob-rule":
+        return cmd_glob_rule(args)
+    if args.command == "custom-lint":
+        return cmd_custom_lint(args)
     return 1
 
 

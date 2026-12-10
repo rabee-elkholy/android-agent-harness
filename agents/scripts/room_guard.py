@@ -376,6 +376,20 @@ def _belongs_to_database(candidate: Path, class_name: str, other_classes: set[st
     return True
 
 
+def _has_git_head(repo: Path) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0
+    except OSError:
+        return False
+
+
 def check_room_working_tree(
     modified_rels: list[str] | Path | None = None,
     repo: Path | None = None,
@@ -404,7 +418,28 @@ def check_room_working_tree(
         return head_cache[rel]
 
     paths = changed_paths(repo=root, include_deleted=True) if modified_rels is None else [root / r for r in modified_rels]
-    changed_src = [p for p in paths if p.suffix in (".kt", ".java") and p.is_file()]
+    candidate_src = [p for p in paths if p.suffix in (".kt", ".java") and p.is_file()]
+    if modified_rels is not None and _has_git_head(root):
+        changed_src: list[Path] = []
+        for p in candidate_src:
+            try:
+                rel_p = _rel(p)
+            except ValueError:
+                changed_src.append(p)
+                continue
+            prev = head_text(rel_p)
+            if prev is None:
+                changed_src.append(p)
+                continue
+            try:
+                cur = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                changed_src.append(p)
+                continue
+            if cur.replace("\r\n", "\n") != prev.replace("\r\n", "\n"):
+                changed_src.append(p)
+    else:
+        changed_src = candidate_src
 
     # Fast path: check if any changed or deleted source file contains Room indicators
     room_tokens = ("@Database", "@Entity", "@Embedded", "Migration(", "AutoMigration", "RoomDatabase", "databaseBuilder")

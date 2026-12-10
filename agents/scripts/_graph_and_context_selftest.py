@@ -165,6 +165,154 @@ class GraphAndContextTests(unittest.TestCase):
             )
             self.assertEqual(dep_proc.returncode, 0)
 
+    def test_05_kmp_koin_base_vm_camera_preferred_family_and_memory_commands(self) -> None:
+        import _project_architecture
+        import generate_project_context
+        import project_context
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "kmp-ctx"
+            (repo / "gradle").mkdir(parents=True)
+            (repo / "settings.gradle.kts").write_text('include(":androidApp", ":shared")\n', encoding="utf-8")
+            (repo / "gradle" / "libs.versions.toml").write_text(
+                '[plugins]\nandroidApplication = { id = "com.android.application" }\n'
+                'kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform" }\n'
+                '[libraries]\nkoin-core = { module = "io.insert-koin:koin-core" }\n',
+                encoding="utf-8",
+            )
+            (repo / "androidApp").mkdir()
+            (repo / "androidApp" / "build.gradle.kts").write_text(
+                'plugins { alias(libs.plugins.androidApplication) }\ndependencies { implementation(project(":shared")) }\n',
+                encoding="utf-8",
+            )
+            shared_kt = repo / "shared" / "src" / "commonMain" / "kotlin" / "curafit"
+            (shared_kt / "di").mkdir(parents=True)
+            (shared_kt / "core").mkdir(parents=True)
+            (shared_kt / "feature" / "nutrition").mkdir(parents=True)
+            (repo / "shared" / "build.gradle.kts").write_text(
+                'plugins { alias(libs.plugins.kotlinMultiplatform) }\n',
+                encoding="utf-8",
+            )
+            (shared_kt / "di" / "AppModules.kt").write_text(
+                "package curafit.di\n"
+                "import org.koin.core.module.Module\n"
+                "import org.koin.dsl.module\n\n"
+                "val coreModule: Module = module { }\n"
+                "fun nutritionModule(): Module = module { }\n",
+                encoding="utf-8",
+            )
+            (shared_kt / "core" / "BaseMviViewModel.kt").write_text(
+                "package curafit.core\n"
+                "import androidx.lifecycle.ViewModel\n\n"
+                "abstract class BaseMviViewModel<S : Any, A : Any, E : Any>(initialState: S) : ViewModel()\n",
+                encoding="utf-8",
+            )
+            (shared_kt / "feature" / "nutrition" / "NutritionScreen.kt").write_text(
+                "package curafit.feature.nutrition\n"
+                "import androidx.compose.runtime.Composable\n"
+                "import org.publicvalue.multiplatform.oidc.KScan\n\n"
+                "@Composable\nfun NutritionScreen(vm: NutritionViewModel) { KScan() }\n",
+                encoding="utf-8",
+            )
+            (shared_kt / "feature" / "nutrition" / "NutritionViewModel.kt").write_text(
+                "package curafit.feature.nutrition\n"
+                "import curafit.core.BaseMviViewModel\n"
+                "import kotlinx.coroutines.flow.StateFlow\n\n"
+                "sealed interface NutritionAction\nsealed interface NutritionEvent\n"
+                "class NutritionViewModel(s: StateFlow<String>) : BaseMviViewModel<String, NutritionAction, NutritionEvent>(\"\")\n",
+                encoding="utf-8",
+            )
+
+            payload = project_context.extract_consistent_project_context(repo, in_memory_graph=True)
+            facts = payload["facts"]
+            koin_names = {m["name"] for m in (facts.get("di") or {}).get("modules") or []}
+            self.assertTrue({"coreModule", "nutritionModule"}.issubset(koin_names), koin_names)
+            vm_cands = {v["symbol"] for v in (facts.get("view_models") or {}).get("candidates") or []}
+            self.assertIn("BaseMviViewModel", vm_cands, vm_cands)
+            caps = facts.get("capabilities") or {}
+            self.assertIn("camera", caps, caps)
+
+            best_id = _project_architecture.select_preferred_family((facts.get("architecture") or {}).get("families") or [])
+            self.assertIsNotNone(best_id)
+            fams = {f["id"]: f for f in (facts.get("architecture") or {}).get("families") or []}
+            self.assertEqual(fams[best_id]["confidence"], "HIGH")
+            self.assertEqual(fams[best_id]["dimensions"]["screen_host"], "composable")
+
+            # Test context instruct --summary, prune-instructions, memory-init
+            self.assertEqual(
+                generate_project_context.main([
+                    "instruct", "Full lengthy rule #1...", "--summary", "Short anchor #1",
+                    "--source", "developer_terminal", "--proof-reference", "test", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertEqual(
+                generate_project_context.main([
+                    "instruct", "Rule #2", "--supersedes",
+                    json.loads((repo / ".agents" / "project-context" / "developer-instructions.json").read_text(encoding="utf-8"))["instructions"][0]["id"],
+                    "--source", "developer_terminal", "--proof-reference", "test", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertEqual(generate_project_context.main(["prune-instructions", "--repo", str(repo)]), 0)
+            hot = json.loads((repo / ".agents" / "project-context" / "developer-instructions.json").read_text(encoding="utf-8"))["instructions"]
+            arch = json.loads((repo / ".agents" / "project-context" / "developer-instructions-archive.json").read_text(encoding="utf-8"))["instructions"]
+            self.assertEqual(len(hot), 1)
+            self.assertEqual(len(arch), 1)
+
+            self.assertEqual(
+                generate_project_context.main([
+                    "memory-init", "--glob-rule", "design-system", "--glob", "**/*Screen.kt", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertTrue((repo / ".agents" / "project-context" / "HANDOFF.md").is_file())
+            self.assertTrue((repo / ".agents" / "project-context" / "current-status.md").is_file())
+            self.assertTrue((repo / ".agents" / "rules" / "design-system.md").is_file())
+
+            # Test sanctioned memory-write, glob-rule, and custom-lint CLI writers
+            self.assertEqual(
+                generate_project_context.main([
+                    "memory-write", "--file", "HANDOFF.md",
+                    "--content", "## Achieved\n- Wired Room guard", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertIn("Wired Room guard", (repo / ".agents" / "project-context" / "HANDOFF.md").read_text(encoding="utf-8"))
+
+            self.assertEqual(
+                generate_project_context.main([
+                    "glob-rule", "--name", "nutrition", "--glob", "**/nutrition/**",
+                    "--content", "# Nutrition Rules\n- Use kcal Decimal\n", "--repo", str(repo),
+                ]),
+                0,
+            )
+            nut_rule = (repo / ".agents" / "rules" / "nutrition.md").read_text(encoding="utf-8")
+            self.assertIn("trigger: glob", nut_rule)
+            self.assertIn("Use kcal Decimal", nut_rule)
+
+            # Reject reserved harness-rules name and invalid regex in custom-lint
+            self.assertNotEqual(
+                generate_project_context.main([
+                    "glob-rule", "--name", "harness-rules", "--content", "x", "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertNotEqual(
+                generate_project_context.main([
+                    "custom-lint", "--content", '{"rules":[{"id":"bad","pattern":"[unclosed"}]}', "--repo", str(repo),
+                ]),
+                0,
+            )
+            self.assertEqual(
+                generate_project_context.main([
+                    "custom-lint",
+                    "--content", '{"schema_version":1,"rules":[{"id":"ok","kind":"regex","pattern":"foo"}]}',
+                    "--repo", str(repo),
+                ]),
+                0,
+            )
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)

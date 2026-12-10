@@ -213,4 +213,30 @@ def resolve_architecture_families(discovered_screens, discovered_viewmodels, di_
         for sc in sorted_scopes:
             scope_assignments.append({"scope": sc, "family_id": raw_fam["id"]})
 
+    final_families.sort(key=_family_rank_key, reverse=True)
     return final_families, scope_assignments
+
+
+def _family_rank_key(fam: dict[str, Any]) -> tuple[Any, ...]:
+    dims = fam.get("dimensions") or {}
+    return (
+        1 if fam.get("confidence") == "HIGH" else 0,
+        len(fam.get("scopes") or []),
+        len(fam.get("exemplars") or []),
+        1 if dims.get("screen_host") == "composable" else 0,
+        1 if dims.get("state_holder_base") not in (None, "", "unknown") else 0,
+        1 if dims.get("ui_toolkit") == "compose" else 0,
+        fam.get("id") or "",
+    )
+
+
+def select_preferred_family(families: list[dict[str, Any]]) -> str | None:
+    """Choose the dominant architecture family ID ranked by confidence, feature spread, and Composable host."""
+    if not families:
+        return None
+    ranked = sorted(
+        (f for f in families if isinstance(f, dict) and f.get("id")),
+        key=_family_rank_key,
+        reverse=True,
+    )
+    return str(ranked[0]["id"]) if ranked else None

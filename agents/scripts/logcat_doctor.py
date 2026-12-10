@@ -61,6 +61,106 @@ def fetch_logcat(serial: str, num_lines: int = 1000) -> str:
         return f"Failed to fetch logcat: {e}"
 
 
+def _trim_fatal_block(block: str, *, max_lines: int = 25, max_chars: int = 2000) -> str:
+    lines = block.splitlines()[:max_lines]
+    trimmed = "\n".join(lines)
+    if len(trimmed) > max_chars:
+        trimmed = trimmed[: max_chars - 3].rstrip() + "..."
+    return trimmed
+
+
+def check_session_logcat(
+    serial: str,
+    *,
+    app_id: str,
+    since_timestamp: str = "",
+    lines: int = 1500,
+    adb_bin: str = "adb",
+    timeout: float = 15.0,
+) -> dict:
+    """Run bounded logcat crash/ANR forensics scoped to a session window and app_id."""
+    if not serial:
+        return {
+            "status": "SKIPPED",
+            "reason": "no device serial provided",
+            "crash_count": 0,
+            "anr_count": 0,
+            "total_fatals": 0,
+            "fatals": [],
+            "warnings": [],
+            "window": since_timestamp or f"last_{lines}_lines",
+        }
+
+    raw = ""
+    window = since_timestamp.strip() if since_timestamp else ""
+    try:
+        if window:
+            proc = subprocess.run(
+                [adb_bin, "-s", serial, "logcat", "-d", "-v", "threadtime", "-t", window],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            err_low = (proc.stderr or "").lower()
+            if proc.returncode != 0 or any(tok in err_low for tok in ("invalid", "usage:", "unrecognized", "bad time")):
+                window = ""
+            else:
+                raw = proc.stdout or ""
+        if not window:
+            proc = subprocess.run(
+                [adb_bin, "-s", serial, "logcat", "-d", "-v", "threadtime", "-t", str(lines)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or "").strip()[:200] or f"rc={proc.returncode}"
+                return {
+                    "status": "SKIPPED",
+                    "reason": f"logcat failed: {detail}",
+                    "crash_count": 0,
+                    "anr_count": 0,
+                    "total_fatals": 0,
+                    "fatals": [],
+                    "warnings": [],
+                    "window": f"last_{lines}_lines",
+                }
+            raw = proc.stdout or ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "status": "SKIPPED",
+            "reason": f"logcat unavailable: {exc}",
+            "crash_count": 0,
+            "anr_count": 0,
+            "total_fatals": 0,
+            "fatals": [],
+            "warnings": [],
+            "window": window or f"last_{lines}_lines",
+        }
+
+    forensics = filter_forensics(raw, app_id=app_id)
+    fatals = forensics.get("fatals") or []
+    anr_count = sum(1 for block in fatals if re.search(r"ANR in\b", block, re.IGNORECASE))
+    crash_count = len(fatals) - anr_count
+    capped_fatals = [_trim_fatal_block(block) for block in fatals[:5]]
+    capped_warnings = [str(w)[:240] for w in (forensics.get("warning_logs") or [])[-10:]]
+    return {
+        "status": "CRASH_DETECTED" if fatals else "PASS",
+        "crash_count": crash_count,
+        "anr_count": anr_count,
+        "total_fatals": len(fatals),
+        "fatals": capped_fatals,
+        "warnings": capped_warnings,
+        "window": window or f"last_{lines}_lines",
+    }
+
+
 def filter_forensics(raw_logs: str, *, app_id: str | None = None, pkg_prefix: str | None = None) -> dict:
     eff_app_id = str(APPLICATION_ID if app_id is None else app_id).strip()
     eff_pkg_prefix = str(PACKAGE_PREFIX if pkg_prefix is None else pkg_prefix).strip()

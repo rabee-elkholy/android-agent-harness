@@ -9,23 +9,24 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
 ## Execution Model
 
 - Plan, research, delegate, and batch MCP calls natively via host runtime (no v1 state machines: `workflow.py`, `pm/`, `subagents/`, `current-run.json`).
-- `.agents/hooks.json` runs `SessionStart` + cache-safe compaction-aware `PreInvocation` (`session_start_context.py`) and stateless `PreToolUse` (`pre_tool_safety.py`) **only on shell and file-mutation tools**. Reads, MCP, and browser calls bypass `PreToolUse` (0 ms).
+- `.agents/hooks.json` runs `SessionStart` + compaction-aware `PreInvocation` (`session_start_context.py`) and stateless `PreToolUse` (`pre_tool_safety.py`) on shell/file mutations only (reads/MCP/browser = 0 ms).
 - **Pre-code check (5+ files or arch/UI):** Read `.agents/project-context/developer-instructions.json` + `project-notes.md` and validate planned design before coding.
 
 ## Mandatory Delivery Pipeline (Run in Order)
 
-**Skip & Delta Scope:** Skip for Q&A, research, docs-only, or companion-backend-only edits. Scope file-count tiers and gates strictly to **this task's delta** (never re-audit unrelated dirty files or restart from scratch on mid-task tweaks). Never run raw `./gradlew` or capture Gradle in shell variables; use `python .agents/harness.py`:
+**Delta Scope:** Skip for Q&A, docs, or companion-only edits. Scope tiers & gates strictly to **this task's delta** (never re-audit unrelated files). Never run raw `./gradlew`; use `python .agents/harness.py`:
 
 1. **Static gate (0 tokens):** `python .agents/harness.py check` (`--staged`/`--all`). Fix issues before compiling.
 2. **Compile & tests (0 tokens):** `python .agents/harness.py test --impacted` (or `test --all`, `compile`, `gradle <tasks...>` on shared/multi-module edits). Never declare done or review uncompiled code.
 3. **Parallel Quality Audit (after compile & tests pass):**
-   - **Independent Diff Review** against `developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md` (pass delta paths + `git diff` summary since `research` is read-only):
+   - **Independent Diff Review** against `developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md` (pass delta paths + `git diff` summary):
      - `1-2` delta files: focused self-review.
      - `3-10` delta files: **mandatory** `research` subagent (1 reviewer, all 5 lenses — never self-review).
      - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
    - **Visual UI Check (Compose UI delta only):** Run AFTER compile/test & IN PARALLEL with `research` (never concurrently with Gradle `test`/`device`). Render `@Preview` PNGs (`android-ui list` -> `render --fqn <PreviewFqn>`, Light/Dark & RTL) and inspect via `read_file` (skip cleanly if `android-ui capabilities --json` is unavailable).
 4. **Fix, Re-verify & Device:** Fix `BLOCKER`/`MAJOR`, re-run `check` + `test --impacted`; re-render only changed `@Preview`s if fixes touched Compose; max 1 delta re-review pass if fixes touch 3+ files. Check `device status`; if connected, run `device install-start --build` + `debug` (never start emulator or fail disconnected).
 - **Extras (on request only — never run phone E2E unprompted):** `doctor` | `health` (Lint/Detekt) | `pre-commit --install` | `assemble` | `e2e` / `maestro` / `roborazzi` / `android-inspect`.
+- **Session handoff:** Update `.agents/project-context/HANDOFF.md` (and `current-status.md` on milestones) via `harness.py context memory-write` before ending a multi-step session.
 
 ## Strict Code & Security Rules
 

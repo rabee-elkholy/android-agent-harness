@@ -20,6 +20,37 @@ APP_DIR = REPO.joinpath(*ANDROID_SRC)
 from _repo_files import changed_paths, repo_glob  # noqa: E402
 
 
+def scan_paths(repo: Path, rel_paths: list[str]) -> tuple[bool, str, dict]:
+    """Stateless batch scanner for preflight_check integration over Kotlin delta/all files."""
+    findings: list[dict] = []
+    scanned = 0
+    for rel in rel_paths:
+        norm = str(rel).replace("\\", "/")
+        if not norm.endswith(".kt"):
+            continue
+        p = repo / norm
+        if not p.is_file():
+            continue
+        scanned += 1
+        findings.extend(scan_file(p))
+    critical = [f for f in findings if "CRITICAL" in str(f.get("severity") or "").upper()]
+    warnings = [f for f in findings if f not in critical]
+    lines_out: list[str] = []
+    for f in (critical + warnings)[:20]:
+        try:
+            rel_f = Path(f["file"]).relative_to(repo).as_posix()
+        except ValueError:
+            rel_f = str(f["file"])
+        lines_out.append(f"[{f['severity']}] {rel_f}:{f['line']} — {f['message']}")
+    detail = "\n".join(lines_out) if lines_out else f"0 critical findings across {scanned} Kotlin file(s)"
+    return len(critical) == 0, detail, {
+        "scanned": scanned,
+        "critical": len(critical),
+        "warnings": len(warnings),
+        "findings": findings,
+    }
+
+
 def get_git_modified_files() -> list[Path]:
     try:
         return [p for p in changed_paths() if p.suffix == ".kt"]

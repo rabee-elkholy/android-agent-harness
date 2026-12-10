@@ -224,28 +224,43 @@ def split_task_start_failures(failed: list[dict], task_start: dict | None) -> tu
     return remaining, predating
 
 
-def _kmp_or_module_test_suffix(repo: Path, module: str, build: str, catalog_ids: dict[str, str], default_suffix: str) -> str:
+def _kmp_or_module_test_suffixes(repo: Path, module: str, build: str, catalog_ids: dict[str, str], default_suffix: str) -> list[str]:
     from _modules import detect_kmp_build_script
     from wizard.discovery import _resolve_catalog_aliases
 
     resolved = _resolve_catalog_aliases(build, catalog_ids)
     kmp_info = detect_kmp_build_script(build, resolved)
+    mod_rel = module.lstrip(":").replace(":", "/")
+    mod_dir = repo / mod_rel if mod_rel else repo
+    has_jvm = bool(
+        kmp_info["has_jvm_target"]
+        or (mod_dir / "src" / "jvmMain").is_dir()
+        or (mod_dir / "src" / "desktopMain").is_dir()
+    )
     if kmp_info["has_agp_kmp_library"]:
-        return "testAndroidHostTest"
+        suffixes = ["testAndroidHostTest"]
+        if has_jvm:
+            suffixes.append("jvmTest")
+        return suffixes
     if kmp_info["has_kmp_plugin"]:
-        mod_rel = module.lstrip(":").replace(":", "/")
-        mod_dir = repo / mod_rel if mod_rel else repo
+        suffixes: list[str] = []
         if kmp_info["has_android_target"] or (mod_dir / "src" / "androidMain").is_dir():
-            return default_suffix
-        if kmp_info["has_jvm_target"] or (mod_dir / "src" / "jvmMain").is_dir() or (mod_dir / "src" / "desktopMain").is_dir():
-            return "jvmTest"
+            suffixes.append(default_suffix)
+        if has_jvm:
+            suffixes.append("jvmTest")
+        if suffixes:
+            return suffixes
         if kmp_info["has_ios_target"] and sys.platform == "darwin":
             import platform
-            return "iosX64Test" if platform.machine().lower() in {"x86_64", "amd64"} else "iosSimulatorArm64Test"
-        return "allTests"
+            return ["iosX64Test" if platform.machine().lower() in {"x86_64", "amd64"} else "iosSimulatorArm64Test"]
+        return ["allTests"]
     jvm = bool(re.search(r'''kotlin\s*\(\s*["']jvm["']|["'](?:org\.jetbrains\.kotlin\.jvm|java|java-library)["']''', resolved))
     android = bool(re.search(r"com\.android\.|org\.jetbrains\.kotlin\.multiplatform", resolved))
-    return "test" if jvm and not android else default_suffix
+    return ["test" if jvm and not android else default_suffix]
+
+
+def _kmp_or_module_test_suffix(repo: Path, module: str, build: str, catalog_ids: dict[str, str], default_suffix: str) -> str:
+    return _kmp_or_module_test_suffixes(repo, module, build, catalog_ids, default_suffix)[0]
 
 
 def resolve_target_task(repo: Path, requested_task: str | None) -> str:
@@ -296,12 +311,41 @@ def resolve_target_task(repo: Path, requested_task: str | None) -> str:
     return default_task
 
 
-def _unit_test_scope() -> str:
+def _unit_test_scope(repo: Path | None = None) -> str:
     try:
         import _product
-        return str(getattr(_product, "UNIT_TEST_SCOPE", "legacy") or "legacy").strip().lower()
+        explicit = getattr(_product, "UNIT_TEST_SCOPE", None)
+        if explicit is not None and str(explicit).strip():
+            return str(explicit).strip().lower()
     except Exception:
-        return "legacy"
+        pass
+    if repo is not None:
+        try:
+            from _graph_core import parse_gradle_modules
+            nodes, _ = parse_gradle_modules(repo)
+            if len([n for n in nodes if not _non_unit_test_module(n, "", {})]) > 1:
+                return "changed_modules"
+            if (repo / "shared" / "build.gradle.kts").is_file() or (repo / "shared" / "build.gradle").is_file():
+                return "changed_modules"
+        except Exception:
+            pass
+    return "legacy"
+
+
+def _non_unit_test_module(module: str, build: str, catalog_ids: dict[str, str]) -> bool:
+    leaf = module.rsplit(":", 1)[-1].lower()
+    if leaf in {"baselineprofile", "macrobenchmark", "benchmark"} or leaf.endswith(("-baselineprofile", "-macrobenchmark", "-benchmark")):
+        return True
+    if build:
+        try:
+            from wizard.discovery import _resolve_catalog_aliases
+            resolved = _resolve_catalog_aliases(build, catalog_ids)
+        except Exception:
+            resolved = build
+        if re.search(r"""["'](?:androidx\.baselineprofile|com\.android\.test)["']|\bbaselineprofile\b""", resolved):
+            if not re.search(r"""["'](?:com\.android\.application|com\.android\.library|org\.jetbrains\.kotlin\.multiplatform|org\.jetbrains\.kotlin\.jvm)["']""", resolved):
+                return True
+    return bool(build and _asset_pack_without_test_plugin(build, catalog_ids))
 
 
 def _asset_pack_without_test_plugin(build: str, catalog_ids: dict[str, str]) -> bool:
@@ -553,15 +597,13 @@ def resolve_target_tasks(repo: Path, requested_task: str | None, *, all_modules:
     selection to all declared testable modules.
     Other installs keep the single-task behaviour of resolve_target_task.
     """
-    if requested_task or (not all_modules and _unit_test_scope() != "changed_modules"):
+    if requested_task or (not all_modules and _unit_test_scope(repo) != "changed_modules"):
         return [resolve_target_task(repo, requested_task)]
     from baseline_capture import _unit_test_task
     default_task = _unit_test_task()
     from _repo_files import changed_paths
     from _graph_core import parse_gradle_modules
     changed = [] if all_modules else changed_paths(repo=repo)
-    if not changed and not all_modules:
-        return [default_task]
     nodes, edges = parse_gradle_modules(repo)
     known = {name for name, node in nodes.items() if node.file_path}
     declared = {name for name, node in nodes.items() if node.metadata.get("declared")}
@@ -570,6 +612,12 @@ def resolve_target_tasks(repo: Path, requested_task: str | None, *, all_modules:
     selected = set()
     prod_selected = set()
     broad = bool(all_modules)
+    if not changed and not all_modules:
+        testable = {m for m in (known | declared) if not _non_unit_test_module(m, "", {})}
+        if len(testable) > 1:
+            broad = True
+        else:
+            return [default_task]
     changed_rels: set[str] = set()
     for path in changed:
         rel = path.relative_to(repo).as_posix()
@@ -635,7 +683,7 @@ def resolve_target_tasks(repo: Path, requested_task: str | None, *, all_modules:
             continue
         node = nodes.get(module)
         build = (repo / node.file_path).read_text(encoding="utf-8", errors="replace") if node and node.file_path else ""
-        if _asset_pack_without_test_plugin(build, catalog_ids):
+        if _non_unit_test_module(module, build, catalog_ids):
             continue
         if sys.platform != "darwin" and build:
             resolved_b = _resolve_catalog_aliases(build, catalog_ids)
@@ -653,8 +701,8 @@ def resolve_target_tasks(repo: Path, requested_task: str | None, *, all_modules:
                 and not re.search(r"\b(?:wasmJs|js|mingwX64|linuxX64|linuxArm64)\s*(?:\(|\{)", resolved_b)
             ):
                 continue
-        suffix = _kmp_or_module_test_suffix(repo, module, build, catalog_ids, task_suffix)
-        tasks.add(f"{module}:{suffix}")
+        for suffix in _kmp_or_module_test_suffixes(repo, module, build, catalog_ids, task_suffix):
+            tasks.add(f"{module}:{suffix}")
         if sys.platform == "darwin" and build:
             mod_rel = module.lstrip(":").replace(":", "/")
             if any(
