@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.2] - 2026-12-10
+
+### Added
+- **Git Commit-Ancestry Branch-Scoped Rules (`BRANCH` & `BRANCH_ONLY`):** `context instruct --branch-scoped` records `origin_branch` and `origin_commit`, so branch-specific rules stay isolated on their source branch and automatically inherit onto child branches and target branches after normal merges (without cross-bleeding onto parallel hotfixes/main), while `BRANCH_ONLY` keeps temporary branch-local rules restricted to the exact branch.
+- **Explicit Promotion (`context instruct --promote <id>`):** Promote a `BRANCH` / `BRANCH_ONLY` rule to `GLOBAL` so rules from squash-merged or deleted feature branches carry forward cleanly.
+- **Branch-Isolated `HANDOFF.md`:** `context memory-write --file HANDOFF.md --branch` writes to `.agents/project-context/branches/<slug>/HANDOFF.md`, and `SessionStart` / `memory-audit` resolve the active branch handoff first before falling back to root `HANDOFF.md` (with `lifecycle.py` preserving `.agents/project-context/branches/*/*`).
+- **`ORPHANED_BRANCH_RULE` Audit & Allowlist Support:** `context memory-audit` detects `BRANCH`/`BRANCH_ONLY` rules whose `origin_commit` is not an ancestor of `HEAD` and whose source branch was deleted/squash-merged, surfacing explicit `--promote` vs `--remove` guidance, while `pre_tool_safety.py` allowlists `.agents/project-context/branches/<slug>/handoff.md`.
+- **Self-Tests:** Added branch-ancestry inheritance, hotfix isolation, normal merge promotion, squash-merge orphan detection/`--promote`, and branch handoff allowlist coverage in `_graph_and_context_selftest.py` and `_hook_selftest.py`.
+
 ## [2.1.1] - 2026-12-10
 
 ### Interactive Session Handoff Skill & Zero-Token Memory Audit
