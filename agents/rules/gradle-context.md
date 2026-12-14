@@ -9,3 +9,4 @@ Keep `.agents/rules/harness-rules.md` authoritative. Load `.agents/skills/gradle
 
 - **Windows PowerShell Gradle Properties:** Quote `-P` flags in PowerShell (`'-Pkey=value'`) so dots are not split, and pass `-P` (never `-D`, which forked test worker JVMs ignore).
 - **Room Entity Hygiene:** Avoid gratuitous edits to Room `*Entities.kt` files when no table schema change is intended (prevents unnecessary static Room migration blocks).
+- **Fast 2-Tier Build/Test Loop:** During iterative code fixes, run compile-only (`python .agents/harness.py compile`) or targeted unit tests (`python .agents/harness.py gradle :module:testDebugUnitTest --tests "*ClassName*"`); run the full test suite + `assembleDebug` only once for final verification. Enable `org.gradle.parallel=true`, `org.gradle.vfs.watch=true`, `maxParallelForks`, and disable Firebase Perf ASM instrumentation on `debug` builds (keep `staging`/`release` instrumented).
