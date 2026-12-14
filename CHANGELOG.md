@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.2.5] - 2026-12-14
+
+### Compose Motion Performance Hierarchy & Minimal-vs-Editorial Illustration Guardrails
+
+- **Compose Inspector (`agents/skills/compose-inspector/SKILL.md` v2.2.1)**:
+  - Documented explicit `Canvas` + `Modifier.drawWithCache` + `graphicsLayer` priority over Lottie for simple/medium loops (flames, halos, rings, pulses) and banned running Lottie animations inside repeated `LazyColumn` rows (reserving Lottie for complex multi-layer animations with max 1 active on screen).
+  - Clarified minimal line/flat empty-state illustrations (`VectorDrawable XML` / `Canvas`) vs rich textured/editorial medallions & illustrations (`image-generator` Nano Banana -> KMP PNG stepping down `--max-px` if `>250KB`, or Android-only WebP).
+- **Zero Always-On Token Growth**: `harness-rules.md` remains untouched at `3,992 B <= 4,000 B` LF.
+
 ## [2.2.4] - 2026-12-14
 
 ### PO-Gated Visual Asset Craft Workflow Links
