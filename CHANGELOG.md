@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.3] - 2026-12-14
+
+### Engineering Discipline, `android-debugging`, Test Honesty & Universal KMP/Compose Guardrails
+
+- **Fresh Evidence Law & Anti-Thrashing (`agents/rules/harness-rules.md`)**:
+  - Added the Fresh Evidence rule requiring fresh `exit 0` verification output in the same turn before claiming completion, plus pre-patch finding verification and a 2-failed-fix architectural stop (staying within the 4,000-byte always-on ceiling).
+- **Upgraded & Renamed `android-debugging` Skill (`agents/skills/android-debugging/SKILL.md`)**:
+  - Renamed `systematic-debugging` to `android-debugging` to eliminate skill-name collisions, added multi-component boundary tracing, backward producer tracing, deterministic condition-based waiting, defense-in-depth guards, and a 3-strike architectural stop.
+  - Updated `lifecycle.py`, `repair.py`, `skill_eval_cases.json`, `README.md`, and `docs/architecture.md` so upgrades and repairs cleanly prune legacy `.agents/skills/systematic-debugging`.
+- **Test Honesty & Review Reception (`agents/skills/android-code-review/SKILL.md`)**:
+  - Expanded Lens 5 with Name-the-Break, independent expected values (no mirror assertions), full-payload fake fidelity, mutation checks, and full-suite honesty, plus an `Acting on Review Findings` section enforcing verification and YAGNI pushback before patching.
+- **Zero-Overhead Universal Android/KMP Guardrails (`compose-context.md`, `kmp-context.md`, `gradle-context.md`, `compose-inspector`, `kotlin-coroutines-expert`)**:
+  - Distilled battle-tested Compose 120fps (`Canvas` over `BoxWithConstraints`, `Modifier.Node`), RTL LTR-isolates, multi-preview & Edge-to-Edge safety, KMP KDoc/strings/DTO compatibility, coroutine `Mutex`/`NonCancellable`/idempotency/ETag invariants, and PowerShell Gradle `-P` quoting into glob-scoped rules and on-demand skills with zero always-on token increase.
+
 ## [2.1.2] - 2026-12-10
 
 ### Added
