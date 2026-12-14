@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.2.8] - 2026-12-14
+
+### Fast 2-Tier Gradle Build/Test Inner Loop & Debug Build Speedup Guidance
+
+- **Scoped Gradle Rules (`agents/rules/gradle-context.md`)**:
+  - Added **Fast 2-Tier Build/Test Loop** guidance instructing agents to run compile-only (`python .agents/harness.py compile`) or targeted unit tests (`--tests "*ClassName*"`) during iterative fixes and run the full test suite + `assembleDebug` only once at the end.
+  - Documented high-impact Gradle speedups (`org.gradle.parallel=true`, `org.gradle.vfs.watch=true`, `maxParallelForks`, and disabling Firebase Performance ASM bytecode instrumentation on `debug` builds while keeping `staging`/`release` instrumented).
+  - Zero always-on token growth (`agents/rules/harness-rules.md` unchanged at `<= 4,000 B` LF).
+
 ## [2.2.7] - 2026-12-14
 
 ### True Pure-Code Line Counting for `GOD_FILE` (Excludes Imports, Package & `@Preview` Functions)
