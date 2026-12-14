@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.4] - 2026-12-14
+
+### PO-Gated Visual Asset Craft Workflow Links
+
+- **Compose Inspector (`agents/skills/compose-inspector/SKILL.md` v2.2.0)**:
+  - Linked the PO-approved visual asset creation and upgrade workflow (`company-visual-craft` when available, with standalone fallback): Vector XML/`ImageVector` for UI icons (`<=32dp`), `image-generator` (Nano Banana) + optimized PNG (KMP Android+iOS) / WebP (Android-only) with zero embedded text or clinical anatomy for illustrations/medallions, and Lottie JSON / Compose `Canvas` for complex motion.
+- **Phone QA Audit (`agents/skills/phone-qa-audit/SKILL.md` v2.2.4)**:
+  - Directed Phase 5 executive reports to include a PO-approval visual upgrade proposal (`company-visual-craft`) whenever the Phase 4 UX Judge flags missing or visually weak icons, illustrations, medallions, or empty states, without ever generating assets unprompted.
+- **Zero Always-On Token Growth**: `harness-rules.md` remains untouched at `3,992 B <= 4,000 B` LF.
+
 ## [2.2.3] - 2026-12-14
 
 ### Exploration Offloading, Wider Compose/KMP Globs, Real `debug` CLI Entrypoint & Company-OS Drift Gate
