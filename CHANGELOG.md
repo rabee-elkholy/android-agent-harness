@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.0] - 2026-12-14
+
+### Senior QA + UX Reviewer Engine, Feature Dossier Packer & Persistent Impact-Aware QA Ledger
+
+- **Feature QA Dossier Packer (`harness.py qa pack` + optional `--with-repomix`)**:
+  - Discovers features, screens, ViewModels, repositories, referenced EN/AR `strings.xml` entries, companion backend matches, and visual design studio references into bounded `.agents/state/qa/packs/<feature>.md` dossiers using Python 3.10+ stdlib only (with optional `repomix` XML compression when installed).
+- **Persistent Impact-Aware QA Ledger (`.agents/project-context/qa-ledger.json`)**:
+  - Added `qa init`, `qa add`, `qa import`, `qa record`, `qa ux-record`, `qa plan`, `qa report`, and `qa status` in `agents/scripts/qa_ledger.py`.
+  - `qa plan` deterministically classifies cases at **0 LLM tokens** into `SKIP_VERIFIED` (passing cases whose covered files and 1-hop `project_graph` dependencies are unchanged) vs `MUST_RUN` (`FAILED_PREVIOUSLY`, `IMPACTED_BY_CODE_CHANGE`, `IMPACTED_BY_COMPANION`, `IMPACTED_BY_DEPENDENCY`, `NEVER_RUN`, `BLOCKED_PREVIOUSLY`), plus `uncovered_screens` and `stale_ux_reviews`.
+  - Preserved across `harness update` via `lifecycle.py` (`PRESERVE_GLOBS`) and allowlisted for direct writes in `pre_tool_safety.py`.
+- **Quantitative Smoothness (`e2e perf`) & Dual QA/UX Critique (`phone_e2e.py`, `phone-qa-audit/SKILL.md`)**:
+  - Added `e2e perf reset` / `e2e perf capture --record-ledger` (`dumpsys gfxinfo` frame smoothness parser with `PERF_JANK_HIGH` alerts) and `UX`/`GOAL` issue categories.
+  - Upgraded `phone-qa-audit/SKILL.md` with Deep Senior QA + UX Reviewer Mode (branching Test Matrix, Screen Goal-Fulfillment check, 7-Axis UX Ergonomics scoring `1..10`, and dual-part Markdown reports) at **0 always-on bytes**.
+
 ## [2.1.3] - 2026-12-14
 
 ### Engineering Discipline, `android-debugging`, Test Honesty & Universal KMP/Compose Guardrails
