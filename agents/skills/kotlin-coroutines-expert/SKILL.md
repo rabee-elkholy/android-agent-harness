@@ -19,3 +19,9 @@ disable-slash-command: true
 
 ## 3. Deterministic Coroutine Testing
 - Use `runTest` (`kotlinx-coroutines-test`) with `StandardTestDispatcher` / `MainDispatcherRule` (`Dispatchers.setMain`); never use `runBlocking` or `Thread.sleep` in `*Test.kt`.
+
+## 4. State Atomicity, Persistence & Network Concurrency
+- Never leave bare `runCatching { ... }` with ignored `Result` values; use explicit `try/catch` with `CancellationException` rethrow in `suspend` functions.
+- Prefer one atomic `MutableStateFlow<State>` (`update`/`getAndUpdate`) over multiple `@Volatile` fields; serialize both full-row writes and read-modify-write Room/JSON cache updates under one `Mutex` + `withContext(NonCancellable)` (using private `*Locked` helpers to avoid deadlock).
+- Guard async form prefills with `hasUserEdited`/`isSubmitting`, enforce monotonic `serverRevision` checks on post-mutation refreshes, and `cancelAndJoin()` background checkpoint jobs before final submission.
+- Generate a fresh HTTP `Idempotency-Key` per mutated upsert call while keeping the entity's stable `clientId` in the payload; send conditional `If-None-Match` (`304`) only when a valid non-null cached body exists.
