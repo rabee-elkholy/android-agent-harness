@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.1] - 2026-12-14
+
+### QA Ledger Edge-Case Hardening & Automatic Senior QA + UX Mode Triggering
+
+- **Clean Screen, ViewModel & Companion Filtering (`agents/scripts/qa_ledger.py`)**:
+  - Filtered `*Previews`, `*Components`, helpers, `iosMain` bridges, and non-modal design-system primitives out of `screens` / `uncovered_screens` / `stale_ux_reviews` while retaining them in `covered_files` for dependency hashing.
+  - Scoped `view_models` strictly to real `*ViewModel`/`*Presenter`/`*Controller` classes (excluding sealed `Intent`/`Effect`/`UiState` contracts) and excluded companion `tests/` and `scripts/audit/` files from `qa pack`.
+- **Fresh Incremental Graph Sync, Unbound/Deleted Coverage Guards & `qa remove`**:
+  - Added incremental `_load_fresh_graph()` sync in `qa pack`, `qa record`, and `qa plan` so newly created screens and dependencies are immediately detected without manual `graph --sync`.
+  - Guarded `qa plan` against empty/typo `covered_files` (`UNBOUND_COVERAGE`) and deleted files (`IMPACTED_BY_DELETED_FILE`) so unbound cases can never become immortal `SKIP_VERIFIED`, and added `qa remove --id/--ux-key`.
+- **Automatic Senior QA + UX Mode Triggering (`agents/rules/harness-rules.md`, `agents/skills/phone-qa-audit/SKILL.md`)**:
+  - Added `qa` to `harness-rules.md` Extras (`3,976 B <= 4,000 B`) and updated `phone-qa-audit` frontmatter + Automatic Mode Selection so natural requests for full-feature QA or UI/UX critique automatically execute the full 5-phase Senior QA + UX Reviewer pipeline.
+
 ## [2.2.0] - 2026-12-14
 
 ### Senior QA + UX Reviewer Engine, Feature Dossier Packer & Persistent Impact-Aware QA Ledger
