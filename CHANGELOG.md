@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.2.2] - 2026-12-14
+
+### Cross-Platform `DESIGN.md` SSOT Discovery, Mobile Craft UX Rubric & Compose Motion Craft
+
+- **Automatic `DESIGN.md` SSOT Discovery & Embedding (`agents/scripts/qa_ledger.py`)**:
+  - `qa pack` now automatically discovers `DESIGN.md` (`DESIGN.md`, `doc/company/DESIGN.md`, `docs/company/DESIGN.md`, `doc/DESIGN.md`, `docs/DESIGN.md`, or companion workspace fallback), skips empty/whitespace files safely, returns `"design_ssot"` in JSON output, and embeds a bounded (`<= 4,000` chars) `## Design System SSOT` section into each feature dossier without consuming the source code budget.
+- **Mobile Craft & Anti-Slop UX Judge Standard (`agents/skills/phone-qa-audit/SKILL.md`)**:
+  - Replaced the stale external `uxui-principles` reference with a concrete, self-contained **Mobile Craft & Anti-Slop Checklist** covering `DESIGN.md` fidelity, single Primary CTA & focal anchor restraint, anti-slop visual rules, motion timing/interruptibility (`150–250ms`, `janky_pct <= 5%`, `p95_ms <= 16.6ms`), and `360dp`/RTL thumb ergonomics.
+- **Compose Motion & Tactile Craft (`agents/skills/compose-inspector/SKILL.md`)**:
+  - Added on-demand Jetpack Compose motion and tactile craft guidance (`spring(...)`, asymmetric enter/exit timing, GPU-only `Modifier.graphicsLayer`, `~0.97f` tactile press feedback, `DESIGN.md` adherence, and skeleton-over-spinner discipline) with zero always-on token growth (`harness-rules.md` unchanged at `3,976 B`).
+
 ## [2.2.1] - 2026-12-14
 
 ### QA Ledger Edge-Case Hardening & Automatic Senior QA + UX Mode Triggering
