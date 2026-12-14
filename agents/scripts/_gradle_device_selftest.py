@@ -1006,6 +1006,17 @@ class GradleAndDeviceTests(unittest.TestCase):
                 1,
             )
 
+            # 7. CLI main() parses --warm-daemon --no-hold without argparse error
+            with (
+                mock.patch.object(sys, "argv", ["run_gradle_task.py", "--warm-daemon", "--no-hold"]),
+                mock.patch.object(run_gradle_task, "_resolve_repo_root", return_value=repo),
+                mock.patch.object(run_gradle_task, "warm_gradle_daemon", return_value=0) as mock_warm,
+            ):
+                with self.assertRaises(SystemExit) as cm:
+                    run_gradle_task.main()
+                self.assertEqual(cm.exception.code, 0)
+                mock_warm.assert_called_once_with(repo, hold_windows=False)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

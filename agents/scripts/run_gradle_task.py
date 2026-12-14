@@ -623,6 +623,16 @@ def main() -> None:
     enable_line_buffered_stdio()
     parser = argparse.ArgumentParser(description="Live Gradle runner for this app")
     parser.add_argument(
+        "--warm-daemon",
+        action="store_true",
+        help="Warm a compatible Gradle daemon (and on Windows hold its process group alive until it stops).",
+    )
+    parser.add_argument(
+        "--no-hold",
+        action="store_true",
+        help="With --warm-daemon, exit immediately after warm-up without holding on Windows.",
+    )
+    parser.add_argument(
         "gradle_args",
         nargs=argparse.REMAINDER,
         help="Gradle task arguments (e.g. :app:assembleDebug)",
@@ -632,8 +642,8 @@ def main() -> None:
     if task_args and task_args[0] == "--":
         task_args = task_args[1:]
 
-    if "--warm-daemon" in task_args:
-        hold_windows = "--no-hold" not in task_args
+    if args.warm_daemon or "--warm-daemon" in task_args:
+        hold_windows = not (args.no_hold or "--no-hold" in task_args)
         sys.exit(warm_gradle_daemon(_resolve_repo_root(), hold_windows=hold_windows))
 
     flavor, task_args = extract_flavor(task_args)
