@@ -16,7 +16,7 @@ disable-slash-command: true
 - Never hardcode `darkTheme = true`/`false` inside Light/Dark multi-preview `@Preview` functions; wrap standalone sheet/dialog previews in a themed canvas background; guard decorative `rememberInfiniteTransition` behind reduced motion without pausing functional/clinical countdown timers.
 
 ## 2. Component Modularity (`GOD_FILE` Guard)
-- Keep newly created production Kotlin UI files focused (`<= 450` pure code lines target; `fast_kt_lint` blocks **newly created** production files exceeding `650` pure code lines as `[GOD_FILE]`, excluding KDoc, comments, and blank lines; edits to existing files emit non-blocking advisories). Split distinct dialogs, sheets, cards, and state reducers into cohesive sibling files under `components/` when structuring new screens.
+- Keep newly created production Kotlin UI files focused (`<= 450` pure code lines target; `fast_kt_lint` blocks **newly created** production files exceeding `650` pure code lines as `[GOD_FILE]`, excluding KDoc, comments, blank lines, `package`/`import`, and `@Preview` functions; edits to existing files emit non-blocking advisories). Split distinct dialogs, sheets, cards, and state reducers into cohesive sibling files under `components/` when structuring new screens.
 
 ## 3. RTL (`ar`), Accessibility & Shared Back Navigation
 - Use `Arrangement.spacedBy`, `padding(start = ..., end = ...)`, and `Icons.AutoMirrored` so Arabic RTL mirrors cleanly without hardcoded left/right biases.

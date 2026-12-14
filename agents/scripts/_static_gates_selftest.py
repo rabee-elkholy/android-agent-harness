@@ -353,6 +353,61 @@ class StaticGatesTests(unittest.TestCase):
             self.assertEqual(post["scanned_files"], 70)
             self.assertEqual(post["status"], "PASS", post)
 
+    def test_09_god_file_excludes_imports_comments_and_previews(self) -> None:
+        import fast_kt_lint
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _init_android_repo(Path(tmp))
+            screen_kt = repo / "app" / "src" / "main" / "kotlin" / "demo" / "RichScreen.kt"
+            lines = ["package demo", ""]
+            lines.extend([f"import demo.pkg.Type{i}" for i in range(90)])
+            lines.append("")
+            lines.append("/**")
+            lines.extend([f" * KDoc line {i}" for i in range(120)])
+            lines.append(" */")
+            lines.append("@Preview(showBackground = true)")
+            lines.append("annotation class CustomPreview")
+            lines.append("")
+            lines.append("@Composable")
+            lines.append("fun RichScreen() {")
+            lines.extend([f'    val v{i} = "val {i} }}"' for i in range(400)])
+            lines.append("}")
+            lines.append("")
+            lines.extend([
+                "@Preview(",
+                '    name = "Dark AR",',
+                '    locale = "ar"',
+                ")",
+                "@CustomPreview",
+                "@Composable",
+                "private fun RichScreenPreview() {",
+                '    val trickyBrace = "}"',
+            ])
+            lines.extend([f"    val p{i} = {i}" for i in range(180)])
+            lines.append("}")
+            lines.append("")
+            lines.append("@CustomPreview")
+            lines.append("@Composable")
+            lines.append("private fun OneLinePreview() = RichScreen()")
+            screen_kt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            pure = fast_kt_lint.count_code_lines(lines)
+            # Only: annotation class CustomPreview (1) + @Composable (1) + fun RichScreen() { (1) + 400 vals + } (1) = 404
+            self.assertEqual(pure, 404, f"Expected 404 pure code lines, got {pure}")
+            errs, advs = fast_kt_lint.check_file_size(screen_kt, lines, baseline_line_count=None)
+            self.assertEqual(errs, [], errs)
+            self.assertEqual(advs, [], advs)
+
+            # A newly created file with 660 actual pure code lines still fails with GOD_FILE
+            big_kt = repo / "app" / "src" / "main" / "kotlin" / "demo" / "TooBigScreen.kt"
+            big_lines = ["package demo", "import demo.Foo", "fun TooBigScreen() {"]
+            big_lines.extend([f"    val a{i} = {i}" for i in range(660)])
+            big_lines.append("}")
+            big_kt.write_text("\n".join(big_lines) + "\n", encoding="utf-8")
+            big_errs, _ = fast_kt_lint.check_file_size(big_kt, big_lines, baseline_line_count=None)
+            self.assertEqual(len(big_errs), 1)
+            self.assertEqual(big_errs[0]["type"], "GOD_FILE")
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(StaticGatesTests)

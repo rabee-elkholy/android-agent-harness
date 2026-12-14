@@ -2073,12 +2073,13 @@ def find_release_and_lifecycle_advisories(
     return advisories
 
 
-def count_code_lines(lines: list[str]) -> int:
-    """Count pure non-blank Kotlin code lines, excluding KDoc (`/** ... */`), block (`/* ... */`, nested), and `//` comments.
+_PACKAGE_OR_IMPORT_RE = re.compile(r"^(?:package|import)\s+")
+_TYPE_DECL_RE = re.compile(r"\b(?:annotation\s+)?(?:class|interface|object|enum|sealed)\b")
+_VISIBILITY_ONLY_RE = re.compile(r"^(?:private|internal|public|protected|actual|expect)(?:\s+(?:private|internal|public|protected|actual|expect))*$")
 
-    String literals (`"..."`, `'...'`, and multi-line raw strings `\"\"\"...\"\"\"`) are preserved so
-    `//` or `/*` inside strings are never treated as comments.
-    """
+
+def _mask_kotlin_comments_and_string_contents(lines: list[str]) -> list[str]:
+    """Strip comments (`//`, nested `/* */`, KDoc) and blank string/char bodies while preserving quotes and line structure."""
     text = "\n".join(lines)
     n = len(text)
     i = 0
@@ -2087,15 +2088,12 @@ def count_code_lines(lines: list[str]) -> int:
     in_string = False
     in_triple = False
     in_char = False
-    has_code = False
-    code_lines = 0
+    out_chars: list[str] = []
 
     while i < n:
         ch = text[i]
         if ch == "\n":
-            if has_code:
-                code_lines += 1
-            has_code = False
+            out_chars.append("\n")
             in_line_comment = False
             i += 1
             continue
@@ -2117,44 +2115,43 @@ def count_code_lines(lines: list[str]) -> int:
 
         if in_triple:
             if ch == '"' and text[i:i + 3] == '"""':
-                # Consume trailing quotes in e.g. `""""` so the last 3 close the raw string.
                 j = i + 3
                 while j < n and text[j] == '"':
                     j += 1
-                has_code = True
+                out_chars.append('"""')
                 in_triple = False
                 i = j
             else:
-                if not ch.isspace():
-                    has_code = True
+                out_chars.append("x" if not ch.isspace() else " ")
                 i += 1
             continue
 
         if in_string:
-            if not ch.isspace():
-                has_code = True
             if ch == "\\" and i + 1 < n:
+                out_chars.append(" ")
                 i += 2
             elif ch == '"':
+                out_chars.append('"')
                 in_string = False
                 i += 1
             else:
+                out_chars.append(" ")
                 i += 1
             continue
 
         if in_char:
-            if not ch.isspace():
-                has_code = True
             if ch == "\\" and i + 1 < n:
+                out_chars.append(" ")
                 i += 2
             elif ch == "'":
+                out_chars.append("'")
                 in_char = False
                 i += 1
             else:
+                out_chars.append(" ")
                 i += 1
             continue
 
-        # Normal code state
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
             in_line_comment = True
             i += 2
@@ -2164,26 +2161,125 @@ def count_code_lines(lines: list[str]) -> int:
             i += 2
             continue
         if ch == '"' and text[i:i + 3] == '"""':
-            has_code = True
+            out_chars.append('"""')
             in_triple = True
             i += 3
             continue
         if ch == '"':
-            has_code = True
+            out_chars.append('"')
             in_string = True
             i += 1
             continue
         if ch == "'":
-            has_code = True
+            out_chars.append("'")
             in_char = True
             i += 1
             continue
-        if not ch.isspace():
-            has_code = True
+
+        out_chars.append(ch)
         i += 1
 
-    if has_code:
+    return "".join(out_chars).split("\n")
+
+
+def count_code_lines(lines: list[str]) -> int:
+    """Count pure non-blank Kotlin production code lines.
+
+    Excludes KDoc (`/** ... */`), block (`/* ... */`, nested) & `//` comments, blank lines,
+    `package` / `import` declarations, and `@*Preview*`-annotated Compose preview functions.
+    """
+    masked_lines = _mask_kotlin_comments_and_string_contents(lines)
+    code_lines = 0
+
+    in_preview_header = False
+    preview_paren_depth = 0
+    preview_seen_fun = False
+    in_preview_body = False
+    preview_brace_depth = 0
+
+    for raw_line in masked_lines:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+
+        if in_preview_body:
+            preview_brace_depth += stripped.count("{") - stripped.count("}")
+            if preview_brace_depth <= 0:
+                in_preview_body = False
+                in_preview_header = False
+                preview_seen_fun = False
+                preview_brace_depth = 0
+            continue
+
+        if _PACKAGE_OR_IMPORT_RE.match(stripped):
+            continue
+
+        if not in_preview_header:
+            if stripped.startswith("@") and _PREVIEW_ANNOTATION_RE.search(stripped):
+                in_preview_header = True
+                preview_seen_fun = False
+                preview_paren_depth = max(0, stripped.count("(") - stripped.count(")"))
+                if re.search(r"\bfun\b", stripped):
+                    preview_seen_fun = True
+                    opens = stripped.count("{")
+                    closes = stripped.count("}")
+                    if opens > 0:
+                        preview_brace_depth = opens - closes
+                        if preview_brace_depth > 0:
+                            in_preview_body = True
+                        else:
+                            in_preview_header = False
+                            preview_seen_fun = False
+                    elif "=" in stripped and not stripped.endswith("="):
+                        in_preview_header = False
+                        preview_seen_fun = False
+                continue
+            code_lines += 1
+            continue
+
+        # Inside a pending @*Preview* header (multi-line annotation, stacked annotations, or fun signature)
+        if preview_paren_depth > 0:
+            preview_paren_depth = max(0, preview_paren_depth + stripped.count("(") - stripped.count(")"))
+            continue
+
+        if stripped.startswith("@"):
+            preview_paren_depth = max(0, stripped.count("(") - stripped.count(")"))
+            continue
+
+        if _TYPE_DECL_RE.search(stripped):
+            # e.g. `@Preview annotation class CuraFitPreview` — do not swallow following production code
+            in_preview_header = False
+            preview_seen_fun = False
+            code_lines += 1
+            continue
+
+        if re.search(r"\bfun\b", stripped) or preview_seen_fun:
+            preview_seen_fun = True
+            opens = stripped.count("{")
+            closes = stripped.count("}")
+            if opens > 0:
+                preview_brace_depth = opens - closes
+                if preview_brace_depth > 0:
+                    in_preview_body = True
+                else:
+                    in_preview_header = False
+                    preview_seen_fun = False
+                continue
+            if "=" in stripped and not stripped.endswith("="):
+                # Single-line expression body: `private fun FooPreview() = Theme { ... }` or `= Bar()`
+                in_preview_header = False
+                preview_seen_fun = False
+                continue
+            continue
+
+        if _VISIBILITY_ONLY_RE.match(stripped):
+            continue
+
+        # Unexpected non-preview construct -> fail-safe reset and count normally
+        in_preview_header = False
+        preview_seen_fun = False
         code_lines += 1
+
     return code_lines
 
 
@@ -2216,7 +2312,7 @@ def check_file_size(
     fname = file_path.name
     adv_msg = (
         f"'{fname}' has {line_count} code lines (target <= {FILE_SIZE_ADVISORY_LINES}, hard cap {FILE_SIZE_HARD_LIMIT}; "
-        "comments/KDoc/blank lines excluded). "
+        "comments/KDoc/blank/imports/@Preview excluded). "
         "Split cohesive sub-components/helpers into sibling files before it becomes a god file."
     )
     if is_all_mode:
@@ -2228,7 +2324,7 @@ def check_file_size(
                 "line": 1,
                 "type": "GOD_FILE",
                 "msg": (
-                    f"'{fname}' has {line_count} code lines (hard cap {FILE_SIZE_HARD_LIMIT}, comments/KDoc/blank lines excluded; "
+                    f"'{fname}' has {line_count} code lines (hard cap {FILE_SIZE_HARD_LIMIT}, comments/KDoc/blank/imports/@Preview excluded; "
                     "newly created file exceeds limit). "
                     "Decompose into focused sibling files (e.g., components/ or helper/reducer files)."
                 ),

@@ -31,5 +31,5 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
 ## Strict Code & Security Rules
 
 - **Project rules:** Enforce `ACTIVE` directives in `developer-instructions.json` (DS tokens, `@Preview` on visual Composables, MVI, clinical guards, RTL).
-- **Clean Kotlin & SOLID:** Modular files (`<= 450L`, new `> 650L` fail `check`), search before building (Rule-of-3 vs YAGNI), zero hardcoded UI strings (`values/` + `values-ar/`; single `%` in `composeResources`), unify constants, no Android imports in `commonMain`/domain, check callers (`graph --blast-radius`).
+- **Clean Kotlin & SOLID:** Modular files (`<= 450L`, new `> 650L` pure code excl. comments/imports/`@Preview` fail `check`), search before building (Rule-of-3 vs YAGNI), zero hardcoded UI strings (`values/` + `values-ar/`; single `%` in `composeResources`), unify constants, no Android imports in `commonMain`/domain, check callers (`graph --blast-radius`).
 - **Scale, Concurrency & Secrets:** Bounded/paginated/indexed queries (no N+1), structured coroutines (rethrow `CancellationException`), `collectAsStateWithLifecycle`, stable `LazyColumn` keys, no main-thread I/O; never leak secrets or run destructive Git/ADB; ask before `git commit`/`push`.
