@@ -1,7 +1,7 @@
 ---
 name: android-code-review
 description: High-signal Android/KMP code review checklist covering bugs, concurrency, Compose/XML lifecycle, multi-entry navigation & regression blast-radius, security/privacy, 4-pillar ANR/performance prevention, RTL/Edge-to-Edge UI, spec compliance, and unit test quality. Load on demand when auditing diffs, reviewing PRs, or running an Orchestrator review pass. Don't load during routine single-file edits or non-review tasks.
-version: 2.0.1
+version: 2.1.0
 kernel-major: 2
 disable-slash-command: true
 ---
@@ -59,6 +59,7 @@ Distills the strict specialist review checklists into an on-demand reference wit
    - UI must not bypass repositories/use cases to access DAOs or Retrofit APIs directly.
    - `ViewModel`s expose read-only `StateFlow`/`SharedFlow`, never accept or retain `Context`, `Activity`, `View`, `NavController`, or `Resources`, and inherit from the project's designated `BaseViewModel` if defined.
    - Enforce project directives in `.agents/project-context/developer-instructions.json` and `.agents/project-context/project-notes.md`.
+   - **SOLID & Reusability**: Enforce SRP/OCP/ISP/DIP (reject God-files, fat interfaces, or parallel multi-file `when`/`if` chains where polymorphism fits); search existing helpers/DS primitives before building new ones; extract shared logic at `Rule of 3` while rejecting speculative single-use abstractions (`YAGNI`).
    - **Constants & Wire-Key Hygiene**: Flag raw hardcoded string literals mixed into sets, maps, or `when` branches alongside typed constants or enums (e.g., command actions, error/coaching codes, navigation routes); unify them into the canonical constants object.
    - Use top-level `import`s instead of inline FQCNs, and add concise English KDoc (`/** ... */`) on newly added classes/interfaces and new public/internal `Repository`/`UseCase`/`ViewModel`/`DataSource`/`@Composable` APIs (never demand KDoc on untouched legacy code, overrides, or `@Preview`).
 
@@ -76,6 +77,7 @@ Distills the strict specialist review checklists into an on-demand reference wit
    - **Pillar 2 — Memory Leaks & Cleanup**: Static references to `Context`/`Activity`/`View`; leaked `BroadcastReceiver`/sensor/listener registrations; `AndroidView` callbacks lacking `DisposableEffect`/`onRelease` cleanup.
    - **Pillar 3 — Compose & View Rendering**: Heavy allocations/sorting/filtering inside `@Composable` without `remember`/`derivedStateOf`; reading scroll/offset/animation state during composition instead of deferred lambda modifiers (`Modifier.offset { }`, `graphicsLayer { }`, `drawBehind`); recreating listeners/objects inside `AndroidView` `update`; missing `DiffUtil`/`ListAdapter` or Lazy keys.
    - **Pillar 4 — Battery, ForegroundService & 16 KB Alignment**: Unreleased `WakeLock`s or background sensors; Android 14/15+ `ForegroundService` missing explicit `foregroundServiceType` / `ServiceCompat.startForeground` / `onTimeout` limits; native/JNI/NDK changes violating Android 15+ 16 KB page-size alignment (`useLegacyPackaging = true` or missing `-Wl,-z,max-page-size=16384`).
+4. **Data & Query Scalability**: Reject N+1 Room/network loops, unbounded list fetches missing pagination/`LIMIT`, unindexed Room `WHERE`/`ORDER BY` hot columns, unbounded in-memory caches (require TTL/cap), and retried write/billing mutations missing `Idempotency-Key`.
 
 ---
 

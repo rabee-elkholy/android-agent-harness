@@ -30,6 +30,6 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
 
 ## Strict Code & Security Rules
 
-- **Project rules verbatim:** Enforce every `ACTIVE` directive in `developer-instructions.json` (DS tokens/grouped lists, `@Preview` on every new/edited visual Composable & section, MVI, clinical guards, Start/End RTL).
-- **Clean Kotlin:** Modular files (`<= 450` lines target; new `> 650` fail `check`), zero hardcoded UI strings (`values/` + `values-ar/` parity; single `%` in Compose `composeResources/**/strings.xml`), unify constants, keep `commonMain`/domain free of Android imports, check callers (`graph --blast-radius`) on shared edits.
-- **Concurrency & Secrets:** Structured coroutines, never swallow `CancellationException`, immutable UI state (`collectAsStateWithLifecycle`), stable `LazyColumn` keys, no main-thread I/O; never read/commit secrets or run destructive Git/ADB; ask before `git commit`/`push` in mobile repos.
+- **Project rules:** Enforce `ACTIVE` directives in `developer-instructions.json` (DS tokens, `@Preview` on visual Composables, MVI, clinical guards, RTL).
+- **Clean Kotlin & SOLID:** Modular files (`<= 450L`, new `> 650L` fail `check`), search before building (Rule-of-3 vs YAGNI), zero hardcoded UI strings (`values/` + `values-ar/`; single `%` in `composeResources`), unify constants, no Android imports in `commonMain`/domain, check callers (`graph --blast-radius`).
+- **Scale, Concurrency & Secrets:** Bounded/paginated/indexed queries (no N+1), structured coroutines (rethrow `CancellationException`), `collectAsStateWithLifecycle`, stable `LazyColumn` keys, no main-thread I/O; never leak secrets or run destructive Git/ADB; ask before `git commit`/`push`.
