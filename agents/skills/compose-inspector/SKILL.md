@@ -1,7 +1,7 @@
 ---
 name: compose-inspector
 description: Governs Jetpack Compose UI state hoisting, stability contracts (`@Immutable`/`@Stable`), recomposition safety, RTL/accessibility support, and component modularity (`GOD_FILE` guard). Don't use for pure backend, Gradle, or non-UI database tasks.
-version: 2.2.0
+version: 2.2.1
 kernel-major: 2
 disable-slash-command: true
 ---
@@ -26,7 +26,7 @@ disable-slash-command: true
 ## 4. Motion, Tactile Craft & Anti-Slop
 - **Animate with restraint**: Never animate high-frequency routine taps or keyboard actions; animate only to clarify spatial continuity, state transitions, or user feedback, and respect Reduced Motion for decorative loops.
 - **Interruptible springs & asymmetric timing**: Prefer interruptible `spring(...)` over rigid `tween` for interactive gestures/presses; keep routine UI transitions `150–250ms` (never `> 300ms`) with exits faster than enters, and never animate entrances from `scale = 0f` (start at `0.92f..0.95f` + alpha).
-- **GPU-only animation path**: Drive animated transforms and alpha inside `Modifier.graphicsLayer { ... }` so animation frames skip composition and layout.
+- **GPU-only animation path & `Canvas` over Lottie**: Drive animated transforms and alpha inside `Modifier.graphicsLayer { ... }` so animation frames skip composition and layout. Prefer `Canvas` + `Modifier.drawWithCache` + `graphicsLayer` over Lottie for simple/medium loops (flames, halos, rings, pulses — zero per-frame allocations, live theme tinting); **never run Lottie inside repeated `LazyColumn` rows**, reserving Lottie strictly for complex multi-layer animations (max 1 active on screen, paused under Reduced Motion).
 - **Tactile press craft**: Give interactive cards/buttons subtle press feedback (`~0.97f` scale + restrained haptics) without neon outer glows.
 - **Visual discipline & `DESIGN.md`**: Consult the repo's `DESIGN.md` SSOT when present; keep one unmistakable primary CTA per screen/sheet; prefer dimension-matched skeleton shimmers over bare centered spinners for content loads; prefer grouped surfaces or hairline dividers over uniform nested card walls.
-- **Missing or weak visual assets (PO approval first)**: Never ship placeholder boxes or improvised icons/art — propose a visual upgrade to the developer first (following `company-visual-craft` when available): Vector XML/`ImageVector` for UI icons (`<=32dp`), `image-generator` (Nano Banana) + optimized PNG (KMP Android+iOS) or WebP (Android-only) with zero embedded text or clinical anatomy for illustrations/medallions, and Lottie JSON / Compose `Canvas` for complex motion; preview before integrating.
+- **Missing or weak visual assets (PO approval first)**: Never ship placeholder boxes or improvised icons/art — propose a visual upgrade to the developer first (following `company-visual-craft` when available): Vector XML/`ImageVector` for UI icons (`<=32dp`) and minimal line/flat empty-state art, `image-generator` (Nano Banana) + optimized PNG (KMP Android+iOS, stepping down `--max-px` if `>250KB`) or WebP (Android-only) with zero embedded text or clinical anatomy for rich textured/editorial medallions & illustrations, and Compose `Canvas` (or Lottie JSON for complex multi-layer motion); preview before integrating.
