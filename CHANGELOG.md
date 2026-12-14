@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.2.10] - 2026-12-14
+
+### Fix `--warm-daemon` / `--no-hold` CLI Flag Parsing in `run_gradle_task.py`
+
+- **CLI Fix (`agents/scripts/run_gradle_task.py`)**:
+  - Registered `--warm-daemon` and `--no-hold` explicitly in `argparse.ArgumentParser` before `argparse.REMAINDER` so `python .agents/harness.py gradle --warm-daemon` parses cleanly when passed as the leading flag.
+- **CLI Regression Test (`agents/scripts/_gradle_device_selftest.py`)**:
+  - Added CLI `main()` parsing assertion for `--warm-daemon --no-hold`.
+
 ## [2.2.9] - 2026-12-14
 
 ### Auto-Exiting Windows `--warm-daemon` Keeper & Always-On Fast 2-Tier Build/Test Rules
