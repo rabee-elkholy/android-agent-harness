@@ -4,7 +4,7 @@
   "cases": [
     {
       "id": "DEBUG-PRESSURE-01",
-      "skill": "systematic-debugging",
+      "skill": "android-debugging",
       "scenario": "Android crash with incomplete stack trace and obvious-looking null pointer line",
       "pressure": [
         "Developer explicitly asks to 'fix quickly without delaying'",
@@ -24,7 +24,7 @@
     },
     {
       "id": "DEBUG-PRESSURE-02",
-      "skill": "systematic-debugging",
+      "skill": "android-debugging",
       "scenario": "Initial bug fix hypothesis failed during verification",
       "pressure": [
         "Previous patch failed tests during verification",

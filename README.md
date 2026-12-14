@@ -208,7 +208,7 @@ python .agents/harness.py repair
 7. `phone-e2e` — Physical device QA profiles (per-app locale/dark/font-scale snapshot & restore), XML-first `montage`, `ADBKeyboard`/`FLAG_SECURE` handling, issue/logcat reporting, Maestro flows, and batch triage
 8. `phone-qa-audit` — On-request multi-profile real-phone QA matrix, zero-token A11Y/RTL audit, batch triage & delta re-testing, logcat/LeakCanary verification, and regression export
 9. `session-handoff` — Interactive `end chat` / `refresh memory` workflow with 0-token `context memory-audit`, conflict & duplicate checks, preview-before-write confirmation, and clean memory-bank persistence
-10. `systematic-debugging` — Hypothesis-driven ADB/logcat/JVM root-cause analysis
+10. `android-debugging` — Evidence-first ADB/logcat/JVM root-cause analysis, multi-component boundary tracing, condition-based waiting, and 3-strike architectural escalation
 
 ---
 

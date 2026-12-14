@@ -1898,7 +1898,8 @@ def _replace_legacy_locked(repo: Path, kit: Path) -> dict:
                 continue
             if top_u == "skills" and len(parts_u) >= 3 and parts_u[2] in {
                 "android-harness", "brainstorming", "deliver", "efficient-context",
-                "git-pr-automator", "new-feature", "pm-tracker", "test-driven-development", "web-relay",
+                "git-pr-automator", "new-feature", "pm-tracker", "systematic-debugging",
+                "test-driven-development", "web-relay",
             }:
                 continue
             if top_u not in {"workflows", "rules", "skills"}:

@@ -17,14 +17,14 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
 **Delta Scope:** Skip for Q&A, docs, or companion-only edits. Scope tiers & gates strictly to **this task's delta** (never re-audit unrelated files). Never run raw `./gradlew`; use `python .agents/harness.py`:
 
 1. **Static gate (0 tokens):** `python .agents/harness.py check` (`--staged`/`--all`). Fix issues before compiling.
-2. **Compile & tests (0 tokens):** `python .agents/harness.py test --impacted` (or `test --all`, `compile`, `gradle <tasks...>` on shared/multi-module edits). Never declare done or review uncompiled code.
+2. **Compile & tests (0 tokens):** `python .agents/harness.py test --impacted` (or `test --all`/`compile`/`gradle <tasks>` on shared edits). **Fresh Evidence:** Never claim done/pass/fixed without fresh exit-0 output this turn (no "should pass", stale runs, or uncompiled code).
 3. **Parallel Quality Audit (after compile & tests pass):**
    - **Independent Diff Review** against `developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md` (pass delta paths + `git diff` summary):
      - `1-2` delta files: focused self-review.
      - `3-10` delta files: **mandatory** `research` subagent (1 reviewer, all 5 lenses — never self-review).
      - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
    - **Visual UI Check (Compose UI delta only):** Run AFTER compile/test & IN PARALLEL with `research` (never concurrently with Gradle `test`/`device`). Render `@Preview` PNGs (`android-ui list` -> `render --fqn <PreviewFqn>`, Light/Dark & RTL) and inspect via `read_file` (skip cleanly if `android-ui capabilities --json` is unavailable).
-4. **Fix, Re-verify & Device:** Fix `BLOCKER`/`MAJOR`, re-run `check` + `test --impacted`; re-render only changed `@Preview`s if fixes touched Compose; max 1 delta re-review pass if fixes touch 3+ files. Check `device status`; if connected, run `device install-start --build` + `debug` (never start emulator or fail disconnected).
+4. **Fix, Re-verify & Device:** Verify findings before patching `BLOCKER`/`MAJOR` (after 2 failed fixes on one bug, STOP & question architecture). Re-run `check` + `test --impacted` (+ changed `@Preview`s); max 1 re-review on 3+ fixed files. If `device status` connected, run `device install-start --build` + `debug` (never start emulator/fail disconnected).
 - **Extras (on request only — never run phone E2E unprompted):** `doctor` | `health` (Lint/Detekt) | `pre-commit --install` | `assemble` | `e2e` / `maestro` / `roborazzi` / `android-inspect`.
 - **Session handoff:** Update `.agents/project-context/HANDOFF.md` (and `current-status.md` on milestones) via `harness.py context memory-write` before ending a multi-step session.
 

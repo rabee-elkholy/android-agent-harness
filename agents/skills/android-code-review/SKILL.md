@@ -95,11 +95,21 @@ Distills the strict specialist review checklists into an on-demand reference wit
 
 - **Spec & Scope**: Verify every requested outcome / acceptance criterion is implemented cleanly with no stubbed `TODO`s or unapproved scope creep.
 - **Unit Test Hygiene (when `*Test.kt` files are added/modified)**:
-  - Meaningful behavioral assertions (no empty invocations or trivial `assertTrue(true)`).
-  - Use `kotlinx.coroutines.test.runTest` with injected `TestDispatcher` (no `Thread.sleep` or unmanaged `Dispatchers.Unconfined`).
-  - Test observable outputs/states rather than mocking the System Under Test (SUT) or verifying only private calls.
+  - **Name the Break**: Every test must catch a concrete behavioral bug or contract violation — reject change-detectors (asserting constant values or grepping source text instead of exercising behavior).
+  - **Independent Expected Values (No Mirror Assertions)**: Never compute expected outputs using the System Under Test's own helpers/builders; use hand-derived literals or fixtures.
+  - **Real Behavior & Complete Fake Payloads**: Test observable outputs/states rather than asserting on mocks themselves or verifying only private calls; fakes/mocks must mirror full real DTO/response shapes; keep test-only cleanup helpers in test utilities, never on production classes.
+  - Use `kotlinx.coroutines.test.runTest` with injected `TestDispatcher` (no `Thread.sleep`, arbitrary `delay`, or unmanaged `Dispatchers.Unconfined`).
   - Keep KMP `commonTest` free of JVM-only mocking frameworks (Mockito/MockK).
-  - Cover null/empty inputs, error states, and boundary conditions.
+  - **Mutation Check & Full-Suite Honesty**: Cover null/empty/error/boundary inputs so realistic production mutations fail at least one test; report every failing test observed in the suite by name (never omit pre-existing failures).
+
+---
+
+## Acting on Review Findings (Verify Before Fixing)
+
+- **Verify Before Implementing**: Check every review finding against actual code and callers (`python .agents/harness.py graph --blast-radius <path>`) before patching; never blindly apply invalid or out-of-context suggestions.
+- **Clarify Unclear Items First**: When multi-item feedback contains ambiguous items, clarify them before partially implementing related items.
+- **YAGNI Pushback**: If a reviewer requests a generic abstraction or unused feature, check callers first and push back with concrete codebase evidence.
+- **Technical Response Over Sycophancy**: State the fix or reasoned pushback with `file:line` or test proof rather than performative agreement.
 
 ---
 

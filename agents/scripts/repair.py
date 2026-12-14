@@ -277,6 +277,14 @@ def _repair_repository_locked(root: Path, kit_root: Path, *, force: bool = False
                     pruned_retired.add(lf.relative_to(root).as_posix())
             shutil.rmtree(legacy_dir, ignore_errors=True)
 
+    for retired_skill_name in ("systematic-debugging",):
+        retired_skill_dir = root / ".agents" / "skills" / retired_skill_name
+        if retired_skill_dir.is_dir() and not retired_skill_dir.is_symlink():
+            for lf in retired_skill_dir.rglob("*"):
+                if lf.is_file():
+                    pruned_retired.add(lf.relative_to(root).as_posix())
+            shutil.rmtree(retired_skill_dir, ignore_errors=True)
+
     wf_legacy_dir = root / ".agents" / "workflows"
     if wf_legacy_dir.is_dir():
         retired_wf_set = {
