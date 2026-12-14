@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.2.6] - 2026-12-14
+
+### SOLID, Reusability (Search-Before-Build / Rule of 3 vs YAGNI) & Data Scalability Guardrails
+
+- **Always-On Planning & Coding Rules (`agents/rules/harness-rules.md`, `<= 4,000 B` LF)**:
+  - Embedded explicit SOLID/DRY (`search before building`, `Rule of 3 vs YAGNI`) and Data Scalability (`bounded/paginated/indexed queries, no N+1`) directives directly in `harness-rules.md` so the model applies them while planning and writing code — not only at review time — while staying strictly under the `4,000 B` LF ceiling.
+- **High-Signal Code Review (`agents/skills/android-code-review/SKILL.md` v2.1.0)**:
+  - Added explicit **SOLID & Reusability** review criteria in Lens 2 (SRP/OCP/ISP/DIP, search existing helpers/DS primitives first, Rule of 3 vs YAGNI) and **Data & Query Scalability** criteria in Lens 3 (reject N+1 Room/network loops, unbounded list fetches missing `LIMIT`/pagination, unindexed hot Room filters, unbounded in-memory caches, and retried write/billing mutations missing `Idempotency-Key`).
+
 ## [2.2.5] - 2026-12-14
 
 ### Compose Motion Performance Hierarchy & Minimal-vs-Editorial Illustration Guardrails
