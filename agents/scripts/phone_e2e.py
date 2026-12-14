@@ -28,7 +28,7 @@ STATUSES = ("PASS", "FAIL", "BLOCKED", "SKIPPED")
 KEYS = {"BACK": "4", "ENTER": "66", "DEL": "67", "TAB": "61", "HOME": "3", "ESCAPE": "111", "APP_SWITCH": "187"}
 SAFE_TEXT = re.compile(r"[A-Za-z0-9 @._+\-]{1,256}")
 ISSUE_SEVERITIES = ("BLOCKER", "MAJOR", "MINOR")
-ISSUE_CATEGORIES = ("CRASH", "RTL", "LAYOUT", "A11Y", "FLOW", "LOGIC", "PERF")
+ISSUE_CATEGORIES = ("CRASH", "RTL", "LAYOUT", "A11Y", "FLOW", "LOGIC", "PERF", "UX", "GOAL")
 PROFILE_THEMES = ("light", "dark", "auto")
 PROFILE_HIGH_CONTRAST = ("on", "off")
 LOCALE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
@@ -1649,17 +1649,94 @@ def cmd_finish(repo: Path, args) -> dict:
     }
 
 
+def parse_gfxinfo_output(raw: str) -> dict:
+    """Parse `adb shell dumpsys gfxinfo <pkg> framestats` summary metrics deterministically."""
+    text = str(raw or "")
+    total_m = re.search(r"Total frames rendered:\s*(\d+)", text)
+    janky_m = re.search(r"Janky frames:\s*(\d+)\s*\(([0-9.]+)%\)", text)
+    p50_m = re.search(r"50th percentile:\s*([0-9.]+)ms", text)
+    p90_m = re.search(r"90th percentile:\s*([0-9.]+)ms", text)
+    p95_m = re.search(r"95th percentile:\s*([0-9.]+)ms", text)
+    p99_m = re.search(r"99th percentile:\s*([0-9.]+)ms", text)
+
+    total_frames = int(total_m.group(1)) if total_m else 0
+    janky_frames = int(janky_m.group(1)) if janky_m else 0
+    janky_pct = round(float(janky_m.group(2)), 2) if janky_m else 0.0
+    p50_ms = float(p50_m.group(1)) if p50_m else None
+    p90_ms = float(p90_m.group(1)) if p90_m else None
+    p95_ms = float(p95_m.group(1)) if p95_m else None
+    p99_ms = float(p99_m.group(1)) if p99_m else None
+
+    if total_frames <= 0:
+        return {
+            "status": "NO_FRAMES",
+            "total_frames": 0,
+            "janky_frames": 0,
+            "janky_pct": 0.0,
+            "p50_ms": p50_ms,
+            "p90_ms": p90_ms,
+            "p95_ms": p95_ms,
+            "p99_ms": p99_ms,
+            "jank_warning": False,
+        }
+
+    jank_warning = (janky_pct > 5.0) or (p95_ms is not None and p95_ms > 16.6)
+    return {
+        "status": "PERF_JANK_HIGH" if jank_warning else "OK",
+        "total_frames": total_frames,
+        "janky_frames": janky_frames,
+        "janky_pct": janky_pct,
+        "p50_ms": p50_ms,
+        "p90_ms": p90_ms,
+        "p95_ms": p95_ms,
+        "p99_ms": p99_ms,
+        "jank_warning": jank_warning,
+    }
+
+
+def cmd_perf(repo: Path, args) -> dict:
+    sub = args.subaction or "capture"
+    serial, info = _bound_device(repo, args.serial)
+    phone = Phone(serial, info["application_id"], info["target_user"])
+    if sub == "reset":
+        phone.call(["shell", "dumpsys", "gfxinfo", phone.package, "reset"], 15)
+        return {"status": "OK", "action": "reset", "package": phone.package, "serial": serial}
+
+    raw = phone.call(["shell", "dumpsys", "gfxinfo", phone.package, "framestats"], 20)
+    metrics = parse_gfxinfo_output(raw)
+    label = str(args.label or "screen").strip() or "screen"
+    metrics["label"] = label
+    metrics["package"] = phone.package
+    metrics["serial"] = serial
+
+    sid = _session_id(args)
+    spath = session_dir(repo, sid) / "session.json"
+    if spath.is_file():
+        session = read_json(spath)
+        captures = list(session.get("perf_captures") or [])
+        captures.append({"captured_at": utc_now(), **metrics})
+        session["perf_captures"] = captures[-60:]
+        _save(spath, session)
+
+    if getattr(args, "record_ledger", False):
+        import qa_ledger
+        qa_ledger.record_perf_baseline(repo, label, metrics)
+        metrics["ledger_recorded"] = True
+
+    return metrics
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
         choices=(
             "start", "profile", "observe", "tap", "type", "key", "swipe", "wait",
-            "restart", "screenshot", "montage", "add", "step", "result", "issue",
+            "restart", "screenshot", "montage", "perf", "add", "step", "result", "issue",
             "need-developer", "resume", "status", "finish",
         ),
     )
-    parser.add_argument("subaction", nargs="?", default=None, help="Subcommand for `profile` (set|restore|status)")
+    parser.add_argument("subaction", nargs="?", default=None, help="Subcommand for `profile` (set|restore|status) or `perf` (reset|capture)")
     parser.add_argument("--repo", type=Path, default=Path(os.environ.get("HARNESS_REPO") or Path(__file__).resolve().parents[2]))
     parser.add_argument("--session", default="default", help="E2E session name")
     parser.add_argument("--task-id", "--task", dest="task_id", default="")
@@ -1694,6 +1771,7 @@ def main(argv=None) -> int:
     parser.add_argument("--font-scale", dest="font_scale", help="profile set: system font_scale (0.85..2.0)")
     parser.add_argument("--high-contrast", dest="high_contrast", choices=PROFILE_HIGH_CONTRAST, help="profile set: high text contrast")
     parser.add_argument("--keep-profile", action="store_true", help="finish: keep active device QA profile without auto-restore")
+    parser.add_argument("--record-ledger", dest="record_ledger", action="store_true", help="perf capture: persist gfxinfo baseline into qa-ledger.json")
     parser.add_argument("--severity", choices=ISSUE_SEVERITIES, help="issue: defect severity")
     parser.add_argument("--category", choices=ISSUE_CATEGORIES, help="issue: defect category")
     parser.add_argument("--repro", help="issue: reproduction steps")
@@ -1706,6 +1784,9 @@ def main(argv=None) -> int:
     if args.action == "profile":
         if args.subaction not in (None, "set", "restore", "status"):
             parser.error(f"profile subcommand must be set, restore, or status (got '{args.subaction}')")
+    elif args.action == "perf":
+        if args.subaction not in (None, "reset", "capture"):
+            parser.error(f"perf subcommand must be reset or capture (got '{args.subaction}')")
     elif args.subaction is not None:
         parser.error(f"unexpected positional argument '{args.subaction}' for action '{args.action}'")
 
@@ -1742,6 +1823,7 @@ def main(argv=None) -> int:
         "restart": cmd_restart,
         "screenshot": cmd_screenshot,
         "montage": cmd_montage,
+        "perf": cmd_perf,
         "add": cmd_add,
         "step": cmd_step,
         "result": cmd_step,

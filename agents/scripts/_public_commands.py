@@ -11,6 +11,7 @@ PUBLIC_COMMANDS: tuple[tuple[str, str], ...] = (
     ("device", "Physical device / emulator / iOS Simulator install, start, status, uninstall"),
     ("debug", "Stateless ADB logcat, crash capture, and live debugging tools"),
     ("e2e", "Autonomous phone E2E flow runner over ADB/UIAutomator"),
+    ("qa", "Feature QA dossier packer, persistent impact-aware test ledger, UX review & dual reports"),
     ("maestro", "Maestro YAML flow discovery and runner"),
     ("android-ui", "Headless Android UI / Compose preview screenshot renderer"),
     ("android-inspect", "Indexed Kotlin symbol inspector and official docs search"),

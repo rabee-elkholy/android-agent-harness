@@ -66,3 +66,58 @@ Run the full 4-profile matrix by default (or the developer-selected subset). `e2
 2. Present the consolidated defect list (`BLOCKER` -> `MAJOR` -> `MINOR`) to the developer for confirmation before filing tickets in the project's configured issue tracker.
 3. After developer sign-off, fix `BLOCKER`/`MAJOR` defects as a focused batch, then re-verify only the failed scenarios before closing their tickets.
 4. On follow-up QA passes, inspect `git diff` across the primary repo and any configured companion workspaces to avoid re-running manual E2E scenarios for untouched code; run exported `.maestro/*.yaml` flows for fast regressions and record the verified scope + commit hash in `.agents/project-context/HANDOFF.md` (and `current-status.md` on milestone completion).
+
+---
+
+## 7. Deep Senior QA + UX Reviewer Mode (Full-App / Feature `/goal` Audit)
+
+Use this mode when the developer asks for a **deep, human-like full-app or feature QA + UI/UX audit**, branching edge-case coverage, screen goal-fulfillment critique, or persistent impact-tracked QA across multiple chats:
+
+### Phase 1 — Understand the Product & Screen Goals Before Touching the Phone (`qa pack`)
+1. Discover features, screens, ViewModels, and visual design studio references:
+   `python .agents/harness.py qa pack --list-features --json`
+2. Pack each target feature into a self-contained dossier (pass `--with-repomix` if `repomix` is installed and raw XML compression is desired):
+   `python .agents/harness.py qa pack --feature <name> --json`
+3. Read the generated `.agents/state/qa/packs/<name>.md` via `read_file` to understand:
+   - What **user goal** each screen is designed to accomplish (`screen_goal`),
+   - All `UiState` / `UiIntent` / `UiEffect` contracts, dialogs, sheets, and EN/AR copy,
+   - Companion backend endpoints and matching visual design mocks (e.g., `curafit-design-studio/`).
+
+### Phase 2 — Persistent Impact-Aware QA Planning (`qa plan` — 0 LLM Tokens)
+1. Query the persistent ledger (`.agents/project-context/qa-ledger.json`):
+   `python .agents/harness.py qa plan --feature <name> --include-ux --json`
+2. **Never re-run `skip_verified` cases** — those already passed and zero covered files or 1-hop graph dependencies changed!
+3. For every `uncovered_screen`, design a comprehensive **branching Test Matrix** covering:
+   - `GOAL` (does a first-time user achieve the screen's core purpose smoothly?),
+   - `HAPPY`, `EDGE` (empty/max/Arabic-Indic numerals/rapid double-tap), `INTERRUPTION` (`BACK` mid-load, `HOME` resume, `e2e restart` process death),
+   - `ERROR` (offline/retry/402/409/422), `CROSS_TAB` (mutation in Screen A reflected in Screen B), `ROLE` (free/trial/pro/persona), `RTL`, `DARK`, `A11Y`, `PERF`, and `UX`.
+4. Bulk-register the designed cases in one command:
+   `python .agents/harness.py qa import --file <cases.json> --json`
+
+### Phase 3 — Sequential Live Phone Execution, `e2e perf` & Immediate Persistence
+1. Execute each `must_run` case sequentially over ADB (`e2e observe/tap/type/swipe/key/restart`).
+2. On scrollable or animation-heavy screens, measure frame smoothness quantitatively:
+   - `python .agents/harness.py e2e perf reset`
+   - Scroll/interact naturally on the screen
+   - `python .agents/harness.py e2e perf capture --session qa-audit --label <screen> --record-ledger`
+3. **Persist every verdict immediately** via `qa record` (snapshots exact file + 1-hop dependency SHA-256 hashes so progress survives compactions or multi-chat splits):
+   `python .agents/harness.py qa record --id <QA-ID> --status PASS|FAIL|BLOCKED|SKIPPED --observed "..." --session qa-audit`
+4. Log confirmed defects with `e2e issue` (categories include `UX` and `GOAL` alongside `CRASH|RTL|LAYOUT|A11Y|FLOW|LOGIC|PERF`).
+
+### Phase 4 — Independent Dual Judge (Goal-Fulfillment + 7-Axis UI/UX Critique)
+1. Generate `e2e montage --session qa-audit` and dispatch a read-only `research` subagent per screen/montage (also consulting local `uxui-principles` if available) with the screen's `screen_goal` and design reference.
+2. Score each screen (`1..10`) across **7 UX Ergonomics Axes**:
+   - `hierarchy` (Visual calm, scannability, cognitive load)
+   - `thumb_and_friction` (One-hand thumb reach, primary CTA clarity, unnecessary taps)
+   - `spacing_alignment` (Padding rhythm, card balance, visual grouping)
+   - `contrast_glass` (Light/Dark legibility over glass/surfaces)
+   - `rtl_arabic` (Natural Arabic copy, RTL mirroring, numeral/unit clarity)
+   - `feedback_recovery` (Loading/empty/error clarity and safe recovery)
+   - `consistency` (Alignment with design system & sibling screens)
+3. Explicitly answer `goal_fulfilled` (`YES | PARTIAL | NO`) and persist the critique:
+   `python .agents/harness.py qa ux-record --screen <Screen> --feature <name> --goal "..." --goal-fulfilled YES|PARTIAL|NO --score <1..10> --axes-json '{...}' --strengths "..." --pain-points "..." --recommendations "..." --files <screen.kt> --montage <path>`
+
+### Phase 5 — Executive Dual Report & Regression Export
+1. Generate the consolidated dual-part Markdown report:
+   `python .agents/harness.py qa report --feature <name> [--out <path>] --json`
+2. Finish the E2E session (`e2e finish --session qa-audit`) to auto-restore phone settings and scan Logcat/LeakCanary, then offer `maestro export-e2e --session qa-audit`.

@@ -18,7 +18,7 @@ Android Agent Harness v2 separates **security and deterministic static/Gradle ve
 4. **Stateless Deterministic CLI (`agents/harness.py` & `harness_cli.py`)**:
    - `check` (`preflight_check.py`): empty-diff fast path, `TEST_ONLY` cache, `fast_kt_lint.py` (Kotlin/Compose lint, God File checks), `check_strings.py` (Arabic/English parity), `room_guard.py`, `exported_component_guard.py`, `architecture_drift.py`, and KMP `commonMain` purity.
    - `compile` / `assemble` (`run_gradle_task.py`) and `test` (`run_tests_gate.py --impacted`): serialized Gradle execution with structured error/regression extraction.
-   - `device` (`run_device.py`), `debug` (`debug_device.py`), `e2e` (`phone_e2e.py`), `maestro`, `roborazzi`, `android-ui`, `android-inspect`, `graph`, `symbol`, `context`, `dep-inspect`, `health`, `workspace`, `baseline`.
+   - `device` (`run_device.py`), `debug` (`debug_device.py`), `e2e` (`phone_e2e.py`, incl. `perf` `gfxinfo`), `qa` (`qa_ledger.py`: feature QA dossier packer + optional `repomix`, persistent impact-aware `qa-ledger.json`, 7-axis UX critique & dual reports), `maestro`, `roborazzi`, `android-ui`, `android-inspect`, `graph`, `symbol`, `context`, `dep-inspect`, `health`, `workspace`, `baseline`.
    - `pre-commit` (`lifecycle.py`): optional `.git/hooks/pre-commit` runner executing `harness.py check --staged`.
 
 ## 2. Lifecycle & Ownership (`ownership-v2.json`)

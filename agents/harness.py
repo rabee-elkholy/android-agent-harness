@@ -22,6 +22,7 @@ SCRIPT_MAP: dict[str, str] = {
     "device": "run_device.py",
     "debug": "debug_device.py",
     "e2e": "phone_e2e.py",
+    "qa": "qa_ledger.py",
     "maestro": "maestro_bridge.py",
     "android-ui": "android_ui.py",
     "android-inspect": "android_inspect.py",

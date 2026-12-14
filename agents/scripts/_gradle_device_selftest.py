@@ -874,6 +874,39 @@ class GradleAndDeviceTests(unittest.TestCase):
             with self.assertRaises(phone_e2e.ValidationError):
                 maestro_bridge.cmd_init(repo, type("A", (), {"force": False, "with_ci": True})())
 
+    def test_18_phone_e2e_perf_gfxinfo_parser(self) -> None:
+        smooth = (
+            "Total frames rendered: 240\n"
+            "Janky frames: 4 (1.67%)\n"
+            "50th percentile: 6ms\n"
+            "90th percentile: 9ms\n"
+            "95th percentile: 11ms\n"
+            "99th percentile: 15ms\n"
+        )
+        ok = phone_e2e.parse_gfxinfo_output(smooth)
+        self.assertEqual(ok["status"], "OK")
+        self.assertEqual(ok["total_frames"], 240)
+        self.assertEqual(ok["janky_frames"], 4)
+        self.assertAlmostEqual(ok["janky_pct"], 1.67)
+        self.assertEqual(ok["p95_ms"], 11.0)
+        self.assertFalse(ok["jank_warning"])
+
+        janky = (
+            "Total frames rendered: 120\n"
+            "Janky frames: 18 (15.00%)\n"
+            "50th percentile: 10ms\n"
+            "90th percentile: 22ms\n"
+            "95th percentile: 28ms\n"
+            "99th percentile: 44ms\n"
+        )
+        bad = phone_e2e.parse_gfxinfo_output(janky)
+        self.assertEqual(bad["status"], "PERF_JANK_HIGH")
+        self.assertTrue(bad["jank_warning"])
+
+        empty = phone_e2e.parse_gfxinfo_output("No frames rendered")
+        self.assertEqual(empty["status"], "NO_FRAMES")
+        self.assertFalse(empty["jank_warning"])
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

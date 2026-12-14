@@ -139,6 +139,7 @@ USER_OWNED_AGENTS_EXACT = frozenset({
     ".agents/project-context/current-status.md",
     ".agents/project-context/decision-log.md",
     ".agents/project-context/custom-lint-rules.json",
+    ".agents/project-context/qa-ledger.json",
     ".agents/project-context/roborazzi-matrix.json",
     ".agents/project-context/roborazzi-preview-template.kt.txt",
 })

@@ -175,7 +175,13 @@ python .agents/harness.py debug logs --lines 200
 python .agents/harness.py e2e profile set --locale ar --theme dark --font-scale 1.5
 python .agents/harness.py e2e observe --screenshot --label home
 python .agents/harness.py e2e montage --session qa-audit
+python .agents/harness.py e2e perf reset
+python .agents/harness.py e2e perf capture --session qa-audit --label home --record-ledger
 python .agents/harness.py e2e finish --session qa-audit
+python .agents/harness.py qa pack --list-features --json
+python .agents/harness.py qa pack --feature workout --json
+python .agents/harness.py qa plan --feature workout --include-ux --json
+python .agents/harness.py qa report --json
 python .agents/harness.py maestro init
 python .agents/harness.py maestro install-help
 python .agents/harness.py maestro export-e2e --session qa-audit

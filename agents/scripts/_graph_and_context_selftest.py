@@ -472,6 +472,114 @@ class GraphAndContextTests(unittest.TestCase):
             )
             self.assertIn("Squash-merged architecture rule", session_start_context.build_session_message(repo))
 
+    def test_12_qa_ledger_pack_impact_plan_ux_and_report(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import qa_ledger
+
+        def _run_qa(argv: list[str]) -> dict:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = qa_ledger.main(argv)
+            self.assertEqual(rc, 0, buf.getvalue())
+            return json.loads(buf.getvalue())
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_multi_module_repo(Path(tmp))
+            # 1. Pack list-features & feature dossier
+            listed = _run_qa(["pack", "--repo", str(repo), "--list-features", "--json"])
+            self.assertGreaterEqual(listed["features_count"], 1)
+            feat_name = listed["features"][0]["feature"]
+
+            packed = _run_qa(["pack", "--repo", str(repo), "--feature", feat_name, "--json"])
+            self.assertTrue(Path(packed["pack_file"]).is_file())
+            pack_text = Path(packed["pack_file"]).read_text(encoding="utf-8")
+            self.assertIn("HomeViewModel", pack_text)
+            self.assertIn("HomeScreen", pack_text)
+
+            # 2. Bulk import cases & record PASS + FAIL
+            cases_file = repo / "cases.json"
+            cases_file.write_text(
+                json.dumps([
+                    {
+                        "id": "QA-HOME-001",
+                        "feature": feat_name,
+                        "screen": "HomeScreen",
+                        "title": "Home loads user data cleanly",
+                        "screen_goal": "Let user view personalized home summary",
+                        "category": "GOAL",
+                        "covered_files": [
+                            "app/src/main/kotlin/demo/HomeScreen.kt",
+                            "app/src/main/kotlin/demo/HomeViewModel.kt",
+                        ],
+                    },
+                    {
+                        "id": "QA-HOME-002",
+                        "feature": feat_name,
+                        "screen": "HomeScreen",
+                        "title": "Offline retry recovers cleanly",
+                        "screen_goal": "Let user recover from offline error",
+                        "category": "ERROR",
+                        "covered_files": ["app/src/main/kotlin/demo/HomeScreen.kt"],
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            imp = _run_qa(["import", "--repo", str(repo), "--file", str(cases_file), "--json"])
+            self.assertEqual(imp["imported_count"], 2)
+
+            rec_pass = _run_qa(["record", "--repo", str(repo), "--id", "QA-HOME-001", "--status", "PASS", "--observed", "Loaded OK", "--json"])
+            self.assertGreaterEqual(rec_pass["direct_files_hashed"], 2)
+            self.assertGreaterEqual(rec_pass["dependency_files_hashed"], 1)
+            _run_qa(["record", "--repo", str(repo), "--id", "QA-HOME-002", "--status", "FAIL", "--observed", "Spinner stuck", "--issue", "ISS-9", "--json"])
+
+            # 3. Plan with unchanged code -> QA-HOME-001 SKIP_VERIFIED, QA-HOME-002 FAILED_PREVIOUSLY
+            plan1 = _run_qa(["plan", "--repo", str(repo), "--include-ux", "--json"])
+            self.assertEqual([c["id"] for c in plan1["skip_verified"]], ["QA-HOME-001"])
+            self.assertEqual([(c["id"], c["reason"]) for c in plan1["must_run"]], [("QA-HOME-002", "FAILED_PREVIOUSLY")])
+
+            # 4. Edit transitive dependency (UserRepository.kt) -> QA-HOME-001 becomes IMPACTED_BY_DEPENDENCY
+            user_repo = repo / "core" / "data" / "src" / "main" / "kotlin" / "demo" / "UserRepository.kt"
+            user_repo.write_text(
+                'package demo\n\nclass UserRepository {\n    fun fetch(): String {\n        return "v2"\n    }\n}\n',
+                encoding="utf-8",
+            )
+            plan2 = _run_qa(["plan", "--repo", str(repo), "--json"])
+            by_id2 = {c["id"]: c for c in plan2["must_run"]}
+            self.assertEqual(by_id2["QA-HOME-001"]["reason"], "IMPACTED_BY_DEPENDENCY")
+            self.assertIn("core/data/src/main/kotlin/demo/UserRepository.kt", by_id2["QA-HOME-001"]["changed_files"])
+
+            # 5. Re-record PASS, then edit HomeScreen.kt directly -> IMPACTED_BY_CODE_CHANGE
+            _run_qa(["record", "--repo", str(repo), "--id", "QA-HOME-001", "--status", "PASS", "--observed", "Verified v2", "--json"])
+            home_scr = repo / "app" / "src" / "main" / "kotlin" / "demo" / "HomeScreen.kt"
+            home_scr.write_text(
+                "package demo\n\nfun HomeScreen(vm: HomeViewModel) {\n    vm.load()\n    // ui tweak\n}\n",
+                encoding="utf-8",
+            )
+            plan3 = _run_qa(["plan", "--repo", str(repo), "--json"])
+            by_id3 = {c["id"]: c for c in plan3["must_run"]}
+            self.assertEqual(by_id3["QA-HOME-001"]["reason"], "IMPACTED_BY_CODE_CHANGE")
+
+            # 6. UX review + dual report
+            _run_qa([
+                "ux-record", "--repo", str(repo),
+                "--screen", "HomeScreen", "--feature", feat_name,
+                "--goal", "Show daily summary clearly", "--goal-fulfilled", "YES",
+                "--score", "8.5",
+                "--axes-json", '{"hierarchy":9,"thumb_and_friction":8,"rtl_arabic":9}',
+                "--strengths", "Calm visual hierarchy",
+                "--pain-points", "Secondary CTA small",
+                "--recommendations", "Enlarge retry button to 48dp",
+                "--files", "app/src/main/kotlin/demo/HomeScreen.kt",
+                "--json",
+            ])
+            rep = _run_qa(["report", "--repo", str(repo), "--json"])
+            rep_md = Path(rep["report_file"]).read_text(encoding="utf-8")
+            self.assertIn("## Part 1 — Functional & Technical QA Findings", rep_md)
+            self.assertIn("## Part 2 — Screen Goal-Fulfillment & UI/UX Ergonomics Review", rep_md)
+            self.assertIn("QA-HOME-002", rep_md)
+            self.assertIn("8.5/10", rep_md)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)

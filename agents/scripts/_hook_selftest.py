@@ -1083,6 +1083,14 @@ class PreToolSafetyTests(unittest.TestCase):
             )
             self.assertEqual(bad_br["decision"], "BLOCK", bad_br)
 
+            ok_qa = pts.check_write_safety(
+                repo,
+                ".agents/project-context/qa-ledger.json",
+                tool_name="write_to_file",
+                content='{"schema_version": 1, "cases": {}}\n',
+            )
+            self.assertEqual(ok_qa["decision"], "ALLOW", ok_qa)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)
