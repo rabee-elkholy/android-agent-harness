@@ -1,7 +1,7 @@
 ---
 name: compose-inspector
 description: Governs Jetpack Compose UI state hoisting, stability contracts (`@Immutable`/`@Stable`), recomposition safety, RTL/accessibility support, and component modularity (`GOD_FILE` guard). Don't use for pure backend, Gradle, or non-UI database tasks.
-version: 2.1.0
+version: 2.2.0
 kernel-major: 2
 disable-slash-command: true
 ---
@@ -29,3 +29,4 @@ disable-slash-command: true
 - **GPU-only animation path**: Drive animated transforms and alpha inside `Modifier.graphicsLayer { ... }` so animation frames skip composition and layout.
 - **Tactile press craft**: Give interactive cards/buttons subtle press feedback (`~0.97f` scale + restrained haptics) without neon outer glows.
 - **Visual discipline & `DESIGN.md`**: Consult the repo's `DESIGN.md` SSOT when present; keep one unmistakable primary CTA per screen/sheet; prefer dimension-matched skeleton shimmers over bare centered spinners for content loads; prefer grouped surfaces or hairline dividers over uniform nested card walls.
+- **Missing or weak visual assets (PO approval first)**: Never ship placeholder boxes or improvised icons/art — propose a visual upgrade to the developer first (following `company-visual-craft` when available): Vector XML/`ImageVector` for UI icons (`<=32dp`), `image-generator` (Nano Banana) + optimized PNG (KMP Android+iOS) or WebP (Android-only) with zero embedded text or clinical anatomy for illustrations/medallions, and Lottie JSON / Compose `Canvas` for complex motion; preview before integrating.

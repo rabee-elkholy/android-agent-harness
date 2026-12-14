@@ -1,7 +1,7 @@
 ---
 name: phone-qa-audit
 description: On-request Senior QA & UI/UX Reviewer for connected Android devices — full-app or feature exploratory testing, branching edge-case matrices, screen goal-fulfillment & 7-axis UI/UX design critique, dumpsys gfxinfo frame smoothness, locale/dark/font-scale/A11Y audits, and persistent impact-aware QA ledger (harness.py qa pack/plan/import/record/ux-record/report). Never auto-run in the default delivery pipeline.
-version: 2.2.2
+version: 2.2.4
 kernel-major: 2
 ---
 
@@ -130,4 +130,4 @@ Use this mode when the developer asks for a **deep, human-like full-app or featu
 ### Phase 5 — Executive Dual Report & Regression Export
 1. Generate the consolidated dual-part Markdown report:
    `python .agents/harness.py qa report --feature <name> [--out <path>] --json`
-2. Finish the E2E session (`e2e finish --session qa-audit`) to auto-restore phone settings and scan Logcat/LeakCanary, then offer `maestro export-e2e --session qa-audit`.
+2. Finish the E2E session (`e2e finish --session qa-audit`) to auto-restore phone settings and scan Logcat/LeakCanary, then offer `maestro export-e2e --session qa-audit`. If the Phase 4 UX Judge flags missing or visually weak icons, illustrations, medallions, or empty states, include a PO-approval visual upgrade proposal (via `company-visual-craft`) in the report rather than generating assets unprompted.
