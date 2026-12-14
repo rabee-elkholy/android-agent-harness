@@ -25,7 +25,7 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
      - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
    - **Visual UI Check (Compose UI delta only):** Run AFTER compile/test & IN PARALLEL with `research` (never concurrently with Gradle `test`/`device`). Render `@Preview` PNGs (`android-ui list` -> `render --fqn <PreviewFqn>`, Light/Dark & RTL) and inspect via `read_file` (skip cleanly if `android-ui capabilities --json` is unavailable).
 4. **Fix, Re-verify & Device:** Verify findings before patching `BLOCKER`/`MAJOR` (after 2 failed fixes on one bug, STOP & question architecture). Re-run `check` + `test --impacted` (+ changed `@Preview`s); max 1 re-review on 3+ fixed files. If `device status` connected, run `device install-start --build` + `debug` (never start emulator/fail disconnected).
-- **Extras (on request only — never run phone E2E unprompted):** `doctor` | `health` (Lint/Detekt) | `pre-commit --install` | `assemble` | `e2e` / `maestro` / `roborazzi` / `android-inspect`.
+- **Extras (on request only — never run phone E2E unprompted):** `doctor` | `health` (Lint/Detekt) | `pre-commit --install` | `assemble` | `qa` / `e2e` / `maestro` / `roborazzi` / `android-inspect`.
 - **Session handoff:** Update `.agents/project-context/HANDOFF.md` (and `current-status.md` on milestones) via `harness.py context memory-write` before ending a multi-step session.
 
 ## Strict Code & Security Rules

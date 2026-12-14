@@ -580,6 +580,79 @@ class GraphAndContextTests(unittest.TestCase):
             self.assertIn("QA-HOME-002", rep_md)
             self.assertIn("8.5/10", rep_md)
 
+    def test_13_qa_ledger_edge_cases_filtering_fresh_sync_unbound_deleted_remove(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import qa_ledger
+
+        def _run_qa(argv: list[str]) -> dict:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = qa_ledger.main(argv)
+            self.assertEqual(rc, 0, buf.getvalue())
+            return json.loads(buf.getvalue())
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_multi_module_repo(Path(tmp))
+            app_kt = repo / "app" / "src" / "main" / "kotlin" / "demo"
+            # Previews and component helpers must NOT pollute screens/uncovered_screens
+            (app_kt / "HomePreviews.kt").write_text(
+                "package demo\n\n@Preview\nfun HomePreviews() {}\n",
+                encoding="utf-8",
+            )
+            (app_kt / "HomeComponents.kt").write_text(
+                "package demo\n\n@Composable\nfun HomeComponents() {}\n",
+                encoding="utf-8",
+            )
+            engine = GraphEngine(repo)
+            engine.sync(force_full=True)
+            engine.save_cache()
+
+            listed = _run_qa(["pack", "--repo", str(repo), "--list-features", "--json"])
+            all_screens = [s for f in listed["features"] for s in f["screens"]]
+            self.assertIn("HomeScreen", all_screens)
+            self.assertNotIn("HomePreviews", all_screens)
+            self.assertNotIn("HomeComponents", all_screens)
+
+            # Brand-new screen added AFTER cache save must be detected by fresh incremental sync
+            (app_kt / "SettingsScreen.kt").write_text(
+                "package demo\n\n@Composable\nfun SettingsScreen() {}\n",
+                encoding="utf-8",
+            )
+            plan_new = _run_qa(["plan", "--repo", str(repo), "--json"])
+            uncovered = [u["screen"] for u in plan_new["uncovered_screens"]]
+            self.assertIn("SettingsScreen", uncovered)
+
+            # Case with nonexistent typo file must NOT become SKIP_VERIFIED -> UNBOUND_COVERAGE
+            added_typo = _run_qa([
+                "add", "--repo", str(repo), "--id", "QA-TYPO-001",
+                "--feature", "app", "--screen", "HomeScreen", "--title", "Typo path",
+                "--files", "app/src/main/kotlin/demo/DoesNotExist.kt", "--json",
+            ])
+            self.assertIn("app/src/main/kotlin/demo/DoesNotExist.kt", added_typo["missing_files"])
+            _run_qa(["record", "--repo", str(repo), "--id", "QA-TYPO-001", "--status", "PASS", "--observed", "ok", "--json"])
+            plan_typo = _run_qa(["plan", "--repo", str(repo), "--json"])
+            by_id = {c["id"]: c for c in plan_typo["must_run"]}
+            self.assertEqual(by_id["QA-TYPO-001"]["reason"], "UNBOUND_COVERAGE")
+
+            # Deleting a previously hashed covered file -> IMPACTED_BY_DELETED_FILE
+            _run_qa([
+                "add", "--repo", str(repo), "--id", "QA-SET-001",
+                "--feature", "app", "--screen", "SettingsScreen", "--title", "Settings opens",
+                "--files", "app/src/main/kotlin/demo/SettingsScreen.kt", "--json",
+            ])
+            _run_qa(["record", "--repo", str(repo), "--id", "QA-SET-001", "--status", "PASS", "--observed", "ok", "--json"])
+            (app_kt / "SettingsScreen.kt").unlink()
+            plan_del = _run_qa(["plan", "--repo", str(repo), "--json"])
+            by_id_del = {c["id"]: c for c in plan_del["must_run"]}
+            self.assertEqual(by_id_del["QA-SET-001"]["reason"], "IMPACTED_BY_DELETED_FILE")
+
+            # qa remove cleanly deletes retired case
+            rm = _run_qa(["remove", "--repo", str(repo), "--id", "QA-SET-001", "--json"])
+            self.assertEqual(rm["removed_cases"], ["QA-SET-001"])
+            st = _run_qa(["status", "--repo", str(repo), "--json"])
+            self.assertEqual(st["total_cases"], 1)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)

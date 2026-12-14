@@ -1,13 +1,17 @@
 ---
 name: phone-qa-audit
-description: On-request real-phone QA & regression audit across locale, dark mode, font scale, accessibility, and logcat/LeakCanary diagnostics on a connected physical Android device. Never auto-run in the default delivery pipeline.
-version: 2.0.0
+description: On-request Senior QA & UI/UX Reviewer for connected Android devices — full-app or feature exploratory testing, branching edge-case matrices, screen goal-fulfillment & 7-axis UI/UX design critique, dumpsys gfxinfo frame smoothness, locale/dark/font-scale/A11Y audits, and persistent impact-aware QA ledger (harness.py qa pack/plan/import/record/ux-record/report). Never auto-run in the default delivery pipeline.
+version: 2.2.1
 kernel-major: 2
 ---
 
 # Real-Phone QA & Regression Audit (`/phone-qa-audit`)
 
-Run strictly on demand when the developer asks for real-phone QA, RTL/dark-mode/font-scale testing, or a pre-release device audit. Never auto-run inside the default delivery pipeline, and never rebuild unnecessarily if the target APK is already installed.
+Run strictly on demand when the developer asks for real-phone QA, RTL/dark-mode/font-scale testing, full-app/feature exploratory testing, UI/UX design critique, or a pre-release device audit. Never auto-run inside the default delivery pipeline, and never rebuild unnecessarily if the target APK is already installed.
+
+## Automatic Mode Selection (No Explicit CLI Instructions Needed)
+- **Quick Delta Mode (Sections 1–6):** Use for a quick smoke/RTL/dark check on a small change or single screen.
+- **Deep Senior QA + UX Reviewer Mode (Section 7 — Automatic):** Automatically activate whenever the developer asks to test like a real QA tester, audit a full feature or app, cover all edge cases, critique UI/UX comfort/design, or check whether screens fulfill their goal. Execute the full 5-phase `qa pack` -> `qa plan` -> `qa import` -> `e2e`/`e2e perf`/`qa record` -> 7-axis UX `research` judge (`qa ux-record`) -> `qa report` workflow automatically without waiting for the developer to name individual commands.
 
 ## 1. Orchestrator-Native Token-Saving Protocol (Default)
 - **XML-first navigation (0 vision tokens):** Run `e2e observe` **without `--screenshot`** during navigation, typing, scrolling, and wait steps. Rely on `elements`, `ui_hash`/`ui_changed`/`ui_freeze_hint`, and zero-token `a11y_warnings` (`SMALL_TOUCH_TARGET`, `MISSING_A11Y_LABEL`, `BOUNDS_ANOMALY`, `TEXT_OVERLAP`, `UNTRANSLATED_TEXT`, `EMPTY_UI_TREE`).

@@ -59,12 +59,28 @@ UX_AXES = (
 GOAL_FULFILLED_VALUES = ("YES", "PARTIAL", "NO")
 REASON_PRIORITY = {
     "FAILED_PREVIOUSLY": 0,
+    "IMPACTED_BY_DELETED_FILE": 1,
     "IMPACTED_BY_CODE_CHANGE": 1,
     "IMPACTED_BY_COMPANION": 2,
     "IMPACTED_BY_DEPENDENCY": 3,
-    "NEVER_RUN": 4,
-    "BLOCKED_PREVIOUSLY": 5,
+    "UNBOUND_COVERAGE": 4,
+    "NEVER_RUN": 5,
+    "BLOCKED_PREVIOUSLY": 6,
 }
+_SCREEN_SUFFIXES = (
+    "Screen", "Activity", "Fragment", "BottomSheet", "Sheet", "Dialog", "Modal", "Overlay",
+)
+_NON_SCREEN_SUFFIXES = (
+    "Preview", "Previews", "Components", "Sections", "GroupedRow", "Row", "Card", "Model",
+    "Copy", "Localizer", "State", "Node", "Element", "Holder", "Bridge", "Delegate",
+    "Provider", "Factory", "Mapper", "Helper", "Util", "Catalog", "Bundle", "Handler",
+    "Receiver", "Intent", "Effect", "Body", "DockAndTimer", "SharedComponents", "Tile",
+)
+_COMPANION_SKIP_SEGMENTS = (
+    "node_modules/", ".git/", "dist/", "build/", "tests/", "test/", "__tests__/",
+    "scripts/audit/", "scripts/quality/",
+)
+_COMPANION_PREFERRED_PREFIXES = ("server/", "src/", "api/", "routes/", "handlers/", "contracts/")
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9._-]+")
 _CONTRACT_HINT_RE = re.compile(
     r"\b(?:data\s+class|sealed\s+(?:interface|class)|enum\s+class|interface|class)\s+"
@@ -233,6 +249,45 @@ def _find_design_studio_files(repo: Path) -> list[str]:
     return matches
 
 
+def _load_fresh_graph(repo: Path) -> GraphEngine:
+    engine = GraphEngine(repo)
+    engine.load_cache()
+    engine.sync(persist=False)
+    return engine
+
+
+def _is_qa_testable_screen(node: Any) -> bool:
+    fp = _norm_rel(getattr(node, "file_path", "") or "")
+    name = str(getattr(node, "name", "") or "").strip()
+    ntype = str(getattr(node, "type", "") or "")
+    if not name or not fp:
+        return False
+    low_fp = f"/{fp.lower()}"
+    if "/iosmain/" in low_fp or "/iosapp/" in low_fp or fp.lower().endswith(".swift"):
+        return False
+    if ntype == EntityType.XML_LAYOUT.value:
+        base = Path(fp).stem.lower()
+        return not base.startswith(("item_", "row_", "view_", "include_"))
+    if ntype != EntityType.SCREEN.value:
+        return False
+    if any(name.endswith(bad) for bad in _NON_SCREEN_SUFFIXES):
+        return False
+    if "/core/designsystem/" in low_fp and not name.endswith(("Dialog", "Sheet", "BottomSheet", "Screen")):
+        return False
+    return name == "App" or any(name.endswith(ok) for ok in _SCREEN_SUFFIXES)
+
+
+def _missing_covered_files(repo: Path, covered_files: list[str], companions: dict[str, Path]) -> list[str]:
+    missing: list[str] = []
+    for rel in covered_files:
+        norm = _norm_rel(rel)
+        if not norm:
+            continue
+        if not _hash_entry_path(repo, norm, companions):
+            missing.append(norm)
+    return sorted(set(missing))
+
+
 def _discover_features_and_screens(repo: Path, engine: GraphEngine) -> dict[str, dict[str, Any]]:
     engine.ensure_loaded()
     features: dict[str, dict[str, Any]] = {}
@@ -267,11 +322,11 @@ def _discover_features_and_screens(repo: Path, engine: GraphEngine) -> dict[str,
             },
         )
         bucket["files"].add(fp)
-        if node.type in (EntityType.SCREEN.value, EntityType.XML_LAYOUT.value):
+        if _is_qa_testable_screen(node):
             if node.name not in bucket["screens"]:
                 bucket["screens"].append(node.name)
             bucket["screen_files"].setdefault(node.name, []).append(fp)
-        elif node.type == EntityType.VIEW_MODEL.value:
+        elif node.type == EntityType.VIEW_MODEL.value and node.name.endswith(("ViewModel", "Presenter", "Controller")):
             if node.name not in bucket["view_models"]:
                 bucket["view_models"].append(node.name)
         elif node.type == EntityType.REPOSITORY.value:
@@ -397,7 +452,7 @@ def _parse_list_arg(values: list[str] | None) -> list[str]:
 
 
 def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
-    engine = GraphEngine(repo)
+    engine = _load_fresh_graph(repo)
     features = _discover_features_and_screens(repo, engine)
 
     if args.list_features or not args.feature:
@@ -435,9 +490,14 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         for ext in ("*.mjs", "*.ts", "*.py", "*.kt"):
             for f in sorted(c_root.rglob(ext)):
                 rel = f.relative_to(c_root).as_posix()
-                if any(seg in rel for seg in ("node_modules/", ".git/", "dist/", "build/")):
+                low_rel = rel.lower()
+                if any(seg in f"/{low_rel}" for seg in _COMPANION_SKIP_SEGMENTS):
                     continue
-                if target_key in rel.lower():
+                if low_rel.endswith((".test.mjs", ".test.ts", ".spec.ts", "_test.py")):
+                    continue
+                if target_key in low_rel and (
+                    low_rel.startswith(_COMPANION_PREFERRED_PREFIXES) or "/" not in low_rel
+                ):
                     companion_matches.append(f"companion:{label}/{rel}")
     companion_matches = companion_matches[:20]
 
@@ -640,7 +700,9 @@ def cmd_add(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         reset_status=bool(args.reset_status),
     )
     lp = save_ledger(repo, ledger)
-    return {"status": "OK", "ledger": lp.as_posix(), "case": case}
+    companions = _resolve_companion_map(repo)
+    missing = _missing_covered_files(repo, case.get("covered_files") or [], companions)
+    return {"status": "OK", "ledger": lp.as_posix(), "case": case, "missing_files": missing}
 
 
 def cmd_import(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -662,12 +724,17 @@ def cmd_import(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         c = _upsert_case(ledger, item, reset_status=bool(args.reset_status))
         imported_ids.append(c["id"])
     lp = save_ledger(repo, ledger)
+    companions = _resolve_companion_map(repo)
+    missing_all: set[str] = set()
+    for cid in imported_ids:
+        missing_all.update(_missing_covered_files(repo, ledger["cases"][cid].get("covered_files") or [], companions))
     return {
         "status": "OK",
         "ledger": lp.as_posix(),
         "imported_count": len(imported_ids),
         "imported_ids": imported_ids,
         "total_cases": len(ledger["cases"]),
+        "missing_files": sorted(missing_all),
     }
 
 
@@ -681,7 +748,7 @@ def cmd_record(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     if status not in CASE_STATUSES or status == "NEVER_RUN":
         raise ValidationError(f"Invalid record status '{status}'; expected PASS|FAIL|BLOCKED|SKIPPED")
 
-    engine = GraphEngine(repo)
+    engine = _load_fresh_graph(repo)
     companions = _resolve_companion_map(repo)
     direct_hashes, dep_hashes = _resolve_dependency_hashes(
         repo,
@@ -690,6 +757,7 @@ def cmd_record(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         engine,
         companions,
     )
+    missing = [f for f, h in direct_hashes.items() if not h]
     case["last_status"] = status
     case["last_commit_sha"] = _git_head_sha(repo)
     case["last_file_hashes"] = direct_hashes
@@ -716,6 +784,7 @@ def cmd_record(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         "commit_sha": case["last_commit_sha"],
         "direct_files_hashed": len(direct_hashes),
         "dependency_files_hashed": len(dep_hashes),
+        "missing_files": missing,
     }
 
 
@@ -860,7 +929,7 @@ def record_perf_baseline(repo: Path, label: str, metrics: dict[str, Any]) -> dic
 
 def cmd_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     ledger = load_ledger(repo)
-    engine = GraphEngine(repo)
+    engine = _load_fresh_graph(repo)
     companions = _resolve_companion_map(repo)
     feature_filter = str(args.feature or "").strip().lower()
 
@@ -908,6 +977,26 @@ def cmd_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         )
         old_direct = case.get("last_file_hashes") or {}
         old_deps = case.get("last_dep_hashes") or {}
+
+        if not old_direct or all(not h for h in old_direct.values()):
+            must_run.append({
+                "id": cid, "feature": feat, "screen": scr, "title": case.get("title", ""),
+                "category": case.get("category", ""), "reason": "UNBOUND_COVERAGE",
+                "changed_files": sorted(old_direct.keys()),
+            })
+            continue
+
+        deleted_direct = [
+            f for f, old_h in sorted(old_direct.items())
+            if old_h and not cur_direct.get(f, "")
+        ]
+        if deleted_direct:
+            must_run.append({
+                "id": cid, "feature": feat, "screen": scr, "title": case.get("title", ""),
+                "category": case.get("category", ""), "reason": "IMPACTED_BY_DELETED_FILE",
+                "changed_files": deleted_direct,
+            })
+            continue
 
         changed_direct = [
             f for f in sorted(set(cur_direct) | set(old_direct))
@@ -1127,6 +1216,31 @@ def cmd_report(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def cmd_remove(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
+    ledger = load_ledger(repo)
+    removed_cases: list[str] = []
+    removed_ux: list[str] = []
+    if args.id:
+        cid = str(args.id).strip()
+        if cid in ledger["cases"]:
+            del ledger["cases"][cid]
+            removed_cases.append(cid)
+    if args.ux_key:
+        uk = str(args.ux_key).strip()
+        if uk in ledger["ux_reviews"]:
+            del ledger["ux_reviews"][uk]
+            removed_ux.append(uk)
+    if not removed_cases and not removed_ux:
+        raise ValidationError("No matching case --id or --ux-key found in qa-ledger.json")
+    lp = save_ledger(repo, ledger)
+    return {
+        "status": "OK",
+        "ledger": lp.as_posix(),
+        "removed_cases": removed_cases,
+        "removed_ux": removed_ux,
+    }
+
+
 def cmd_status(repo: Path, _args: argparse.Namespace) -> dict[str, Any]:
     lp = ledger_path(repo)
     ledger = load_ledger(repo)
@@ -1219,6 +1333,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--feature", default="")
     p_rep.add_argument("--out", default="")
 
+    p_rm = sub.add_parser("remove", help="Remove a retired test case or UX review from qa-ledger.json")
+    _add_common(p_rm)
+    p_rm.add_argument("--id", default="")
+    p_rm.add_argument("--ux-key", dest="ux_key", default="")
+
     p_st = sub.add_parser("status", help="Print QA ledger summary")
     _add_common(p_st)
     return parser
@@ -1238,6 +1357,7 @@ def main(argv: list[str] | None = None) -> int:
         "ux-record": cmd_ux_record,
         "plan": cmd_plan,
         "report": cmd_report,
+        "remove": cmd_remove,
         "status": cmd_status,
     }
     try:
