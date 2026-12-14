@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.3] - 2026-12-14
+
+### Exploration Offloading, Wider Compose/KMP Globs, Real `debug` CLI Entrypoint & Company-OS Drift Gate
+
+- **Fix Silent No-Op `debug` CLI Entrypoint & Add `device debug` Alias (`agents/harness.py`, `agents/scripts/debug_instrumentation.py`, `agents/scripts/debug_device.py`)**:
+  - Fixed `SCRIPT_MAP["debug"]` (previously pointed to library-only `debug_device.py` with no `__main__` block, causing `harness.py debug` to exit `0` silently without reading logcat) to route to `debug_instrumentation.py`, and aliased `harness.py device debug ...` cleanly.
+  - Added automatic `logs` default for bare `harness.py debug` / `harness.py debug --window <duration>` and added real `--window` (`30s`, `1m`, `5m`, `1h`) device-clock logcat window filtering.
+- **Exploration Offloading & Token Budget Protection (`agents/rules/harness-rules.md`)**:
+  - Replaced the Turn-1 full-file `developer-instructions.json`/`project-notes.md` read directive with an explicit Context Budget rule: trust the `SessionStart` anchor and offload `>5`-file/mock/spec exploration to `research` (`Model="flash"`, `<=120L` brief) or `graph`/`context`, while keeping `harness-rules.md` strictly `<= 4,000 B` LF (`3,992 B`).
+- **Permanent Compose & KMP Glob Expansion (`agents/rules/compose-context.md`, `agents/rules/kmp-context.md`)**:
+  - Expanded `compose-context.md` globs to cover `**/presentation/**/*.kt`, `**/*Sheet.kt`, and `**/*Dialog.kt`, and expanded `kmp-context.md` globs to cover `**/androidApp/src/main/**/*.kt` so rules apply reliably across KMP + Android app modules and survive `harness update`.
+- **Company-OS-Aware Long-Session Drift Reminder (`agents/scripts/session_start_context.py`)**:
+  - `build_drift_reminder()` now directs Company OS repositories (`company-config.json` present) to `qa-tester (flash)` and standalone Android repositories to `research (flash)`.
+
 ## [2.2.2] - 2026-12-14
 
 ### Cross-Platform `DESIGN.md` SSOT Discovery, Mobile Craft UX Rubric & Compose Motion Craft
