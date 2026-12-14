@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.2.9] - 2026-12-14
+
+### Auto-Exiting Windows `--warm-daemon` Keeper & Always-On Fast 2-Tier Build/Test Rules
+
+- **Automatic Warm Gradle Daemon (`agents/scripts/_live_process.py`, `agents/scripts/run_gradle_task.py`)**:
+  - Added `find_live_windows_gradle_daemon_pids()` respecting custom `GRADLE_USER_HOME` and exact project `gradle-wrapper.properties` version.
+  - Added `python .agents/harness.py gradle --warm-daemon` (and `--no-hold`): reuses any already-live Gradle daemon without spawning duplicates, skips linked Git worktrees cleanly, runs `gradlew help` under `_build_lock` (releasing the lock immediately), exits immediately on POSIX, and on Windows holds its `IsDaemon=true` process group alive until the tracked Gradle daemon stops or idles out (zero zombie processes).
+  - Added 6 deterministic edge-case unit tests in `agents/scripts/_gradle_device_selftest.py`.
+- **Always-On Fast Build/Test Loop (`agents/rules/harness-rules.md`, `agents/rules/gradle-context.md`)**:
+  - Promoted **Windows Warm Daemon (`gradle --warm-daemon` via `IsDaemon=true`)**, **Compile Per Slice (`<= 8` Kotlin files before compiling)**, and **Fast 2-Tier Loop (`compile` / targeted `--tests` while iterating, full tests + `assembleDebug` once at end)** directly into always-on `harness-rules.md` (`3,980 B <= 4,000 B` LF) so every session sees them even when no `.gradle.kts` files are edited.
+
 ## [2.2.8] - 2026-12-14
 
 ### Fast 2-Tier Gradle Build/Test Inner Loop & Debug Build Speedup Guidance
