@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.7] - 2026-12-14
+
+### True Pure-Code Line Counting for `GOD_FILE` (Excludes Imports, Package & `@Preview` Functions)
+
+- **Pure Production Code Line Counter (`agents/scripts/fast_kt_lint.py`)**:
+  - Upgraded `count_code_lines()` to exclude `package`/`import` declarations and `@*Preview*`-annotated Compose preview functions (including multi-line annotations, stacked `@Composable` annotations, nested lambdas, single-line expression previews, and string literals containing braces) in addition to KDoc, block/line comments, and blank lines.
+  - Added fail-safe reset for `@Preview annotation class ...` declarations so custom preview annotation classes never swallow subsequent production code.
+- **Rules & Docs Alignment (`agents/rules/harness-rules.md`, `agents/skills/compose-inspector/SKILL.md`)**:
+  - Explicitly documented that the `<= 450L` target / `> 650L` `[GOD_FILE]` cap applies strictly to pure production code (excluding comments, imports, and `@Preview` blocks), staying under the `4,000 B` LF ceiling.
+
 ## [2.2.6] - 2026-12-14
 
 ### SOLID, Reusability (Search-Before-Build / Rule of 3 vs YAGNI) & Data Scalability Guardrails
