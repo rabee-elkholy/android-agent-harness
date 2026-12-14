@@ -28,7 +28,13 @@ from _env_codes import (  # noqa: E402
     classify_gradle_failure,
     emit_env_failure,
 )
-from _live_process import enable_line_buffered_stdio, live_print, run_streaming, step_progress  # noqa: E402
+from _live_process import (  # noqa: E402
+    enable_line_buffered_stdio,
+    find_live_windows_gradle_daemon_pids,
+    live_print,
+    run_streaming,
+    step_progress,
+)
 from _variants import resolve_or_raise  # noqa: E402
 from gradle_error_parser import format_errors, parse_compiler_errors  # noqa: E402
 from _vnext_common import ValidationError as _ExpectedArtifactError
@@ -558,6 +564,61 @@ def extract_flavor(task_args: list[str]) -> tuple[str | None, list[str]]:
     return None, task_args
 
 
+def warm_gradle_daemon(
+    repo: Path,
+    *,
+    hold_windows: bool = True,
+    poll_interval_sec: float = 15.0,
+    max_hold_sec: float = 3600.0,
+    pid_finder=None,
+    os_name: str | None = None,
+    runner=None,
+) -> int:
+    """Warm a compatible Gradle daemon and (on Windows) hold its Job Object alive until it stops."""
+    enable_line_buffered_stdio()
+    run_root = Path(repo).resolve()
+    if is_linked_git_worktree(run_root):
+        live_print("[SKIP] Linked Git worktree uses --no-daemon; skipping daemon warm-up.")
+        return 0
+    eff_os = os_name if os_name is not None else os.name
+    finder = pid_finder or find_live_windows_gradle_daemon_pids
+    run_fn = runner or run_gradle
+    if eff_os == "nt":
+        existing = list(finder(run_root, os.environ))
+        if existing:
+            live_print(f"[OK] Reusing existing live Gradle daemon (PID {existing}) — no duplicate spawned.")
+            return 0
+    rc = int(run_fn(["help"], cwd=run_root))
+    if rc != 0:
+        return rc
+    if eff_os != "nt" or not hold_windows:
+        live_print("[OK] Gradle daemon warmed; exiting.")
+        return 0
+    tracked = set(finder(run_root, os.environ))
+    if not tracked:
+        live_print("[OK] Gradle finished without a persistent daemon; exiting.")
+        return 0
+    live_print(
+        f"[OK] Gradle daemon warm (PID {sorted(tracked)}); holding process group alive until daemon stops or idles out..."
+    )
+    deadline = time.monotonic() + max(0.0, float(max_hold_sec))
+    interval = max(0.01, float(poll_interval_sec))
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                live_print("[OK] Gradle daemon keeper max hold reached; exiting.")
+                return 0
+            time.sleep(min(interval, remaining))
+            alive = tracked.intersection(finder(run_root, os.environ))
+            if not alive:
+                live_print("[OK] Gradle daemon stopped; keeper exiting.")
+                return 0
+    except KeyboardInterrupt:
+        live_print("[OK] Gradle daemon keeper interrupted; exiting.")
+        return 0
+
+
 def main() -> None:
     enable_line_buffered_stdio()
     parser = argparse.ArgumentParser(description="Live Gradle runner for this app")
@@ -570,6 +631,10 @@ def main() -> None:
     task_args = list(args.gradle_args)
     if task_args and task_args[0] == "--":
         task_args = task_args[1:]
+
+    if "--warm-daemon" in task_args:
+        hold_windows = "--no-hold" not in task_args
+        sys.exit(warm_gradle_daemon(_resolve_repo_root(), hold_windows=hold_windows))
 
     flavor, task_args = extract_flavor(task_args)
     if flavor is None and any(arg == "--flavor" for arg in task_args[:2]):

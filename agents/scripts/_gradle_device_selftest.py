@@ -14,6 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import _adb_core  # noqa: E402
+import _live_process  # noqa: E402
 import _png_montage  # noqa: E402
 import _repo_files  # noqa: E402
 import debug_device  # noqa: E402
@@ -906,6 +907,104 @@ class GradleAndDeviceTests(unittest.TestCase):
         empty = phone_e2e.parse_gfxinfo_output("No frames rendered")
         self.assertEqual(empty["status"], "NO_FRAMES")
         self.assertFalse(empty["jank_warning"])
+
+    def test_19_warm_gradle_daemon_modes_and_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "app"
+            (repo / ".git").mkdir(parents=True)
+            (repo / "gradle" / "wrapper").mkdir(parents=True)
+            (repo / "gradle" / "wrapper" / "gradle-wrapper.properties").write_text(
+                "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.1-bin.zip\n",
+                encoding="utf-8",
+            )
+            gradle_home = root / "gradle_home"
+            daemon_dir = gradle_home / "daemon" / "9.5.1"
+            daemon_dir.mkdir(parents=True)
+            (daemon_dir / "daemon-111.out.log").write_text("alive\n", encoding="utf-8")
+            (daemon_dir / "daemon-222.out.log").write_text("dead\n", encoding="utf-8")
+
+            # 1. find_live_windows_gradle_daemon_pids respects GRADLE_USER_HOME and filters live PIDs
+            pids = _live_process.find_live_windows_gradle_daemon_pids(
+                repo,
+                env={"GRADLE_USER_HOME": str(gradle_home)},
+                os_name="nt",
+                pid_alive_fn=lambda pid: pid == 111,
+            )
+            self.assertEqual(pids, [111])
+            self.assertEqual(
+                _live_process.find_live_windows_gradle_daemon_pids(
+                    repo, env={"GRADLE_USER_HOME": str(gradle_home)}, os_name="posix"
+                ),
+                [],
+            )
+
+            # 2. Linked Git worktree skips cleanly without calling runner
+            wt = root / "worktree"
+            wt.mkdir()
+            (wt / ".git").write_text("gitdir: ../app/.git/worktrees/wt\n", encoding="utf-8")
+            calls: list[list[str]] = []
+            self.assertEqual(
+                run_gradle_task.warm_gradle_daemon(
+                    wt,
+                    os_name="nt",
+                    pid_finder=lambda _r, _e: [],
+                    runner=lambda args, cwd=None: calls.append(list(args)) or 0,
+                ),
+                0,
+            )
+            self.assertEqual(calls, [])
+
+            # 3. Existing live Windows daemon is reused immediately without calling runner
+            self.assertEqual(
+                run_gradle_task.warm_gradle_daemon(
+                    repo,
+                    os_name="nt",
+                    pid_finder=lambda _r, _e: [111],
+                    runner=lambda args, cwd=None: calls.append(list(args)) or 0,
+                ),
+                0,
+            )
+            self.assertEqual(calls, [])
+
+            # 4. POSIX warms once and returns 0 without blocking
+            self.assertEqual(
+                run_gradle_task.warm_gradle_daemon(
+                    repo,
+                    os_name="posix",
+                    runner=lambda args, cwd=None: calls.append(list(args)) or 0,
+                ),
+                0,
+            )
+            self.assertEqual(calls, [["help"]])
+
+            # 5. Windows holds while tracked daemon PID is alive, then auto-exits when PID dies
+            calls.clear()
+            snapshots = iter([[], [777], [777], []])
+            self.assertEqual(
+                run_gradle_task.warm_gradle_daemon(
+                    repo,
+                    hold_windows=True,
+                    poll_interval_sec=0.01,
+                    max_hold_sec=2.0,
+                    os_name="nt",
+                    pid_finder=lambda _r, _e: next(snapshots, []),
+                    runner=lambda args, cwd=None: calls.append(list(args)) or 0,
+                ),
+                0,
+            )
+            self.assertEqual(calls, [["help"]])
+
+            # 6. Warm-up failure exits immediately with non-zero code
+            self.assertEqual(
+                run_gradle_task.warm_gradle_daemon(
+                    repo,
+                    os_name="nt",
+                    pid_finder=lambda _r, _e: [],
+                    runner=lambda args, cwd=None: 1,
+                ),
+                1,
+            )
 
 
 def main() -> int:

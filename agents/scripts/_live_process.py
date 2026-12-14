@@ -178,6 +178,52 @@ def _has_explicit_gradle_java_home(prop_file: Path) -> bool:
 _IMMUTABLE_DAEMON_SYS_PROPS = ("file.encoding", "user.country", "user.language", "user.variant")
 
 
+def find_live_windows_gradle_daemon_pids(
+    cwd: str | Path | None,
+    env: dict[str, str] | None = None,
+    *,
+    os_name: str | None = None,
+    pid_alive_fn: Callable[[int], bool] | None = None,
+) -> list[int]:
+    """Return sorted live Windows Gradle daemon PIDs matching this project's wrapper version."""
+    eff_os = os_name if os_name is not None else os.name
+    if eff_os != "nt":
+        return []
+    try:
+        proj_dir = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+        eff_env = env if env is not None else os.environ
+        gradle_user_home = Path(
+            eff_env.get("GRADLE_USER_HOME") or (Path.home() / ".gradle")
+        ).resolve()
+        wrapper_props = proj_dir / "gradle" / "wrapper" / "gradle-wrapper.properties"
+        if not wrapper_props.is_file():
+            return []
+        w_txt = wrapper_props.read_text(encoding="utf-8", errors="ignore")
+        m_ver = re.search(r"gradle-([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-rc-\d+)?)-(?:bin|all)\.zip", w_txt)
+        if not m_ver:
+            return []
+        daemon_dir = gradle_user_home / "daemon" / m_ver.group(1)
+        if not daemon_dir.is_dir():
+            return []
+        check_alive = pid_alive_fn or _is_windows_pid_alive
+        logs = sorted(
+            (p for p in daemon_dir.glob("daemon-*.out.log") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )[:32]
+        live_pids: set[int] = set()
+        for lg in logs:
+            m_pid = re.match(r"^daemon-(\d+)\.out\.log$", lg.name)
+            if not m_pid:
+                continue
+            pid = int(m_pid.group(1))
+            if check_alive(pid):
+                live_pids.add(pid)
+        return sorted(live_pids)
+    except (OSError, ValueError, TypeError, NotImplementedError):
+        return []
+
+
 def resolve_compatible_windows_daemon_alignment(
     cwd: str | Path | None,
     env: dict[str, str],
