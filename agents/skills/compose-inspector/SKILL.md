@@ -1,7 +1,7 @@
 ---
 name: compose-inspector
 description: Governs Jetpack Compose UI state hoisting, stability contracts (`@Immutable`/`@Stable`), recomposition safety, RTL/accessibility support, and component modularity (`GOD_FILE` guard). Don't use for pure backend, Gradle, or non-UI database tasks.
-version: 2.0.0
+version: 2.1.0
 kernel-major: 2
 disable-slash-command: true
 ---
@@ -22,3 +22,10 @@ disable-slash-command: true
 - Use `Arrangement.spacedBy`, `padding(start = ..., end = ...)`, and `Icons.AutoMirrored` so Arabic RTL mirrors cleanly without hardcoded left/right biases.
 - Provide `contentDescription` on interactive icons, preserve `48.dp` minimum touch targets, and verify `BackHandler` / navigation pop behavior across all entry callers.
 - Wrap ratios/timers (`8/10`, `5:23`) in `LayoutDirection.Ltr` and wrap signed deltas/rates in Arabic RTL with LTR isolates (`\u2066...\u2069`); apply `.navigationBarsPadding().imePadding()` on full-screen footers and input sheets.
+
+## 4. Motion, Tactile Craft & Anti-Slop
+- **Animate with restraint**: Never animate high-frequency routine taps or keyboard actions; animate only to clarify spatial continuity, state transitions, or user feedback, and respect Reduced Motion for decorative loops.
+- **Interruptible springs & asymmetric timing**: Prefer interruptible `spring(...)` over rigid `tween` for interactive gestures/presses; keep routine UI transitions `150–250ms` (never `> 300ms`) with exits faster than enters, and never animate entrances from `scale = 0f` (start at `0.92f..0.95f` + alpha).
+- **GPU-only animation path**: Drive animated transforms and alpha inside `Modifier.graphicsLayer { ... }` so animation frames skip composition and layout.
+- **Tactile press craft**: Give interactive cards/buttons subtle press feedback (`~0.97f` scale + restrained haptics) without neon outer glows.
+- **Visual discipline & `DESIGN.md`**: Consult the repo's `DESIGN.md` SSOT when present; keep one unmistakable primary CTA per screen/sheet; prefer dimension-matched skeleton shimmers over bare centered spinners for content loads; prefer grouped surfaces or hairline dividers over uniform nested card walls.

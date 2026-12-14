@@ -236,6 +236,16 @@ def _infer_feature_name(file_path: str, package: str, module: str) -> str:
     return "app"
 
 
+_DESIGN_SSOT_CANDIDATES = (
+    "DESIGN.md",
+    "doc/company/DESIGN.md",
+    "docs/company/DESIGN.md",
+    "doc/DESIGN.md",
+    "docs/DESIGN.md",
+)
+_DESIGN_SSOT_MAX_CHARS = 4000
+
+
 def _find_design_studio_files(repo: Path) -> list[str]:
     matches: list[str] = []
     for cand in sorted(repo.iterdir()):
@@ -247,6 +257,47 @@ def _find_design_studio_files(repo: Path) -> list[str]:
                 if f.is_file() and f.suffix.lower() in {".html", ".md", ".svg", ".png"}:
                     matches.append(f.relative_to(repo).as_posix())
     return matches
+
+
+def _read_bounded_design_doc(path: Path, max_chars: int = _DESIGN_SSOT_MAX_CHARS) -> str:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    if len(raw) <= max_chars:
+        return raw
+    return raw[:max_chars].rstrip() + "\n...[truncated]"
+
+
+def _find_design_system_doc(repo: Path, companions: dict[str, Path]) -> tuple[str, str]:
+    repo_resolved = repo.resolve()
+    for rel in _DESIGN_SSOT_CANDIDATES:
+        target = (repo / rel).resolve()
+        try:
+            if not target.is_relative_to(repo_resolved):
+                continue
+        except ValueError:
+            continue
+        if target.is_file():
+            excerpt = _read_bounded_design_doc(target)
+            if excerpt:
+                return (rel, excerpt)
+    for label, c_root in sorted(companions.items()):
+        c_resolved = c_root.resolve()
+        for rel in ("DESIGN.md", "doc/company/DESIGN.md", "docs/company/DESIGN.md"):
+            target = (c_root / rel).resolve()
+            try:
+                if not target.is_relative_to(c_resolved):
+                    continue
+            except ValueError:
+                continue
+            if target.is_file():
+                excerpt = _read_bounded_design_doc(target)
+                if excerpt:
+                    return (f"companion:{label}/{rel}", excerpt)
+    return ("", "")
 
 
 def _load_fresh_graph(repo: Path) -> GraphEngine:
@@ -540,6 +591,7 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         used_chars += len(block)
 
     strings_map = _extract_strings_for_keys(repo, referenced_string_keys, limit=80)
+    design_ssot_path, design_ssot_excerpt = _find_design_system_doc(repo, companions)
 
     lines = [
         f"# Feature QA Dossier: `{target_key}`",
@@ -551,6 +603,8 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         f"- **Repositories / UseCases**: {', '.join(f'`{r}`' for r in (info['repositories'] + info['use_cases'])) or 'none'}",
         f"- **Key Contracts**: {', '.join(f'`{s}`' for s in contract_symbols[:30]) or 'none'}",
     ]
+    if design_ssot_path:
+        lines.append(f"- **Design System SSOT**: `{design_ssot_path}`")
     if info["design_refs"]:
         lines.append(f"- **Visual Design References ({len(info['design_refs'])})**: {', '.join(f'`{d}`' for d in info['design_refs'][:15])}")
     if companion_matches:
@@ -571,6 +625,11 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
             en_v = locs.get("en", "").replace("|", "\\|")
             ar_v = locs.get("ar", "").replace("|", "\\|")
             lines.append(f"| `{k}` | {en_v} | {ar_v} |")
+        lines.append("")
+
+    if design_ssot_excerpt:
+        lines.append(f"## Design System SSOT (`{design_ssot_path}`)")
+        lines.append(design_ssot_excerpt)
         lines.append("")
 
     lines.append("## Source Contracts & Screen Code")
@@ -599,6 +658,7 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         "covered_files_count": len(ordered_files),
         "companion_files_count": len(companion_matches),
         "strings_extracted": len(strings_map),
+        "design_ssot": design_ssot_path,
         "design_refs": info["design_refs"],
         "repomix_status": repomix_status,
         "repomix_output": repomix_out,

@@ -1,7 +1,7 @@
 ---
 name: phone-qa-audit
 description: On-request Senior QA & UI/UX Reviewer for connected Android devices — full-app or feature exploratory testing, branching edge-case matrices, screen goal-fulfillment & 7-axis UI/UX design critique, dumpsys gfxinfo frame smoothness, locale/dark/font-scale/A11Y audits, and persistent impact-aware QA ledger (harness.py qa pack/plan/import/record/ux-record/report). Never auto-run in the default delivery pipeline.
-version: 2.2.1
+version: 2.2.2
 kernel-major: 2
 ---
 
@@ -85,7 +85,7 @@ Use this mode when the developer asks for a **deep, human-like full-app or featu
 3. Read the generated `.agents/state/qa/packs/<name>.md` via `read_file` to understand:
    - What **user goal** each screen is designed to accomplish (`screen_goal`),
    - All `UiState` / `UiIntent` / `UiEffect` contracts, dialogs, sheets, and EN/AR copy,
-   - Companion backend endpoints and matching visual design mocks (e.g., `curafit-design-studio/`).
+   - Companion backend endpoints, the repository's embedded `DESIGN.md` SSOT (if present), and matching visual design mocks (e.g., `curafit-design-studio/`).
 
 ### Phase 2 — Persistent Impact-Aware QA Planning (`qa plan` — 0 LLM Tokens)
 1. Query the persistent ledger (`.agents/project-context/qa-ledger.json`):
@@ -109,7 +109,7 @@ Use this mode when the developer asks for a **deep, human-like full-app or featu
 4. Log confirmed defects with `e2e issue` (categories include `UX` and `GOAL` alongside `CRASH|RTL|LAYOUT|A11Y|FLOW|LOGIC|PERF`).
 
 ### Phase 4 — Independent Dual Judge (Goal-Fulfillment + 7-Axis UI/UX Critique)
-1. Generate `e2e montage --session qa-audit` and dispatch a read-only `research` subagent per screen/montage (also consulting local `uxui-principles` if available) with the screen's `screen_goal` and design reference.
+1. Generate `e2e montage --session qa-audit` and dispatch a read-only `research` subagent per screen/montage with the screen's `screen_goal`, the embedded `DESIGN.md` SSOT (if present), visual design studio mocks, and the **Mobile Craft & Anti-Slop Checklist** below.
 2. Score each screen (`1..10`) across **7 UX Ergonomics Axes**:
    - `hierarchy` (Visual calm, scannability, cognitive load)
    - `thumb_and_friction` (One-hand thumb reach, primary CTA clarity, unnecessary taps)
@@ -118,7 +118,13 @@ Use this mode when the developer asks for a **deep, human-like full-app or featu
    - `rtl_arabic` (Natural Arabic copy, RTL mirroring, numeral/unit clarity)
    - `feedback_recovery` (Loading/empty/error clarity and safe recovery)
    - `consistency` (Alignment with design system & sibling screens)
-3. Explicitly answer `goal_fulfilled` (`YES | PARTIAL | NO`) and persist the critique:
+3. Apply the **Mobile Craft & Anti-Slop Checklist (Judge Standard)**:
+   - **`DESIGN.md` Fidelity**: Verify adherence to declared color roles, typography scale, spacing rhythm, and every banned anti-pattern/brand-voice lock in `DESIGN.md`.
+   - **Focal Anchor & CTA Restraint**: Expect one unmistakable primary CTA per screen/sheet and a clear visual anchor — flag flat "same-weight card walls" or competing CTAs.
+   - **Anti-Slop Visual Restraint**: Flag pure `#000000` black, neon outer glows, oversaturated accents, generic AI filler copy/clichés, or decorative clutter that obscures clinical/product clarity.
+   - **Motion Timing & Smoothness**: Routine UI transitions must stay `150–250ms` (never `> 300ms`), exits faster than enters, no `scale(0)` entrances (start `>= 0.92` + fade), interruptible springs, Reduced Motion honored, and `e2e perf` within `janky_pct <= 5%` & `p95_ms <= 16.6ms`.
+   - **Thumb Ergonomics & `360dp`/RTL Safety**: Primary CTAs reachable one-handed, `>= 48dp` targets (`>= 52dp` senior), zero truncation/overlap at `360dp`, natural Arabic phrasing + LTR-isolated numerals/timers, and dimension-matched skeletons / composed empty / inline error recovery states.
+4. Explicitly answer `goal_fulfilled` (`YES | PARTIAL | NO`) and persist the critique:
    `python .agents/harness.py qa ux-record --screen <Screen> --feature <name> --goal "..." --goal-fulfilled YES|PARTIAL|NO --score <1..10> --axes-json '{...}' --strengths "..." --pain-points "..." --recommendations "..." --files <screen.kt> --montage <path>`
 
 ### Phase 5 — Executive Dual Report & Regression Export

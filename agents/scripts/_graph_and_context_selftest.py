@@ -653,6 +653,59 @@ class GraphAndContextTests(unittest.TestCase):
             st = _run_qa(["status", "--repo", str(repo), "--json"])
             self.assertEqual(st["total_cases"], 1)
 
+    def test_14_qa_pack_design_ssot_discovery_and_embedding(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import qa_ledger
+
+        def _run_qa(argv: list[str]) -> dict:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = qa_ledger.main(argv)
+            self.assertEqual(rc, 0, buf.getvalue())
+            return json.loads(buf.getvalue())
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_multi_module_repo(Path(tmp))
+            engine = GraphEngine(repo)
+            engine.sync(force_full=True)
+            engine.save_cache()
+
+            # 1. No DESIGN.md -> empty design_ssot and no Design System SSOT section
+            pack_none = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            self.assertEqual(pack_none["design_ssot"], "")
+            md_none = Path(pack_none["pack_file"]).read_text(encoding="utf-8")
+            self.assertNotIn("## Design System SSOT", md_none)
+
+            # 2. doc/company/DESIGN.md discovered, preserves UTF-8 Arabic, and truncates > 4000 chars
+            doc_design = repo / "doc" / "company" / "DESIGN.md"
+            doc_design.parent.mkdir(parents=True, exist_ok=True)
+            doc_design.write_text(
+                "# Brand Design SSOT — كيورافيت\n\n" + ("Token line.\n" * 450),
+                encoding="utf-8",
+            )
+            pack_doc = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            self.assertEqual(pack_doc["design_ssot"], "doc/company/DESIGN.md")
+            md_doc = Path(pack_doc["pack_file"]).read_text(encoding="utf-8")
+            self.assertIn("## Design System SSOT (`doc/company/DESIGN.md`)", md_doc)
+            self.assertIn("كيورافيت", md_doc)
+            self.assertIn("...[truncated]", md_doc)
+
+            # 3. Whitespace-only root DESIGN.md is safely skipped (falls back to doc/company/DESIGN.md)
+            root_design = repo / "DESIGN.md"
+            root_design.write_text("   \n\t\n", encoding="utf-8")
+            pack_ws = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            self.assertEqual(pack_ws["design_ssot"], "doc/company/DESIGN.md")
+
+            # 4. Non-empty root DESIGN.md takes precedence over doc/company/DESIGN.md
+            root_design.write_text("# Root Design SSOT\nCanvas: #FBF8F5\n", encoding="utf-8")
+            pack_root = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            self.assertEqual(pack_root["design_ssot"], "DESIGN.md")
+            md_root = Path(pack_root["pack_file"]).read_text(encoding="utf-8")
+            self.assertIn("## Design System SSOT (`DESIGN.md`)", md_root)
+            self.assertIn("Canvas: #FBF8F5", md_root)
+            self.assertNotIn("...[truncated]", md_root)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)
