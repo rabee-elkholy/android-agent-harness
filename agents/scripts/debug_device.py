@@ -31,6 +31,19 @@ def arm(serial, user, package, attempt):
             "attempt": attempt, "start_epoch": clock}
 
 
+def _parse_window_seconds(raw: str) -> int:
+    m = re.fullmatch(r"\s*(\d+)\s*([smh]?)\s*", str(raw or ""), re.I)
+    if not m:
+        raise ValidationError(f"Invalid --window value '{raw}'; expected e.g. 30s, 1m, 5m, 1h")
+    amount = int(m.group(1))
+    unit = (m.group(2) or "s").lower()
+    mult = {"s": 1, "m": 60, "h": 3600}[unit]
+    secs = amount * mult
+    if not 1 <= secs <= 86400:
+        raise ValidationError("Expected --window between 1s and 24h")
+    return secs
+
+
 def read_window(serial, start):
     common = ["logcat", "-d", "-b", "main,system,crash", "-v", "threadtime", "-v", "epoch"]
     if start:
@@ -199,6 +212,15 @@ def device_action(repo, plan, args):
     if book["entries"] and not session:
         raise ValidationError("Run debug arm before reproducing this attempt")
     start = session.get("start_epoch")
+    window_spec = getattr(args, "window", None)
+    if window_spec:
+        secs = _parse_window_seconds(window_spec)
+        try:
+            dev_sec = adb(serial, "shell", "date", "+%s")
+            now_epoch = int(dev_sec) if dev_sec.isdecimal() else int(time.time())
+        except ValidationError:
+            now_epoch = int(time.time())
+        start = f"{max(0, now_epoch - secs)}.000"
     raw, fallback = read_window(serial, start)
     ids = [e["id"] for e in book["entries"] if e["state"] == "APPLIED"]
     limit = args.max_lines or (400 if args.all else 150)

@@ -156,6 +156,9 @@ def assert_clean(repo, plan=None):
 
 
 def main(argv=None):
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv or (raw_argv[0].startswith("-") and raw_argv[0] not in ("-h", "--help")):
+        raw_argv = ["logs", *raw_argv]
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("status")
@@ -176,9 +179,10 @@ def main(argv=None):
             s.add_argument("--all", action="store_true")
             s.add_argument("--max-lines", "--lines", dest="max_lines", type=int)
             s.add_argument("--grep", "--filter", dest="grep")
+            s.add_argument("--window", help="Recent logcat window such as 30s, 1m, 5m, 1h")
         if name == "install":
             s.add_argument("--allow-downgrade", action="store_true")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     repo = Path.cwd().resolve()
     plan = {}
     if args.action == "status":

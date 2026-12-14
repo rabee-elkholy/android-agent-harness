@@ -1091,6 +1091,66 @@ class PreToolSafetyTests(unittest.TestCase):
             )
             self.assertEqual(ok_qa["decision"], "ALLOW", ok_qa)
 
+    def test_20_drift_reminder_company_gate_and_device_debug_alias(self) -> None:
+        import session_start_context
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_android_repo(Path(tmp) / "company-gate-demo", git_policy="ask")
+            # Non-Company repo -> research (flash)
+            msg_plain = session_start_context.build_drift_reminder(repo)
+            self.assertIn("`research` (flash)", msg_plain)
+            self.assertLessEqual(len(msg_plain), 490)
+
+            # Company OS repo -> qa-tester (flash)
+            cfg = repo / "doc" / "company" / "company-config.json"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text('{"project_name":"Demo"}\n', encoding="utf-8")
+            msg_co = session_start_context.build_drift_reminder(repo)
+            self.assertIn("`qa-tester` (flash)", msg_co)
+            self.assertLessEqual(len(msg_co), 490)
+
+        # CLI alias: harness.py debug & device debug route to debug_instrumentation.py cleanly
+        import debug_device
+        from _vnext_common import ValidationError
+
+        self.assertEqual(debug_device._parse_window_seconds("1m"), 60)
+        self.assertEqual(debug_device._parse_window_seconds("30s"), 30)
+        self.assertEqual(debug_device._parse_window_seconds("2h"), 7200)
+        with self.assertRaises(ValidationError):
+            debug_device._parse_window_seconds("abc")
+
+        harness_py = Path(__file__).resolve().parent.parent / "harness.py"
+        p_dbg_top = subprocess.run(
+            [sys.executable, str(harness_py), "device", "debug", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(p_dbg_top.returncode, 0, p_dbg_top.stderr)
+        self.assertIn("logs", p_dbg_top.stdout)
+
+        for sub_argv in (["debug", "logs", "--help"], ["device", "debug", "logs", "--help"]):
+            p_dbg = subprocess.run(
+                [sys.executable, str(harness_py), *sub_argv],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(p_dbg.returncode, 0, p_dbg.stderr)
+            self.assertIn("--window", p_dbg.stdout)
+
+        p_dev = subprocess.run(
+            [sys.executable, str(harness_py), "device", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(p_dev.returncode, 0, p_dev.stderr)
+        self.assertIn("install-start", p_dev.stdout)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PreToolSafetyTests)

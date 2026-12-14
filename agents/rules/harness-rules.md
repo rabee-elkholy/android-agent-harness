@@ -8,9 +8,9 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
 
 ## Execution Model
 
-- Plan, research, delegate, and batch MCP calls natively via host runtime (no v1 state machines: `workflow.py`, `pm/`, `subagents/`, `current-run.json`).
-- `.agents/hooks.json` runs `SessionStart` + compaction-aware `PreInvocation` (`session_start_context.py`) and stateless `PreToolUse` (`pre_tool_safety.py`) on shell/file mutations only (reads/MCP/browser = 0 ms).
-- **Pre-code check (5+ files or arch/UI):** Read `.agents/project-context/developer-instructions.json` + `project-notes.md` and validate planned design before coding.
+- Plan, research, delegate, and batch MCP calls natively via host runtime (no v1 state machines).
+- `.agents/hooks.json` runs `SessionStart`/compaction `PreInvocation` (`session_start_context.py`) and stateless `PreToolUse` (`pre_tool_safety.py`) on shell/file writes only (reads/MCP = 0 ms).
+- **Context budget (5+ files/mocks/specs):** Trust `SessionStart` anchor (don't dump `developer-instructions.json`/`decision-log.md`); offload heavy reads to `research` (`flash`, `<=120L`) or `graph`/`context`.
 
 ## Mandatory Delivery Pipeline (Run in Order)
 
@@ -21,8 +21,8 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered Orche
 3. **Parallel Quality Audit (after compile & tests pass):**
    - **Independent Diff Review** against `developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md` (pass delta paths + `git diff` summary):
      - `1-2` delta files: focused self-review.
-     - `3-10` delta files: **mandatory** `research` subagent (1 reviewer, all 5 lenses — never self-review).
-     - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
+     - `3-10` delta files: **mandatory** `research` (`flash`) subagent (1 reviewer, 5 lenses; defer to `qa-tester` (`flash`) if Company OS active).
+     - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` (`flash`) subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
    - **Visual UI Check (Compose UI delta only):** Run AFTER compile/test & IN PARALLEL with `research` (never concurrently with Gradle `test`/`device`). Render `@Preview` PNGs (`android-ui list` -> `render --fqn <PreviewFqn>`, Light/Dark & RTL) and inspect via `read_file` (skip cleanly if `android-ui capabilities --json` is unavailable).
 4. **Fix, Re-verify & Device:** Verify findings before patching `BLOCKER`/`MAJOR` (after 2 failed fixes on one bug, STOP & question architecture). Re-run `check` + `test --impacted` (+ changed `@Preview`s); max 1 re-review on 3+ fixed files. If `device status` connected, run `device install-start --build` + `debug` (never start emulator/fail disconnected).
 - **Extras (on request only — never run phone E2E unprompted):** `doctor` | `health` (Lint/Detekt) | `pre-commit --install` | `assemble` | `qa` / `e2e` / `maestro` / `roborazzi` / `android-inspect`.

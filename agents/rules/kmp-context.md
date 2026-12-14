@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "**/commonMain/**/*.kt, **/androidMain/**/*.kt, **/iosMain/**/*.kt, **/commonTest/**/*.kt"
+globs: "**/commonMain/**/*.kt, **/androidMain/**/*.kt, **/iosMain/**/*.kt, **/commonTest/**/*.kt, **/androidApp/src/main/**/*.kt"
 description: Source-set purity and platform boundary guidance for Kotlin Multiplatform changes.
 ---
 <!-- managed-by: android-agent-harness -->

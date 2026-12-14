@@ -20,7 +20,7 @@ SCRIPT_MAP: dict[str, str] = {
     "test": "run_tests_gate.py",
     "gradle": "run_gradle_task.py",
     "device": "run_device.py",
-    "debug": "debug_device.py",
+    "debug": "debug_instrumentation.py",
     "e2e": "phone_e2e.py",
     "qa": "qa_ledger.py",
     "maestro": "maestro_bridge.py",
@@ -225,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd in ("assemble", "compile"):
         return _run_gradle_subcommand(cmd, rest, repo)
+
+    if cmd == "device" and rest and rest[0] == "debug":
+        return _run_script("debug_instrumentation.py", rest[1:], repo)
 
     script_name = SCRIPT_MAP.get(cmd)
     if not script_name:

@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "**/ui/**/*.kt, **/*Screen.kt, **/*Preview.kt, **/*Theme.kt, **/res/layout/*.xml"
+globs: "**/ui/**/*.kt, **/presentation/**/*.kt, **/*Screen.kt, **/*Sheet.kt, **/*Dialog.kt, **/*Preview.kt, **/*Theme.kt, **/res/layout/*.xml"
 description: Compose and Android UI layout, RTL, and preview guidance.
 ---
 <!-- managed-by: android-agent-harness -->

@@ -620,6 +620,18 @@ def _scan_checkpoint_count(transcript_path: str, prev_offset: int, prev_count: i
         return prev_offset, prev_count
 
 
+def _has_company_config(repo: Path) -> bool:
+    for rel in (
+        "doc/company/company-config.json",
+        "docs/company/company-config.json",
+        ".agents/company-config.json",
+        ".agent/company-config.json",
+    ):
+        if (repo / rel).is_file():
+            return True
+    return False
+
+
 def build_drift_reminder(repo: Path) -> str:
     """Compact (<490 chars) project-specific Top Regression Checklist for long sessions."""
     git_policy = _read_git_policy(repo)
@@ -641,7 +653,11 @@ def build_drift_reminder(repo: Path) -> str:
             snippet += "..."
         top_checks.append(f"[{it['scope']}] {snippet}")
     header = f"[Android Agent Harness — Long-Session Rules Reminder] ({repo.name}, GIT_POLICY={git_policy}) "
-    pipeline = "Gate: `check` -> `test --impacted` -> `research` review."
+    pipeline = (
+        "Gate: `check` -> `test --impacted` -> `qa-tester` (flash)."
+        if _has_company_config(repo)
+        else "Gate: `check` -> `test --impacted` -> `research` (flash)."
+    )
     if top_checks:
         body = "Top checks: " + " ; ".join(top_checks) + " | " + pipeline
     else:
