@@ -1,7 +1,7 @@
 ---
 name: phone-qa-audit
 description: On-request Senior QA & UI/UX Reviewer for connected Android devices — full-app or feature exploratory testing, branching edge-case matrices, screen goal-fulfillment & 7-axis UI/UX design critique, dumpsys gfxinfo frame smoothness, locale/dark/font-scale/A11Y audits, and persistent impact-aware QA ledger (harness.py qa pack/plan/import/record/ux-record/report). Never auto-run in the default delivery pipeline.
-version: 2.2.4
+version: 2.2.5
 kernel-major: 2
 ---
 
@@ -14,10 +14,10 @@ Run strictly on demand when the developer asks for real-phone QA, RTL/dark-mode/
 - **Deep Senior QA + UX Reviewer Mode (Section 7 — Automatic):** Automatically activate whenever the developer asks to test like a real QA tester, audit a full feature or app, cover all edge cases, critique UI/UX comfort/design, or check whether screens fulfill their goal. Execute the full 5-phase `qa pack` -> `qa plan` -> `qa import` -> `e2e`/`e2e perf`/`qa record` -> 7-axis UX `research` judge (`qa ux-record`) -> `qa report` workflow automatically without waiting for the developer to name individual commands.
 
 ## 1. Orchestrator-Native Token-Saving Protocol (Default)
-- **XML-first navigation (0 vision tokens):** Run `e2e observe` **without `--screenshot`** during navigation, typing, scrolling, and wait steps. Rely on `elements`, `ui_hash`/`ui_changed`/`ui_freeze_hint`, and zero-token `a11y_warnings` (`SMALL_TOUCH_TARGET`, `MISSING_A11Y_LABEL`, `BOUNDS_ANOMALY`, `TEXT_OVERLAP`, `UNTRANSLATED_TEXT`, `EMPTY_UI_TREE`).
-- **Checkpoint screenshots only:** Pass `--screenshot --label <screen>` only at final visual checkpoints of each screen/profile (e.g. `e2e observe --session qa-audit --screenshot --label home`). **Do not** open raw full-resolution screenshots via `read_file` in the main Orchestrator context.
+- **XML-first navigation (0 vision tokens):** Run `e2e observe --compact` **without `--screenshot`** during navigation, typing, scrolling, and wait steps (~80% fewer tokens, UTF-8 safe on Windows PowerShell, keeping only interactive/text/desc elements plus `a11y_warnings`; add `--json` for compact single-line JSON). Rely on `elements`, `ui_hash`/`ui_changed`/`ui_freeze_hint`, and zero-token `a11y_warnings` (`SMALL_TOUCH_TARGET`, `MISSING_A11Y_LABEL`, `BOUNDS_ANOMALY`, `TEXT_OVERLAP`, `UNTRANSLATED_TEXT`, `EMPTY_UI_TREE`).
+- **Checkpoint screenshots only:** Pass `--screenshot --label <screen>` only at final visual checkpoints of each screen/profile (e.g. `e2e observe --session qa-audit --compact --screenshot --label home`). **Do not** open raw full-resolution screenshots via `read_file` in the main Orchestrator context.
 - **Zero-token montage compression:** After collecting checkpoints across profiles, run:
-  `python .agents/harness.py e2e montage --session qa-audit`
+  `python .agents/harness.py e2e montage --session qa-audit` (or pass `--files <f1> <f2> ...`, `--exclude <substr>`, and `--cols 4 --tile-width 425` for deterministic `1×4` strips excluding accidental splash/transition frames).
   This merges up to 4 profiles per `--label` into a single labeled, downscaled contact-sheet PNG (`montages/montage-<label>.png`) with zero LLM tokens.
 - **Isolated Visual Judge (Orchestrator mode):** Delegate visual inspection of `montage-*.png` to a read-only `research` subagent (prefer `Model="flash"` if available). Multiple montages can be inspected in parallel by separate `research` subagents (Zero-Polling invariant — do not poll), while all ADB device commands (`e2e ...`) remain strictly sequential against the single physical phone. The subagent returns concise text defect bullets only, keeping the main Orchestrator context free of image tokens.
 - **Single-model fallback:** When running without subagent delegation, inspect only the generated `montage-*.png` via `read_file` (or raw screenshots only on failing/suspicious screens).
@@ -36,7 +36,7 @@ Run strictly on demand when the developer asks for real-phone QA, RTL/dark-mode/
    - RTL mirroring (`ar`), dark mode (`dark`), and 200% font scale (`2.0`)
 
 ## 3. Configurable Real-Phone QA Matrix
-Run the full 4-profile matrix by default (or the developer-selected subset). `e2e profile set` snapshots original phone settings immediately before mutating, handles OEM `SecurityException` gracefully without aborting, and `e2e finish` restores them automatically (if disconnected during `finish`, `e2e profile restore` works even after `finish`):
+Run the full 4-profile matrix by default (or the developer-selected subset). `e2e profile set` snapshots original phone settings immediately before mutating, handles OEM `SecurityException` gracefully without aborting, supports `--settle-ms 2000 --wait-stable` so Activity recreation finishes cleanly before checkpoint screenshots, and `e2e finish` restores them automatically (if disconnected during `finish`, `e2e profile restore` works even after `finish`):
 1. **Baseline (`en / light / 1.0`)**:
    `python .agents/harness.py e2e profile set --session qa-audit --locale en --theme light --font-scale 1.0`
    Verify core happy path, navigation, back-stack, and state retention across `e2e restart`.

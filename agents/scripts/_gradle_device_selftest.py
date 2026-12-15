@@ -1150,6 +1150,168 @@ class GradleAndDeviceTests(unittest.TestCase):
                 fin_disc = _run_e2e(["--repo", str(repo), "--session", "clk2", "finish", "--force"])
                 self.assertEqual(fin_disc["clock_reset"]["status"], "SKIPPED")
 
+    def test_21_phone_e2e_compact_observe_montage_filters_and_profile_settle(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import _png_montage
+
+        # 1. _ensure_utf8_streams reconfigures stdout/stderr safely
+        reconf_calls: list[tuple[str, str]] = []
+
+        class _StubStream:
+            def reconfigure(self, *, encoding: str, errors: str) -> None:
+                reconf_calls.append((encoding, errors))
+
+        with (
+            mock.patch.object(sys, "stdout", _StubStream()),
+            mock.patch.object(sys, "stderr", _StubStream()),
+        ):
+            phone_e2e._ensure_utf8_streams()
+        self.assertEqual(reconf_calls, [("utf-8", "replace"), ("utf-8", "replace")])
+
+        def _run_e2e_raw(argv: list[str], expect_rc: int = 0) -> str:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = phone_e2e.main(argv)
+            self.assertEqual(rc, expect_rc, buf.getvalue())
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+
+            xml_home = (
+                '<hierarchy rotation="0">'
+                '<node index="0" text="" resource-id="com.example.app:id/spacer" class="android.view.View" '
+                'package="com.example.app" content-desc="" clickable="false" enabled="true" focusable="false" '
+                'scrollable="false" bounds="[0,0][1080,100]" />'
+                '<node index="1" text="تسجيل الدخول" resource-id="com.example.app:id/btn_login" '
+                'class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" '
+                'enabled="true" focusable="true" scrollable="false" bounds="[40,200][500,360]" />'
+                '<node index="2" text="" resource-id="com.example.app:id/btn_settings" '
+                'class="android.widget.ImageButton" package="com.example.app" content-desc="Settings" '
+                'clickable="true" enabled="true" focusable="true" scrollable="false" bounds="[900,200][1040,340]" />'
+                '</hierarchy>'
+            )
+            xml_splash = (
+                '<hierarchy rotation="0">'
+                '<node index="0" text="" resource-id="com.example.app:id/splash_root" class="android.view.View" '
+                'package="com.example.app" content-desc="" clickable="false" enabled="true" focusable="false" '
+                'scrollable="false" bounds="[0,0][1080,2400]" />'
+                '</hierarchy>'
+            )
+            poll_state = {"fg_calls": 0, "mode": "home"}
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "34"
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Google"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "Pixel 8"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 420"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2400"
+                if args[:2] == ["shell", "date"]:
+                    return "12-15 17:50:00.000"
+                if args[:4] == ["shell", "cmd", "locale", "get-app-locales"]:
+                    return "Locales for com.example.app for user 0 are []"
+                if args[:4] == ["shell", "cmd", "uimode", "night"] and len(args) == 4:
+                    return "Night mode: no"
+                if args[:5] == ["shell", "settings", "get", "system", "font_scale"]:
+                    return "1.0"
+                if args[:5] == ["shell", "settings", "get", "secure", "high_text_contrast_enabled"]:
+                    return "0"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    if poll_state["mode"] == "splash_then_home":
+                        poll_state["fg_calls"] += 1
+                        if poll_state["fg_calls"] == 1:
+                            return "topResumedActivity=ActivityRecord{1 u0 com.example.app/.SplashActivity t1}"
+                    return "topResumedActivity=ActivityRecord{1 u0 com.example.app/.MainActivity t1}"
+                if args[:3] == ["exec-out", "uiautomator", "dump"]:
+                    if poll_state["mode"] == "splash_then_home" and poll_state["fg_calls"] == 1:
+                        return xml_splash
+                    return xml_home
+                return ""
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=["SER12345"]),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+            ):
+                _run_e2e_raw(["--repo", str(repo), "--session", "dx", "start"])
+
+                # 2. observe --compact (concise UTF-8 text) & --compact --json
+                txt_out = _run_e2e_raw(["--repo", str(repo), "--session", "dx", "observe", "--compact"])
+                self.assertIn("foreground: com.example.app/.MainActivity", txt_out)
+                self.assertIn("profile: default", txt_out)
+                self.assertIn("a11y_warning_count: 0", txt_out)
+                self.assertIn("[40,200,500,360] | click=True | text=تسجيل الدخول | desc=", txt_out)
+                self.assertIn("[900,200,1040,340] | click=True | text= | desc=Settings", txt_out)
+                self.assertNotIn("spacer", txt_out)
+                self.assertNotIn("[0,0,1080,100]", txt_out)
+
+                json_out = _run_e2e_raw(["--repo", str(repo), "--session", "dx", "observe", "--compact", "--json"])
+                parsed = json.loads(json_out)
+                self.assertEqual(
+                    set(parsed.keys()),
+                    {"foreground", "profile", "a11y_warning_count", "a11y_warnings", "elements"},
+                )
+                self.assertEqual(len(parsed["elements"]), 2)
+                self.assertEqual(parsed["elements"][0]["text"], "تسجيل الدخول")
+
+                # 3. montage --files, --exclude, --cols 4 --tile-width 425
+                screens_dir = repo / ".agents" / "state" / "e2e" / "dx" / "screens"
+                screens_dir.mkdir(parents=True, exist_ok=True)
+                rgb = bytes([40, 80, 120]) * (425 * 900)
+                for fname in ("0001-splash.png", "0002-ar.png", "0003-dark.png", "0004-font.png", "0005-en.png"):
+                    _png_montage.write_png_rgb(screens_dir / fname, 425, 900, rgb)
+
+                m_raw = _run_e2e_raw([
+                    "--repo", str(repo), "--session", "dx", "montage",
+                    "--files", "0005-en.png", "0002-ar.png", "0003-dark.png", "0004-font.png", "0001-splash.png",
+                    "--exclude", "splash",
+                    "--cols", "4",
+                    "--tile-width", "425",
+                ])
+                m_res = json.loads(m_raw)
+                self.assertEqual(m_res["status"], "CREATED")
+                self.assertEqual(m_res["total_source_screenshots"], 4)
+                sheet = m_res["montages"][0]
+                self.assertEqual(sheet["tile_count"], 4)
+                self.assertEqual(sheet["cols"], 4)
+                self.assertEqual(sheet["rows"], 1)
+                self.assertEqual(sheet["width"], 1750)
+                tile_names = [Path(t["source"]).name for t in sheet["tiles"]]
+                self.assertEqual(tile_names, ["0005-en.png", "0002-ar.png", "0003-dark.png", "0004-font.png"])
+
+                # Invalid --cols rejected
+                _run_e2e_raw(["--repo", str(repo), "--session", "dx", "montage", "--cols", "9"], expect_rc=1)
+
+                # 4. profile set --settle-ms & --wait-stable
+                _run_e2e_raw(["--repo", str(repo), "--session", "dx", "profile", "set", "--theme", "dark", "--settle-ms", "-1"], expect_rc=1)
+                _run_e2e_raw(["--repo", str(repo), "--session", "dx", "profile", "set", "--theme", "dark", "--settle-ms", "20000"], expect_rc=1)
+
+                sleeps: list[float] = []
+                with mock.patch.object(phone_e2e.time, "sleep", side_effect=lambda s: sleeps.append(float(s))):
+                    p_settle = json.loads(_run_e2e_raw([
+                        "--repo", str(repo), "--session", "dx", "profile", "set",
+                        "--theme", "dark", "--settle-ms", "1500",
+                    ]))
+                    self.assertEqual(p_settle["settle_ms"], 1500)
+                    self.assertIn(1.5, sleeps)
+
+                    poll_state["mode"] = "splash_then_home"
+                    poll_state["fg_calls"] = 0
+                    p_stable = json.loads(_run_e2e_raw([
+                        "--repo", str(repo), "--session", "dx", "profile", "set",
+                        "--font-scale", "1.5", "--wait-stable",
+                    ]))
+                    self.assertTrue(p_stable["stability"]["stabilized"])
+                    self.assertGreaterEqual(p_stable["stability"]["polls"], 3)
+                    self.assertEqual(p_stable["stability"]["foreground"], "com.example.app/.MainActivity")
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

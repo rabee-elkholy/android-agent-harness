@@ -73,6 +73,7 @@ def _run_script(script_name: str, args: list[str], repo: Path) -> int:
     env = dict(os.environ)
     env["HARNESS_REPO"] = str(repo)
     env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     proc = subprocess.run([sys.executable, "-u", str(script_path), *args], cwd=str(repo), env=env)
     return int(proc.returncode)
 

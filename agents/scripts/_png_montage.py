@@ -496,6 +496,8 @@ def build_contact_sheet(
         "path": str(out_path),
         "width": out_w,
         "height": out_h,
+        "cols": cols,
+        "rows": rows,
         "tile_count": len(decoded),
         "tiles": tile_meta,
     }

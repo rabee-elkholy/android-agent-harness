@@ -52,6 +52,17 @@ _LEAF_INTERACTIVE_CLASSES = frozenset({
 DEVICE_HUB_PILL = "[Android Device Hub](sidecar://android-cli-plugin/device-hub/)"
 
 
+def _ensure_utf8_streams() -> None:
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def adb_executable() -> str:
     found = shutil.which("adb")
     if found:
@@ -800,6 +811,69 @@ def _is_oem_permission_denial(exc: ValidationError) -> bool:
     return any(tok in low for tok in ("securityexception", "permission denial", "not allowed", "android.permission.write"))
 
 
+def _is_splash_or_transition(foreground: str, elements: list[dict]) -> bool:
+    fg_low = str(foreground or "").lower()
+    if any(tok in fg_low for tok in ("splash", "launcheractivity", "startingwindow")):
+        return True
+    if not elements:
+        return True
+    if len(elements) <= 2 and all(
+        not el.get("clickable") and not el.get("text") and not el.get("desc")
+        for el in elements
+    ):
+        return True
+    return False
+
+
+def _wait_for_ui_stable(phone: Phone, *, timeout_s: float = 5.0, poll_s: float = 0.4) -> dict:
+    started = time.monotonic()
+    deadline = started + max(0.5, float(timeout_s))
+    polls = 0
+    last_hash = ""
+    last_fg = ""
+    stable_streak = 0
+    while True:
+        polls += 1
+        fg = ""
+        els: list[dict] = []
+        try:
+            fg = phone.foreground()
+            els = _meaningful(phone.nodes(), limit=MAX_NODES)
+        except ValidationError:
+            fg = ""
+            els = []
+        last_fg = fg
+        cur_hash = hashlib.sha256(
+            json.dumps({"fg": fg, "els": els}, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:12]
+        if not _is_splash_or_transition(fg, els):
+            if cur_hash == last_hash:
+                stable_streak += 1
+            else:
+                stable_streak = 1
+            last_hash = cur_hash
+            if stable_streak >= 2:
+                return {
+                    "stabilized": True,
+                    "polls": polls,
+                    "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+                    "ui_hash": cur_hash,
+                    "foreground": fg,
+                }
+        else:
+            last_hash = ""
+            stable_streak = 0
+        if time.monotonic() >= deadline:
+            return {
+                "stabilized": False,
+                "polls": polls,
+                "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+                "ui_hash": last_hash,
+                "foreground": last_fg,
+            }
+        time.sleep(poll_s)
+
+
 def cmd_profile(repo: Path, args) -> dict:
     sub = str(getattr(args, "subaction", None) or "status").lower()
     sid = _session_id(args)
@@ -830,6 +904,10 @@ def cmd_profile(repo: Path, args) -> dict:
 
     validated_locale = _validate_locale(args.locale) if args.locale is not None else None
     validated_scale = _format_font_scale(args.font_scale) if args.font_scale is not None else None
+    settle_ms = int(getattr(args, "settle_ms", 0) or 0)
+    if settle_ms < 0 or settle_ms > 15000:
+        raise ValidationError("--settle-ms must be between 0 and 15000")
+    wait_stable = bool(getattr(args, "wait_stable", False))
 
     session, path, phone, _ = _phone_for(repo, args)
     api = int(session.get("api_level") or 0)
@@ -900,6 +978,12 @@ def cmd_profile(repo: Path, args) -> dict:
             applied["high_contrast"] = {"status": "PERMISSION_DENIED", "reason": str(exc)}
             warnings.append("Device OEM denied ADB WRITE_SECURE_SETTINGS for high_text_contrast_enabled.")
 
+    if settle_ms > 0:
+        time.sleep(settle_ms / 1000.0)
+    stability: dict | None = None
+    if wait_stable:
+        stability = _wait_for_ui_stable(phone)
+
     label = _profile_label(active)
     session["active_device_profile"] = active
     session["profile_restored"] = False
@@ -907,7 +991,12 @@ def cmd_profile(repo: Path, args) -> dict:
     if label not in tested:
         tested.append(label)
     session["profiles_tested"] = tested
-    _log(session, "profile_set", {"profile": label, "applied": applied})
+    log_detail: dict = {"profile": label, "applied": applied}
+    if settle_ms > 0:
+        log_detail["settle_ms"] = settle_ms
+    if stability is not None:
+        log_detail["stability"] = stability
+    _log(session, "profile_set", log_detail)
     _save(path, session)
 
     statuses = {entry.get("status") for entry in applied.values()}
@@ -919,7 +1008,7 @@ def cmd_profile(repo: Path, args) -> dict:
         status = "PARTIAL"
     else:
         status = "APPLIED"
-    return {
+    out: dict = {
         "status": status,
         "session_id": sid,
         "profile_label": label,
@@ -929,6 +1018,11 @@ def cmd_profile(repo: Path, args) -> dict:
         "warnings": warnings,
         "profiles_tested": tested,
     }
+    if settle_ms > 0:
+        out["settle_ms"] = settle_ms
+    if stability is not None:
+        out["stability"] = stability
+    return out
 
 
 def _send_clock_reset(phone: Phone, package: str) -> str:
@@ -1074,7 +1168,53 @@ def _record_screenshot_entry(
     session["screenshots"] = entries[-60:]
 
 
+def _compact_elements(elements: list[dict]) -> list[dict]:
+    return [
+        el for el in elements
+        if isinstance(el, dict) and (el.get("text") or el.get("desc") or el.get("clickable"))
+    ]
+
+
+def _compact_observe_payload(result: dict) -> dict:
+    payload: dict = {
+        "foreground": result.get("foreground", ""),
+        "profile": result.get("profile", ""),
+    }
+    if "screenshot" in result:
+        payload["screenshot"] = result["screenshot"]
+    payload["a11y_warning_count"] = int(result.get("a11y_warning_count", 0) or 0)
+    payload["a11y_warnings"] = list(result.get("a11y_warnings") or [])
+    payload["elements"] = _compact_elements(list(result.get("elements") or []))
+    return payload
+
+
+def _format_compact_observe(result: dict) -> str:
+    payload = _compact_observe_payload(result)
+    lines = [
+        f"foreground: {payload['foreground']}",
+        f"profile: {payload['profile']}",
+    ]
+    if "screenshot" in payload:
+        lines.append(f"screenshot: {payload['screenshot']}")
+    lines.append(f"a11y_warning_count: {payload['a11y_warning_count']}")
+    for w in payload["a11y_warnings"]:
+        if not isinstance(w, dict):
+            continue
+        w_line = f"a11y: {w.get('code', '')} | {w.get('detail', '')} | bounds={w.get('bounds', [])}"
+        if w.get("text"):
+            w_line += f" | text={str(w['text']).replace(chr(10), ' ').replace(chr(13), ' ')}"
+        lines.append(w_line)
+    for el in payload["elements"]:
+        b = el.get("bounds") or []
+        b_str = f"[{b[0]},{b[1]},{b[2]},{b[3]}]" if isinstance(b, list) and len(b) == 4 else str(b)
+        txt = re.sub(r"\s+", " ", str(el.get("text") or "")).strip()
+        dsc = re.sub(r"\s+", " ", str(el.get("desc") or "")).strip()
+        lines.append(f"{b_str} | click={bool(el.get('clickable'))} | text={txt} | desc={dsc}")
+    return "\n".join(lines)
+
+
 def cmd_observe(repo: Path, args) -> dict:
+    _ensure_utf8_streams()
     session, path, phone, _ = _phone_for(repo, args)
     foreground = phone.foreground()
     flag_secure = False
@@ -1305,39 +1445,102 @@ def cmd_montage(repo: Path, args) -> dict:
     sid = _session_id(args)
     session, path = _load_session(repo, sid)
     filter_label = str(getattr(args, "label", "") or "").strip()
-    max_tiles = max(1, min(int(getattr(args, "max_tiles", None) or 4), 8))
+    cols_raw = getattr(args, "cols", None)
+    if cols_raw is not None:
+        cols_val = int(cols_raw)
+        if cols_val < 1 or cols_val > 8:
+            raise ValidationError("--cols must be between 1 and 8")
+    else:
+        cols_val = None
+
+    max_tiles_raw = getattr(args, "max_tiles", None)
+    if max_tiles_raw is not None:
+        max_tiles = max(1, min(int(max_tiles_raw), 8))
+    elif cols_val is not None:
+        max_tiles = max(4, cols_val)
+    else:
+        max_tiles = 4
+    effective_cols = cols_val if cols_val is not None else min(max_tiles, 4)
     tile_width = max(160, min(int(getattr(args, "tile_width", None) or 360), 720))
     tile_height = int(round(tile_width * 2.2))
 
-    raw_shots = list(session.get("screenshots") or [])
-    if not raw_shots:
-        screens_dir = path.parent / "screens"
-        if screens_dir.is_dir():
-            for png in sorted(screens_dir.glob("*.png")):
-                raw_shots.append({"path": str(png), "file": png.name, "profile": "default", "label": ""})
+    exclude_tokens = [
+        tok.strip().lower()
+        for raw in (getattr(args, "exclude", None) or [])
+        for tok in str(raw).split(",")
+        if tok.strip()
+    ]
 
-    candidates: list[dict] = []
+    def _is_excluded(p: Path) -> bool:
+        if not exclude_tokens:
+            return False
+        name_l = p.name.lower()
+        full_l = p.as_posix().lower()
+        return any(tok in name_l or tok in full_l for tok in exclude_tokens)
+
+    raw_shots = list(session.get("screenshots") or [])
+    screens_dir = path.parent / "screens"
+    if not raw_shots and screens_dir.is_dir():
+        for png in sorted(screens_dir.glob("*.png")):
+            raw_shots.append({"path": str(png), "file": png.name, "profile": "default", "label": ""})
+
+    meta_by_path: dict[str, dict] = {}
+    meta_by_name: dict[str, dict] = {}
     for item in raw_shots:
-        if not isinstance(item, dict) or not item.get("path"):
-            continue
-        p = Path(str(item["path"]))
-        if not p.is_file():
-            continue
-        lbl = str(item.get("label") or "").strip()
-        if filter_label and lbl.lower() != filter_label.lower():
-            continue
-        candidates.append({"path": p, "profile": str(item.get("profile") or "default"), "label": lbl})
+        if isinstance(item, dict) and item.get("path"):
+            sp = Path(str(item["path"]))
+            try:
+                meta_by_path[str(sp.resolve())] = item
+            except OSError:
+                meta_by_path[str(sp)] = item
+            meta_by_name[sp.name] = item
+
+    explicit_files = list(getattr(args, "files", None) or [])
+    candidates: list[dict] = []
+    if explicit_files:
+        for raw_f in explicit_files:
+            cand_p = Path(str(raw_f))
+            if not cand_p.is_absolute():
+                for base in (screens_dir, path.parent, repo):
+                    probe = base / cand_p
+                    if probe.is_file():
+                        cand_p = probe
+                        break
+            p = cand_p.resolve()
+            if not p.is_file():
+                raise ValidationError(f"montage --files entry not found: {raw_f}")
+            if _is_excluded(p):
+                continue
+            rec = meta_by_path.get(str(p)) or meta_by_name.get(p.name)
+            prof = str(rec.get("profile") or p.stem) if isinstance(rec, dict) else p.stem
+            lbl = str(rec.get("label") or "").strip() if isinstance(rec, dict) else ""
+            candidates.append({"path": p, "profile": prof, "label": lbl})
+    else:
+        for item in raw_shots:
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            p = Path(str(item["path"]))
+            if not p.is_file() or _is_excluded(p):
+                continue
+            lbl = str(item.get("label") or "").strip()
+            if filter_label and lbl.lower() != filter_label.lower():
+                continue
+            candidates.append({"path": p, "profile": str(item.get("profile") or "default"), "label": lbl})
 
     if not candidates:
         raise ValidationError(
             f"no captured screenshots found for session '{sid}'"
             + (f" matching --label '{filter_label}'" if filter_label else "")
+            + (f" after --exclude {exclude_tokens}" if exclude_tokens else "")
         )
 
     groups: dict[str, list[dict]] = {}
-    for cand in candidates:
-        key = cand["label"] or "session"
-        groups.setdefault(key, []).append(cand)
+    if explicit_files:
+        groups[filter_label or "custom"] = candidates
+    else:
+        for cand in candidates:
+            key = cand["label"] or "session"
+            groups.setdefault(key, []).append(cand)
 
     montage_dir = path.parent / "montages"
     montage_dir.mkdir(parents=True, exist_ok=True)
@@ -1369,7 +1572,7 @@ def cmd_montage(repo: Path, args) -> dict:
             meta = build_contact_sheet(
                 tiles,
                 out_path,
-                max_cols=min(4, len(tiles)),
+                max_cols=min(effective_cols, len(tiles)),
                 tile_width=tile_width,
                 tile_height=tile_height,
             )
@@ -1900,9 +2103,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--serial", default=None)
     parser.add_argument("--restart", action="store_true")
     parser.add_argument("--screenshot", nargs="?", const="1", default=None)
+    parser.add_argument("--compact", action="store_true", help="observe: concise UTF-8 output (or compact JSON with --json) keeping only interactive/text/desc elements")
     parser.add_argument("--max-nodes", dest="max_nodes", type=int, help=f"observe: max serialized UI nodes (default {MAX_NODES}, 1..500)")
     parser.add_argument("--label", help="observe/screenshot/montage: semantic screen tag (e.g. home, details)")
-    parser.add_argument("--max-tiles", dest="max_tiles", type=int, default=4, help="montage: max tiles per sheet (1..8)")
+    parser.add_argument("--max-tiles", dest="max_tiles", type=int, default=None, help="montage: max tiles per sheet (1..8, default 4)")
+    parser.add_argument("--files", dest="files", nargs="+", action="extend", default=None, help="montage: explicit PNG paths or session screens/ basenames in exact tile order")
+    parser.add_argument("--exclude", dest="exclude", action="append", default=[], help="montage: filename or substring to exclude (repeatable or comma-separated)")
+    parser.add_argument("--cols", dest="cols", type=int, default=None, help="montage: columns per sheet (1..8, default min(max_tiles, 4))")
     parser.add_argument("--tile-width", dest="tile_width", type=int, default=360, help="montage: tile width in px")
     parser.add_argument("--out", help="montage: optional output PNG path")
     parser.add_argument("--resource-id")
@@ -1927,6 +2134,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--theme", choices=PROFILE_THEMES, help="profile set: UI night mode")
     parser.add_argument("--font-scale", dest="font_scale", help="profile set: system font_scale (0.85..2.0)")
     parser.add_argument("--high-contrast", dest="high_contrast", choices=PROFILE_HIGH_CONTRAST, help="profile set: high text contrast")
+    parser.add_argument("--settle-ms", dest="settle_ms", type=int, default=0, help="profile set: milliseconds to wait after applying profile changes (0..15000, default 0)")
+    parser.add_argument("--wait-stable", dest="wait_stable", action="store_true", help="profile set: poll UI hierarchy briefly until ui_hash stabilizes on a non-splash screen")
     parser.add_argument("--offset-days", dest="offset_days", type=int, default=None, help="clock set: unbounded day offset from real time (e.g. 1, 7, 61, 280, 365, -7)")
     parser.add_argument("--iso", dest="iso", default=None, help="clock set: exact ISO-8601 UTC timestamp (e.g. 2027-02-08T04:00:00Z)")
     parser.add_argument("--package", dest="package", default=None, help="clock set/reset: optional Android package override")
@@ -1943,6 +2152,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    _ensure_utf8_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -2005,7 +2215,13 @@ def main(argv=None) -> int:
     repo = args.repo.resolve()
     try:
         result = handlers[args.action](repo, args)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.action == "observe" and getattr(args, "compact", False):
+            if getattr(args, "json", False):
+                print(json.dumps(_compact_observe_payload(result), ensure_ascii=False, separators=(",", ":")))
+            else:
+                print(_format_compact_observe(result))
+        else:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValidationError) as exc:
         message = str(exc)
