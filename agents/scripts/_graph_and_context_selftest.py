@@ -706,6 +706,160 @@ class GraphAndContextTests(unittest.TestCase):
             self.assertIn("Canvas: #FBF8F5", md_root)
             self.assertNotIn("...[truncated]", md_root)
 
+    def test_15_qa_ledger_dependency_tracking_and_resolution(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import qa_ledger
+
+        def _run_qa(argv: list[str], expect_rc: int = 0) -> dict:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = qa_ledger.main(argv)
+            self.assertEqual(rc, expect_rc, buf.getvalue())
+            return json.loads(buf.getvalue())
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _make_multi_module_repo(Path(tmp))
+            engine = GraphEngine(repo)
+            engine.sync(force_full=True)
+            engine.save_cache()
+
+            # 1. Register QA-BASE and QA-DEP waiting on FIX:egyptian-dinner + QA-BASE
+            _run_qa([
+                "add", "--repo", str(repo), "--id", "QA-BASE",
+                "--feature", "app", "--screen", "HomeScreen", "--title", "Base home loads",
+                "--files", "app/src/main/kotlin/demo/HomeScreen.kt", "--json",
+            ])
+            added_dep = _run_qa([
+                "add", "--repo", str(repo), "--id", "QA-DEP",
+                "--feature", "app", "--screen", "HomeScreen", "--title", "Egyptian dinner renders",
+                "--files", "app/src/main/kotlin/demo/HomeScreen.kt",
+                "--depends-on", "FIX:egyptian-dinner",
+                "--depends-on", "QA-BASE",
+                "--json",
+            ])
+            self.assertEqual(added_dep["case"]["depends_on"], ["FIX:egyptian-dinner", "QA-BASE"])
+
+            plan1 = _run_qa(["plan", "--repo", str(repo), "--json"])
+            self.assertEqual(plan1["summary"]["waiting_dependency"], 1)
+            self.assertEqual(plan1["summary"]["must_run"], 1)
+            self.assertEqual(plan1["summary"]["total_cases"], 2)
+            self.assertEqual(len(plan1["waiting_dependency"]), 1)
+            w0 = plan1["waiting_dependency"][0]
+            self.assertEqual(w0["id"], "QA-DEP")
+            self.assertEqual(w0["reason"], "WAITING_DEPENDENCY")
+            self.assertEqual(w0["blocked_by"], ["FIX:egyptian-dinner", "QA-BASE"])
+
+            # 2. resolve-dep rejects registered QA case ID; resolves FIX:egyptian-dinner -> still waiting on QA-BASE
+            rej = _run_qa(["resolve-dep", "--repo", str(repo), "--id", "QA-BASE", "--json"], expect_rc=1)
+            self.assertEqual(rej["status"], "ERROR")
+
+            res1 = _run_qa([
+                "resolve-dep", "--repo", str(repo),
+                "--id", "FIX:egyptian-dinner",
+                "--note", "patched meal planner",
+                "--json",
+            ])
+            self.assertEqual(res1["unblocked_case_ids"], [])
+            self.assertEqual(res1["still_waiting_case_ids"], ["QA-DEP"])
+
+            plan2 = _run_qa(["plan", "--repo", str(repo), "--json"])
+            self.assertEqual(plan2["waiting_dependency"][0]["blocked_by"], ["QA-BASE"])
+
+            # 3. record QA-BASE PASS -> QA-DEP automatically moves to must_run
+            rec = _run_qa([
+                "record", "--repo", str(repo),
+                "--id", "QA-BASE", "--status", "PASS", "--observed", "Verified",
+                "--json",
+            ])
+            self.assertEqual(rec["unblocked_case_ids"], ["QA-DEP"])
+
+            plan3 = _run_qa(["plan", "--repo", str(repo), "--json"])
+            self.assertEqual(plan3["waiting_dependency"], [])
+            self.assertEqual(plan3["summary"]["waiting_dependency"], 0)
+            self.assertEqual([c["id"] for c in plan3["must_run"]], ["QA-DEP"])
+            self.assertEqual([c["id"] for c in plan3["skip_verified"]], ["QA-BASE"])
+
+            # 4. unresolve-dep FIX:egyptian-dinner -> QA-DEP returns to waiting_dependency
+            unres = _run_qa(["unresolve-dep", "--repo", str(repo), "--id", "FIX:egyptian-dinner", "--json"])
+            self.assertTrue(unres["was_resolved"])
+            self.assertEqual(unres["reblocked_case_ids"], ["QA-DEP"])
+
+            plan4 = _run_qa(["plan", "--repo", str(repo), "--json"])
+            self.assertEqual(len(plan4["waiting_dependency"]), 1)
+            self.assertEqual(plan4["waiting_dependency"][0]["id"], "QA-DEP")
+            self.assertEqual(plan4["waiting_dependency"][0]["blocked_by"], ["FIX:egyptian-dinner"])
+
+            # 5. report includes Waiting on Dependencies row & table
+            rep = _run_qa(["report", "--repo", str(repo), "--json"])
+            rep_md = Path(rep["report_file"]).read_text(encoding="utf-8")
+            self.assertIn("| Waiting on Dependencies (WAITING_DEPENDENCY) | 1 |", rep_md)
+            self.assertIn("### Waiting on Dependencies", rep_md)
+            self.assertIn("| ID | Feature | Screen | Blocked By |", rep_md)
+            self.assertIn("`QA-DEP`", rep_md)
+            self.assertIn("`FIX:egyptian-dinner`", rep_md)
+
+            # 6. list-deps & status reflect both qa_case and named_dependency
+            deps = _run_qa(["list-deps", "--repo", str(repo), "--json"])
+            by_dep = {d["id"]: d for d in deps["dependencies"]}
+            self.assertEqual(by_dep["QA-BASE"]["kind"], "qa_case")
+            self.assertEqual(by_dep["QA-BASE"]["status"], "RESOLVED")
+            self.assertEqual(by_dep["QA-BASE"]["referenced_by"], ["QA-DEP"])
+            self.assertEqual(by_dep["FIX:egyptian-dinner"]["kind"], "named_dependency")
+            self.assertEqual(by_dep["FIX:egyptian-dinner"]["status"], "PENDING")
+            self.assertEqual(by_dep["FIX:egyptian-dinner"]["referenced_by"], ["QA-DEP"])
+
+            st = _run_qa(["status", "--repo", str(repo), "--json"])
+            self.assertEqual(st["waiting_dependency"], 1)
+            self.assertEqual(st["resolved_dependencies"], 0)
+
+            # 7. Updating QA-DEP without --depends-on preserves depends_on; --clear-depends-on clears it
+            upd = _run_qa([
+                "add", "--repo", str(repo), "--id", "QA-DEP",
+                "--feature", "app", "--screen", "HomeScreen", "--title", "Egyptian dinner renders v2",
+                "--files", "app/src/main/kotlin/demo/HomeScreen.kt", "--json",
+            ])
+            self.assertEqual(upd["case"]["depends_on"], ["FIX:egyptian-dinner", "QA-BASE"])
+
+            cleared = _run_qa([
+                "add", "--repo", str(repo), "--id", "QA-DEP",
+                "--feature", "app", "--screen", "HomeScreen", "--title", "Egyptian dinner renders v2",
+                "--files", "app/src/main/kotlin/demo/HomeScreen.kt",
+                "--clear-depends-on", "--json",
+            ])
+            self.assertEqual(cleared["case"]["depends_on"], [])
+
+            # 8. qa import supports depends_on and cycle detection is safe (no infinite recursion)
+            cyc_file = repo / "cycle_cases.json"
+            cyc_file.write_text(
+                json.dumps([
+                    {
+                        "id": "QA-CYC-A",
+                        "feature": "app",
+                        "screen": "HomeScreen",
+                        "title": "Cycle A",
+                        "covered_files": ["app/src/main/kotlin/demo/HomeScreen.kt"],
+                        "depends_on": ["QA-CYC-B"],
+                    },
+                    {
+                        "id": "QA-CYC-B",
+                        "feature": "app",
+                        "screen": "HomeScreen",
+                        "title": "Cycle B",
+                        "covered_files": ["app/src/main/kotlin/demo/HomeScreen.kt"],
+                        "depends_on": "QA-CYC-A",
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            _run_qa(["import", "--repo", str(repo), "--file", str(cyc_file), "--json"])
+            _run_qa(["record", "--repo", str(repo), "--id", "QA-CYC-A", "--status", "PASS", "--json"])
+            _run_qa(["record", "--repo", str(repo), "--id", "QA-CYC-B", "--status", "PASS", "--json"])
+            plan_cyc = _run_qa(["plan", "--repo", str(repo), "--json"])
+            waiting_ids = {w["id"] for w in plan_cyc["waiting_dependency"]}
+            self.assertIn("QA-CYC-A", waiting_ids)
+            self.assertIn("QA-CYC-B", waiting_ids)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GraphAndContextTests)

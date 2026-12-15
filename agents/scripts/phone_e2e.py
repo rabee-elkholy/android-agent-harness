@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +33,8 @@ ISSUE_CATEGORIES = ("CRASH", "RTL", "LAYOUT", "A11Y", "FLOW", "LOGIC", "PERF", "
 PROFILE_THEMES = ("light", "dark", "auto")
 PROFILE_HIGH_CONTRAST = ("on", "off")
 LOCALE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+PACKAGE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
+ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$")
 MAX_NODES = 250
 MAX_SCENARIOS = 40
 MAX_A11Y_WARNINGS = 25
@@ -510,6 +513,29 @@ def _validate_locale(raw: str) -> str:
     return cleaned
 
 
+def _validate_iso_timestamp(raw: str) -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned or not ISO_TIMESTAMP_RE.fullmatch(cleaned):
+        raise ValidationError(
+            f"invalid --iso timestamp '{raw}'; expected ISO-8601 UTC timestamp like 2027-02-08T04:00:00Z"
+        )
+    normalized = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+    try:
+        datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValidationError(
+            f"invalid --iso timestamp '{raw}'; expected valid calendar date/time like 2027-02-08T04:00:00Z"
+        ) from exc
+    return cleaned
+
+
+def _validate_package_name(raw: str) -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned or not PACKAGE_NAME_RE.fullmatch(cleaned):
+        raise ValidationError(f"invalid --package '{raw}'; expected Android package name like com.example.app")
+    return cleaned
+
+
 def _profile_label(profile: dict | None) -> str:
     if not isinstance(profile, dict) or not profile:
         return "default"
@@ -600,6 +626,7 @@ def cmd_start(repo: Path, args) -> dict:
         session.setdefault("last_ui_hash", None)
         session.setdefault("profiles_tested", [])
         session.setdefault("issue_count", 0)
+        session.setdefault("virtual_clock", None)
     else:
         api = phone.api_level()
         model = phone.device_model()
@@ -624,6 +651,7 @@ def cmd_start(repo: Path, args) -> dict:
             "original_device_profile": None,
             "profile_restored": False,
             "profiles_tested": [],
+            "virtual_clock": None,
             "a11y_summary": {},
             "screenshots": [],
             "montages": [],
@@ -673,8 +701,10 @@ def _phone_for(repo: Path, args) -> tuple[dict, Path, Phone, str]:
             raise
         cmd_start(repo, args)
         session, path = _load_session(repo, sid)
-    allow_when_finished = args.action in {"observe", "screenshot"} or (
-        args.action == "profile" and getattr(args, "subaction", None) in {"restore", "status"}
+    allow_when_finished = (
+        args.action in {"observe", "screenshot"}
+        or (args.action == "profile" and getattr(args, "subaction", None) in {"restore", "status"})
+        or (args.action == "clock" and getattr(args, "subaction", None) in {"reset", "status"})
     )
     if session.get("state") == "FINISHED" and not allow_when_finished:
         raise ValidationError(f"E2E session '{sid}' already finished; restart with: python .agents/harness.py e2e start --restart")
@@ -898,6 +928,106 @@ def cmd_profile(repo: Path, args) -> dict:
         "applied": applied,
         "warnings": warnings,
         "profiles_tested": tested,
+    }
+
+
+def _send_clock_reset(phone: Phone, package: str) -> str:
+    cmd = ["shell", "am", "broadcast", "-a", f"{package}.DEV_CLOCK_RESET", "-p", package]
+    if phone.user != "0":
+        cmd.extend(["--user", phone.user])
+    return phone.call(cmd, 15)
+
+
+def _reset_virtual_clock(phone: Phone, session: dict, *, package: str | None = None) -> dict:
+    vc = session.get("virtual_clock") if isinstance(session.get("virtual_clock"), dict) else {}
+    pkg = package or str(vc.get("package") or session.get("application_id") or phone.package)
+    out = _send_clock_reset(phone, pkg)
+    session["virtual_clock"] = None
+    _log(session, "clock_reset", {"package": pkg})
+    return {
+        "status": "RESET",
+        "package": pkg,
+        "broadcast_output": out.strip()[:200],
+    }
+
+
+def cmd_clock(repo: Path, args) -> dict:
+    sub = str(getattr(args, "subaction", None) or "status").lower()
+    sid = _session_id(args)
+    if sub == "status":
+        session, _ = _load_session(repo, sid)
+        vc = session.get("virtual_clock")
+        return {
+            "status": "OK",
+            "session_id": sid,
+            "active": bool(isinstance(vc, dict) and vc.get("active")),
+            "virtual_clock": vc,
+        }
+
+    pkg_override = _validate_package_name(args.package) if getattr(args, "package", None) else None
+
+    if sub == "reset":
+        session, path, phone, _ = _phone_for(repo, args)
+        res = _reset_virtual_clock(phone, session, package=pkg_override)
+        _save(path, session)
+        return {"session_id": sid, "virtual_clock": None, **res}
+
+    if sub != "set":
+        raise ValidationError(f"unknown clock subcommand '{sub}'; expected set, reset, or status")
+
+    offset_days = getattr(args, "offset_days", None)
+    raw_iso = getattr(args, "iso", None)
+    if (offset_days is None) == (raw_iso is None):
+        raise ValidationError("clock set requires exactly one of --offset-days <int> or --iso <YYYY-MM-DDTHH:MM:SSZ>")
+
+    iso_val = _validate_iso_timestamp(raw_iso) if raw_iso is not None else None
+    session, path, phone, _ = _phone_for(repo, args)
+    pkg = pkg_override or str(session.get("application_id") or phone.package)
+
+    if offset_days is not None:
+        cmd = [
+            "shell", "am", "broadcast",
+            "-a", f"{pkg}.DEV_CLOCK_SET",
+            "-p", pkg,
+            "--ei", "offset_days", str(int(offset_days)),
+        ]
+    else:
+        cmd = [
+            "shell", "am", "broadcast",
+            "-a", f"{pkg}.DEV_CLOCK_SET",
+            "-p", pkg,
+            "--es", "iso", str(iso_val),
+        ]
+    if phone.user != "0":
+        cmd.extend(["--user", phone.user])
+    out = phone.call(cmd, 15)
+
+    clock_state = {
+        "active": True,
+        "mode": "offset_days" if offset_days is not None else "iso",
+        "offset_days": int(offset_days) if offset_days is not None else None,
+        "iso": iso_val,
+        "package": pkg,
+        "set_at": utc_now(),
+        "broadcast_action": f"{pkg}.DEV_CLOCK_SET",
+    }
+    session["virtual_clock"] = clock_state
+    _log(
+        session,
+        "clock_set",
+        {
+            "package": pkg,
+            "mode": clock_state["mode"],
+            "offset_days": clock_state["offset_days"],
+            "iso": iso_val,
+        },
+    )
+    _save(path, session)
+    return {
+        "status": "APPLIED",
+        "session_id": sid,
+        "virtual_clock": clock_state,
+        "broadcast_output": out.strip()[:200],
     }
 
 
@@ -1392,6 +1522,7 @@ def cmd_status(repo: Path, args) -> dict:
         "state": session["state"],
         "profile_label": _active_profile_label(session),
         "profiles_tested": session.get("profiles_tested") or [],
+        "virtual_clock": session.get("virtual_clock"),
         "issue_count": session.get("issue_count", 0),
         "pending_developer": session.get("pending_developer"),
         "scenarios": session["scenarios"],
@@ -1431,6 +1562,7 @@ def _render_report_md(
     logcat_summary: dict,
     leak_summary: dict,
     profile_restore: dict,
+    clock_reset: dict | None = None,
 ) -> str:
     profiles_tested = session.get("profiles_tested") or ([_active_profile_label(session)] if session.get("scenarios") else [])
     profiles_str = ", ".join(f"`{p}`" for p in profiles_tested) if profiles_tested else "`default`"
@@ -1464,6 +1596,11 @@ def _render_report_md(
         f"- **LeakCanary**: `{leak_summary.get('status', 'SKIPPED')}` (leaks={leak_summary.get('leaks_detected', 0)})",
         f"- **A11Y Warnings (unique)**: {a11y_total}",
         f"- **Device Profile Restore**: `{profile_restore.get('status', 'NOOP')}`",
+        *(
+            [f"- **Virtual Clock Reset**: `{clock_reset.get('status', 'NOOP')}`"]
+            if isinstance(clock_reset, dict) and clock_reset.get("status") not in (None, "NOOP")
+            else []
+        ),
         "",
         "## Scenarios",
         "",
@@ -1581,6 +1718,18 @@ def cmd_finish(repo: Path, args) -> dict:
     else:
         profile_restore = {"status": "ALREADY_RESTORED" if session.get("profile_restored") else "NOOP"}
 
+    vc = session.get("virtual_clock")
+    if isinstance(vc, dict) and vc.get("active"):
+        if phone is not None:
+            try:
+                clock_reset = _reset_virtual_clock(phone, session)
+            except ValidationError as exc:
+                clock_reset = {"status": "ERROR", "reason": str(exc)}
+        else:
+            clock_reset = {"status": "SKIPPED", "reason": "Phone disconnected; reconnect and run `e2e clock reset`."}
+    else:
+        clock_reset = {"status": "NOOP"}
+
     logcat_summary: dict = {"status": "SKIPPED", "crash_count": 0, "anr_count": 0, "total_fatals": 0, "fatals": [], "warnings": []}
     if phone is not None:
         try:
@@ -1628,7 +1777,9 @@ def cmd_finish(repo: Path, args) -> dict:
     )
     session.update(state="FINISHED", finished_at=utc_now(), verdict=verdict, counts=counts, issues_summary=issues_summary)
 
-    report_text = _render_report_md(sid, session, verdict, counts, issues, logcat_summary, leak_summary, profile_restore)
+    report_text = _render_report_md(
+        sid, session, verdict, counts, issues, logcat_summary, leak_summary, profile_restore, clock_reset=clock_reset
+    )
     report = path.parent / "report.md"
     report.write_text(report_text, encoding="utf-8", newline="\n")
     _save(path, session)
@@ -1643,6 +1794,7 @@ def cmd_finish(repo: Path, args) -> dict:
         "logcat_check": logcat_summary,
         "leak_check": leak_summary,
         "profile_restore": profile_restore,
+        "clock_reset": clock_reset,
         "report": str(report),
         "issues_file": str(issues_file) if issues_file.is_file() else "",
         "export_maestro_command": f"python .agents/harness.py maestro export-e2e --session {sid}",
@@ -1726,17 +1878,22 @@ def cmd_perf(repo: Path, args) -> dict:
     return metrics
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
         choices=(
-            "start", "profile", "observe", "tap", "type", "key", "swipe", "wait",
+            "start", "profile", "clock", "observe", "tap", "type", "key", "swipe", "wait",
             "restart", "screenshot", "montage", "perf", "add", "step", "result", "issue",
             "need-developer", "resume", "status", "finish",
         ),
     )
-    parser.add_argument("subaction", nargs="?", default=None, help="Subcommand for `profile` (set|restore|status) or `perf` (reset|capture)")
+    parser.add_argument(
+        "subaction",
+        nargs="?",
+        default=None,
+        help="Subcommand for `profile` (set|restore|status), `clock` (set|reset|status), or `perf` (reset|capture)",
+    )
     parser.add_argument("--repo", type=Path, default=Path(os.environ.get("HARNESS_REPO") or Path(__file__).resolve().parents[2]))
     parser.add_argument("--session", default="default", help="E2E session name")
     parser.add_argument("--task-id", "--task", dest="task_id", default="")
@@ -1770,6 +1927,9 @@ def main(argv=None) -> int:
     parser.add_argument("--theme", choices=PROFILE_THEMES, help="profile set: UI night mode")
     parser.add_argument("--font-scale", dest="font_scale", help="profile set: system font_scale (0.85..2.0)")
     parser.add_argument("--high-contrast", dest="high_contrast", choices=PROFILE_HIGH_CONTRAST, help="profile set: high text contrast")
+    parser.add_argument("--offset-days", dest="offset_days", type=int, default=None, help="clock set: unbounded day offset from real time (e.g. 1, 7, 61, 280, 365, -7)")
+    parser.add_argument("--iso", dest="iso", default=None, help="clock set: exact ISO-8601 UTC timestamp (e.g. 2027-02-08T04:00:00Z)")
+    parser.add_argument("--package", dest="package", default=None, help="clock set/reset: optional Android package override")
     parser.add_argument("--keep-profile", action="store_true", help="finish: keep active device QA profile without auto-restore")
     parser.add_argument("--record-ledger", dest="record_ledger", action="store_true", help="perf capture: persist gfxinfo baseline into qa-ledger.json")
     parser.add_argument("--severity", choices=ISSUE_SEVERITIES, help="issue: defect severity")
@@ -1779,11 +1939,19 @@ def main(argv=None) -> int:
     parser.add_argument("--actual", help="issue: actual behavior")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.action == "profile":
         if args.subaction not in (None, "set", "restore", "status"):
             parser.error(f"profile subcommand must be set, restore, or status (got '{args.subaction}')")
+    elif args.action == "clock":
+        if args.subaction not in (None, "set", "reset", "status"):
+            parser.error(f"clock subcommand must be set, reset, or status (got '{args.subaction}')")
     elif args.action == "perf":
         if args.subaction not in (None, "reset", "capture"):
             parser.error(f"perf subcommand must be reset or capture (got '{args.subaction}')")
@@ -1814,6 +1982,7 @@ def main(argv=None) -> int:
     handlers = {
         "start": cmd_start,
         "profile": cmd_profile,
+        "clock": cmd_clock,
         "observe": cmd_observe,
         "tap": cmd_tap,
         "type": cmd_type,

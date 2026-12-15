@@ -1017,6 +1017,139 @@ class GradleAndDeviceTests(unittest.TestCase):
                 self.assertEqual(cm.exception.code, 0)
                 mock_warm.assert_called_once_with(repo, hold_windows=False)
 
+    def test_20_phone_e2e_virtual_clock_bridge(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        # 1. Parser accepts unbounded offset_days, exact ISO timestamp, reset, and status
+        parser = phone_e2e.build_parser()
+        a_off = parser.parse_args(["clock", "set", "--session", "clk", "--offset-days", "61"])
+        self.assertEqual((a_off.action, a_off.subaction, a_off.session, a_off.offset_days, a_off.iso), ("clock", "set", "clk", 61, None))
+
+        a_neg = parser.parse_args(["clock", "set", "--session", "clk", "--offset-days", "-7"])
+        self.assertEqual(a_neg.offset_days, -7)
+
+        a_iso = parser.parse_args(["clock", "set", "--session", "clk", "--iso", "2027-02-08T04:00:00Z"])
+        self.assertEqual((a_iso.action, a_iso.subaction, a_iso.iso, a_iso.offset_days), ("clock", "set", "2027-02-08T04:00:00Z", None))
+
+        a_rst = parser.parse_args(["clock", "reset", "--session", "clk"])
+        self.assertEqual((a_rst.action, a_rst.subaction, a_rst.session), ("clock", "reset", "clk"))
+
+        a_st = parser.parse_args(["clock", "status", "--session", "clk"])
+        self.assertEqual((a_st.action, a_st.subaction, a_st.session), ("clock", "status", "clk"))
+
+        def _run_e2e(argv: list[str], expect_rc: int = 0) -> dict:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = phone_e2e.main(argv)
+            self.assertEqual(rc, expect_rc, buf.getvalue())
+            return json.loads(buf.getvalue())
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp) / "app"
+            (repo / ".agents" / "state").mkdir(parents=True)
+            adb_calls: list[list[str]] = []
+
+            def fake_call(self_phone, args, timeout=15, binary=False):
+                adb_calls.append(list(args))
+                if args[:3] == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "34"
+                if args[:3] == ["shell", "getprop", "ro.product.manufacturer"]:
+                    return "Google"
+                if args[:3] == ["shell", "getprop", "ro.product.model"]:
+                    return "Pixel 8"
+                if args[:3] == ["shell", "wm", "density"]:
+                    return "Physical density: 420"
+                if args[:3] == ["shell", "wm", "size"]:
+                    return "Physical size: 1080x2400"
+                if args[:2] == ["shell", "date"]:
+                    return "12-15 13:00:00.000"
+                if args[:3] == ["shell", "dumpsys", "activity"]:
+                    return "topResumedActivity=ActivityRecord{1 u0 com.example.app/.MainActivity t1}"
+                if args[:3] == ["shell", "am", "broadcast"]:
+                    return "Broadcasting: Intent { ... }\nBroadcast completed: result=0"
+                return ""
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=["SER12345"]),
+                mock.patch.object(phone_e2e.Phone, "call", fake_call),
+                mock.patch.object(
+                    logcat_doctor,
+                    "check_session_logcat",
+                    return_value={"status": "PASS", "crash_count": 0, "anr_count": 0, "total_fatals": 0, "fatals": [], "warnings": [], "window": "12-15 13:00:00.000"},
+                ),
+            ):
+                _run_e2e(["--repo", str(repo), "--session", "clk", "start"])
+
+                # 2. Validation errors: missing flags, conflicting flags, invalid ISO calendar date
+                _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "set"], expect_rc=1)
+                _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "set", "--offset-days", "7", "--iso", "2027-02-08T04:00:00Z"], expect_rc=1)
+                _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "set", "--iso", "2027-02-30T04:00:00Z"], expect_rc=1)
+
+                # 3. clock set --offset-days 61 sends DEV_CLOCK_SET with --ei offset_days 61
+                adb_calls.clear()
+                res_off = _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "set", "--offset-days", "61"])
+                self.assertEqual(res_off["status"], "APPLIED")
+                self.assertEqual(res_off["virtual_clock"]["offset_days"], 61)
+                self.assertIn(
+                    ["shell", "am", "broadcast", "-a", "com.example.app.DEV_CLOCK_SET", "-p", "com.example.app", "--ei", "offset_days", "61"],
+                    adb_calls,
+                )
+
+                # 4. clock status returns active virtual_clock from session.json
+                st_on = _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "status"])
+                self.assertTrue(st_on["active"])
+                self.assertEqual(st_on["virtual_clock"]["offset_days"], 61)
+
+                # 5. clock set --iso with --package override sends --es iso
+                adb_calls.clear()
+                res_iso = _run_e2e([
+                    "--repo", str(repo), "--session", "clk", "clock", "set",
+                    "--iso", "2027-02-08T04:00:00Z", "--package", "com.curafit.debug",
+                ])
+                self.assertEqual(res_iso["virtual_clock"]["iso"], "2027-02-08T04:00:00Z")
+                self.assertIn(
+                    ["shell", "am", "broadcast", "-a", "com.curafit.debug.DEV_CLOCK_SET", "-p", "com.curafit.debug", "--es", "iso", "2027-02-08T04:00:00Z"],
+                    adb_calls,
+                )
+
+                # 6. clock reset sends DEV_CLOCK_RESET and clears virtual_clock
+                adb_calls.clear()
+                res_rst = _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "reset"])
+                self.assertEqual(res_rst["status"], "RESET")
+                self.assertIsNone(res_rst["virtual_clock"])
+                self.assertIn(
+                    ["shell", "am", "broadcast", "-a", "com.curafit.debug.DEV_CLOCK_RESET", "-p", "com.curafit.debug"],
+                    adb_calls,
+                )
+                st_off = _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "status"])
+                self.assertFalse(st_off["active"])
+                self.assertIsNone(st_off["virtual_clock"])
+
+                # 7. e2e finish auto-resets active virtual_clock when connected
+                _run_e2e(["--repo", str(repo), "--session", "clk", "clock", "set", "--offset-days", "280"])
+                adb_calls.clear()
+                fin = _run_e2e(["--repo", str(repo), "--session", "clk", "finish", "--force"])
+                self.assertEqual(fin["clock_reset"]["status"], "RESET")
+                self.assertIn(
+                    ["shell", "am", "broadcast", "-a", "com.example.app.DEV_CLOCK_RESET", "-p", "com.example.app"],
+                    adb_calls,
+                )
+                sess_done = json.loads((repo / ".agents" / "state" / "e2e" / "clk" / "session.json").read_text(encoding="utf-8"))
+                self.assertIsNone(sess_done["virtual_clock"])
+
+                # 8. e2e finish with active virtual_clock is non-fatal when phone is disconnected
+                _run_e2e(["--repo", str(repo), "--session", "clk2", "start"])
+                _run_e2e(["--repo", str(repo), "--session", "clk2", "clock", "set", "--offset-days", "365"])
+
+            with (
+                mock.patch.object(phone_e2e, "adb_executable", return_value="adb"),
+                mock.patch.object(_repo_files, "matching_adb_serials", return_value=[]),
+            ):
+                fin_disc = _run_e2e(["--repo", str(repo), "--session", "clk2", "finish", "--force"])
+                self.assertEqual(fin_disc["clock_reset"]["status"], "SKIPPED")
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(GradleAndDeviceTests)

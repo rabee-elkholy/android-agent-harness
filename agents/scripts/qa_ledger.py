@@ -10,9 +10,12 @@ Subcommands:
     import     Bulk-import QA test cases from a JSON file.
     record     Record a test verdict (PASS/FAIL/BLOCKED/SKIPPED) and snapshot file + 1-hop dependency hashes.
     ux-record  Record a screen's Goal-Fulfillment & 7-Axis UI/UX Critique (single or bulk JSON).
-    plan       Deterministically compute MUST_RUN vs SKIP_VERIFIED vs UNCOVERED_SCREEN vs STALE_UX (0 LLM tokens).
-    report     Generate a dual-part Markdown report (Functional Defects + Screen Goal & UX Critique).
-    status     Print concise ledger coverage counts.
+    plan          Deterministically compute MUST_RUN vs SKIP_VERIFIED vs WAITING_DEPENDENCY vs UNCOVERED_SCREEN vs STALE_UX (0 LLM tokens).
+    resolve-dep   Mark a named non-case dependency as resolved and report newly unblocked cases.
+    unresolve-dep Remove a named dependency from resolved_dependencies and report reblocked cases.
+    list-deps     List all referenced QA-case and named dependencies with PENDING/RESOLVED status.
+    report        Generate a dual-part Markdown report (Functional Defects + Screen Goal & UX Critique).
+    status        Print concise ledger coverage counts.
 """
 from __future__ import annotations
 
@@ -82,6 +85,7 @@ _COMPANION_SKIP_SEGMENTS = (
 )
 _COMPANION_PREFERRED_PREFIXES = ("server/", "src/", "api/", "routes/", "handlers/", "contracts/")
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9._-]+")
+_DEP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{1,80}$")
 _CONTRACT_HINT_RE = re.compile(
     r"\b(?:data\s+class|sealed\s+(?:interface|class)|enum\s+class|interface|class)\s+"
     r"([A-Za-z0-9_]*(?:State|Intent|Action|Effect|Event|Contract|Route|ViewModel|Screen|Dialog|Sheet)[A-Za-z0-9_]*)",
@@ -117,6 +121,7 @@ def _default_ledger() -> dict[str, Any]:
         "cases": {},
         "ux_reviews": {},
         "perf_baselines": {},
+        "resolved_dependencies": {},
     }
 
 
@@ -134,6 +139,8 @@ def load_ledger(repo: Path) -> dict[str, Any]:
         data["ux_reviews"] = {}
     if not isinstance(data.get("perf_baselines"), dict):
         data["perf_baselines"] = {}
+    if not isinstance(data.get("resolved_dependencies"), dict):
+        data["resolved_dependencies"] = {}
     return data
 
 
@@ -502,6 +509,87 @@ def _parse_list_arg(values: list[str] | None) -> list[str]:
     return out
 
 
+def _normalize_depends_on(raw_val: Any) -> list[str]:
+    if isinstance(raw_val, list):
+        items = raw_val
+    elif isinstance(raw_val, str):
+        items = [raw_val]
+    else:
+        raise ValidationError("depends_on must be a list of dependency IDs or a comma-separated string")
+    out: list[str] = []
+    for entry in items:
+        for part in str(entry).split(","):
+            dep_id = part.strip()
+            if not dep_id:
+                continue
+            if not _DEP_ID_RE.fullmatch(dep_id):
+                raise ValidationError(
+                    f"Invalid dependency id '{dep_id}' (expected e.g. QA-WORKOUT-001, FIX:egyptian-dinner, BRI-120)"
+                )
+            if dep_id not in out:
+                out.append(dep_id)
+    return out
+
+
+def _unresolved_dependencies(
+    ledger: dict[str, Any],
+    case_id: str,
+    _visiting: set[str] | None = None,
+) -> list[str]:
+    cases = ledger.get("cases") or {}
+    case = cases.get(case_id)
+    if not isinstance(case, dict):
+        return []
+    visiting = set(_visiting or ())
+    visiting.add(case_id)
+    resolved_map = ledger.get("resolved_dependencies") or {}
+    unresolved: list[str] = []
+    for raw_dep in case.get("depends_on") or []:
+        dep_id = str(raw_dep or "").strip()
+        if not dep_id or dep_id in unresolved:
+            continue
+        if dep_id in cases:
+            if dep_id in visiting:
+                unresolved.append(dep_id)
+                continue
+            dep_case = cases.get(dep_id)
+            dep_status = (
+                str(dep_case.get("last_status") or "NEVER_RUN").upper()
+                if isinstance(dep_case, dict)
+                else "NEVER_RUN"
+            )
+            if dep_status != "PASS" or _unresolved_dependencies(ledger, dep_id, visiting):
+                unresolved.append(dep_id)
+        else:
+            if not isinstance(resolved_map.get(dep_id), dict):
+                unresolved.append(dep_id)
+    return unresolved
+
+
+def _case_depends_on_target(
+    ledger: dict[str, Any],
+    case_id: str,
+    target_dep_id: str,
+    _visiting: set[str] | None = None,
+) -> bool:
+    cases = ledger.get("cases") or {}
+    case = cases.get(case_id)
+    if not isinstance(case, dict):
+        return False
+    visiting = set(_visiting or ())
+    visiting.add(case_id)
+    for raw_dep in case.get("depends_on") or []:
+        dep_id = str(raw_dep or "").strip()
+        if not dep_id:
+            continue
+        if dep_id == target_dep_id:
+            return True
+        if dep_id in cases and dep_id not in visiting:
+            if _case_depends_on_target(ledger, dep_id, target_dep_id, visiting):
+                return True
+    return False
+
+
 def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     engine = _load_fresh_graph(repo)
     features = _discover_features_and_screens(repo, engine)
@@ -699,6 +787,7 @@ def _upsert_case(ledger: dict[str, Any], raw: dict[str, Any], *, reset_status: b
         "last_observed": "",
         "last_screenshot": "",
         "linked_issues": [],
+        "depends_on": [],
     }
     base["id"] = cid
     base["feature"] = str(raw.get("feature") or base.get("feature") or "app").strip().lower()
@@ -733,6 +822,11 @@ def _upsert_case(ledger: dict[str, Any], raw: dict[str, Any], *, reset_status: b
     else:
         base.setdefault("covered_symbols", [])
 
+    if "depends_on" in raw and raw.get("depends_on") is not None:
+        base["depends_on"] = _normalize_depends_on(raw.get("depends_on"))
+    else:
+        base.setdefault("depends_on", [])
+
     if reset_status:
         base["last_status"] = "NEVER_RUN"
         base["last_file_hashes"] = {}
@@ -742,6 +836,14 @@ def _upsert_case(ledger: dict[str, Any], raw: dict[str, Any], *, reset_status: b
 
 
 def cmd_add(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if getattr(args, "clear_depends_on", False) and getattr(args, "depends_on", None):
+        raise ValidationError("Cannot combine --clear-depends-on with --depends-on")
+    dep_val: Any = None
+    if getattr(args, "clear_depends_on", False):
+        dep_val = []
+    elif getattr(args, "depends_on", None):
+        dep_val = args.depends_on
+
     ledger = load_ledger(repo)
     case = _upsert_case(
         ledger,
@@ -756,6 +858,7 @@ def cmd_add(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
             "expected": args.expected,
             "covered_files": _parse_list_arg(args.files),
             "covered_symbols": _parse_list_arg(args.symbols),
+            "depends_on": dep_val,
         },
         reset_status=bool(args.reset_status),
     )
@@ -817,6 +920,7 @@ def cmd_record(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         engine,
         companions,
     )
+    was_waiting = {k for k in ledger["cases"] if _unresolved_dependencies(ledger, k)}
     missing = [f for f, h in direct_hashes.items() if not h]
     case["last_status"] = status
     case["last_commit_sha"] = _git_head_sha(repo)
@@ -835,6 +939,7 @@ def cmd_record(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
             issues.append(str(args.issue).strip())
         case["linked_issues"] = issues
 
+    now_waiting = {k for k in ledger["cases"] if _unresolved_dependencies(ledger, k)}
     lp = save_ledger(repo, ledger)
     return {
         "status": "OK",
@@ -845,6 +950,7 @@ def cmd_record(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         "direct_files_hashed": len(direct_hashes),
         "dependency_files_hashed": len(dep_hashes),
         "missing_files": missing,
+        "unblocked_case_ids": sorted(was_waiting - now_waiting),
     }
 
 
@@ -995,6 +1101,7 @@ def cmd_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
 
     must_run: list[dict[str, Any]] = []
     skip_verified: list[dict[str, Any]] = []
+    waiting_dependency: list[dict[str, Any]] = []
     covered_screens: set[str] = set()
 
     for cid, case in sorted(ledger["cases"].items()):
@@ -1008,6 +1115,20 @@ def cmd_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
             covered_screens.add(scr.lower())
 
         last_status = str(case.get("last_status") or "NEVER_RUN").upper()
+        unresolved = _unresolved_dependencies(ledger, cid)
+        if unresolved:
+            waiting_dependency.append({
+                "id": cid,
+                "feature": feat,
+                "screen": scr,
+                "title": case.get("title", ""),
+                "category": case.get("category", ""),
+                "reason": "WAITING_DEPENDENCY",
+                "blocked_by": unresolved,
+                "last_status": last_status,
+            })
+            continue
+
         if last_status == "FAIL":
             must_run.append({
                 "id": cid, "feature": feat, "screen": scr, "title": case.get("title", ""),
@@ -1095,6 +1216,7 @@ def cmd_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         })
 
     must_run.sort(key=lambda r: (REASON_PRIORITY.get(r["reason"], 99), r["feature"], r["id"]))
+    waiting_dependency.sort(key=lambda r: (r["feature"], r["id"]))
 
     # Detect uncovered screens from the project graph
     discovered = _discover_features_and_screens(repo, engine)
@@ -1137,14 +1259,16 @@ def cmd_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         "feature_filter": feature_filter or "ALL",
         "head_sha": _git_head_sha(repo),
         "summary": {
-            "total_cases": len(must_run) + len(skip_verified),
+            "total_cases": len(must_run) + len(skip_verified) + len(waiting_dependency),
             "must_run": len(must_run),
             "skip_verified": len(skip_verified),
+            "waiting_dependency": len(waiting_dependency),
             "uncovered_screens": len(uncovered_screens),
             "stale_ux_reviews": len(stale_ux_reviews),
         },
         "must_run": must_run,
         "skip_verified": skip_verified,
+        "waiting_dependency": waiting_dependency,
         "uncovered_screens": uncovered_screens,
         "stale_ux_reviews": stale_ux_reviews,
     }
@@ -1186,6 +1310,7 @@ def cmd_report(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         f"| Total Registered Cases | {len(cases)} |",
         f"| Verified PASS (Unchanged / Skip) | {plan['summary']['skip_verified']} |",
         f"| Must Run / Re-Test | {plan['summary']['must_run']} |",
+        f"| Waiting on Dependencies (WAITING_DEPENDENCY) | {plan['summary']['waiting_dependency']} |",
         f"| Currently Failing (`FAIL`) | {counts['FAIL']} |",
         f"| Blocked (`BLOCKED`) | {counts['BLOCKED']} |",
         f"| Uncovered Screens | {plan['summary']['uncovered_screens']} |",
@@ -1211,6 +1336,20 @@ def cmd_report(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     else:
         md.append("_No failing or blocked test cases recorded._")
     md.append("")
+
+    waiting = plan.get("waiting_dependency") or []
+    if waiting:
+        md.extend([
+            "### Waiting on Dependencies",
+            "| ID | Feature | Screen | Blocked By |",
+            "|---|---|---|---|",
+        ])
+        for w in waiting:
+            blocked_by = ", ".join(f"`{d}`" for d in (w.get("blocked_by") or []))
+            md.append(
+                f"| `{w['id']}` | `{w.get('feature', '')}` | `{w.get('screen', '')}` | {blocked_by} |"
+            )
+        md.append("")
 
     if perf_rows:
         md.extend([
@@ -1301,20 +1440,138 @@ def cmd_remove(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def cmd_resolve_dep(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
+    dep_id = str(args.id or "").strip()
+    if not dep_id or not _DEP_ID_RE.fullmatch(dep_id):
+        raise ValidationError(
+            f"Invalid dependency id '{dep_id}' (expected e.g. FIX:egyptian-dinner, ASSET:icons-v3, BRI-120)"
+        )
+    ledger = load_ledger(repo)
+    if dep_id in ledger["cases"]:
+        raise ValidationError(
+            f"'{dep_id}' is a registered QA case ID; record its verdict with `qa record --id {dep_id} --status PASS` instead."
+        )
+    was_waiting = {cid for cid in ledger["cases"] if _unresolved_dependencies(ledger, cid)}
+    entry = {
+        "id": dep_id,
+        "resolved_at": utc_now(),
+        "note": str(args.note or "").strip(),
+        "commit_sha": _git_head_sha(repo),
+    }
+    ledger["resolved_dependencies"][dep_id] = entry
+    lp = save_ledger(repo, ledger)
+    now_waiting = {cid for cid in ledger["cases"] if _unresolved_dependencies(ledger, cid)}
+    unblocked_case_ids = sorted(was_waiting - now_waiting)
+    still_waiting_case_ids = sorted(
+        cid for cid in now_waiting if _case_depends_on_target(ledger, cid, dep_id)
+    )
+    return {
+        "status": "OK",
+        "ledger": lp.as_posix(),
+        "dependency": entry,
+        "unblocked_case_ids": unblocked_case_ids,
+        "still_waiting_case_ids": still_waiting_case_ids,
+    }
+
+
+def cmd_unresolve_dep(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
+    dep_id = str(args.id or "").strip()
+    if not dep_id or not _DEP_ID_RE.fullmatch(dep_id):
+        raise ValidationError(
+            f"Invalid dependency id '{dep_id}' (expected e.g. FIX:egyptian-dinner, ASSET:icons-v3, BRI-120)"
+        )
+    ledger = load_ledger(repo)
+    if dep_id in ledger["cases"]:
+        raise ValidationError(
+            f"'{dep_id}' is a registered QA case ID; update its verdict with `qa record` instead."
+        )
+    was_waiting = {cid for cid in ledger["cases"] if _unresolved_dependencies(ledger, cid)}
+    existed = ledger["resolved_dependencies"].pop(dep_id, None) is not None
+    lp = save_ledger(repo, ledger)
+    now_waiting = {cid for cid in ledger["cases"] if _unresolved_dependencies(ledger, cid)}
+    reblocked_case_ids = sorted(now_waiting - was_waiting)
+    return {
+        "status": "OK",
+        "ledger": lp.as_posix(),
+        "id": dep_id,
+        "was_resolved": existed,
+        "reblocked_case_ids": reblocked_case_ids,
+    }
+
+
+def cmd_list_deps(repo: Path, _args: argparse.Namespace) -> dict[str, Any]:
+    ledger = load_ledger(repo)
+    cases = ledger.get("cases") or {}
+    resolved_map = ledger.get("resolved_dependencies") or {}
+    refs: dict[str, set[str]] = {}
+    for cid, case in cases.items():
+        if not isinstance(case, dict):
+            continue
+        for raw_dep in case.get("depends_on") or []:
+            dep_id = str(raw_dep or "").strip()
+            if dep_id:
+                refs.setdefault(dep_id, set()).add(cid)
+
+    all_dep_ids = sorted(set(refs.keys()) | set(resolved_map.keys()))
+    deps: list[dict[str, Any]] = []
+    for dep_id in all_dep_ids:
+        referenced_by = sorted(refs.get(dep_id, set()))
+        if dep_id in cases:
+            dep_case = cases.get(dep_id)
+            case_status = (
+                str(dep_case.get("last_status") or "NEVER_RUN").upper()
+                if isinstance(dep_case, dict)
+                else "NEVER_RUN"
+            )
+            is_resolved = case_status == "PASS" and not _unresolved_dependencies(ledger, dep_id)
+            deps.append({
+                "id": dep_id,
+                "kind": "qa_case",
+                "status": "RESOLVED" if is_resolved else "PENDING",
+                "case_status": case_status,
+                "referenced_by": referenced_by,
+            })
+        else:
+            entry = resolved_map.get(dep_id)
+            is_resolved = isinstance(entry, dict)
+            deps.append({
+                "id": dep_id,
+                "kind": "named_dependency",
+                "status": "RESOLVED" if is_resolved else "PENDING",
+                "referenced_by": referenced_by,
+                "resolved_at": str(entry.get("resolved_at") or "") if is_resolved else "",
+                "note": str(entry.get("note") or "") if is_resolved else "",
+                "commit_sha": str(entry.get("commit_sha") or "") if is_resolved else "",
+            })
+
+    return {
+        "status": "OK",
+        "total_dependencies": len(deps),
+        "pending_count": sum(1 for d in deps if d["status"] == "PENDING"),
+        "resolved_count": sum(1 for d in deps if d["status"] == "RESOLVED"),
+        "dependencies": deps,
+    }
+
+
 def cmd_status(repo: Path, _args: argparse.Namespace) -> dict[str, Any]:
     lp = ledger_path(repo)
     ledger = load_ledger(repo)
     counts = {s: 0 for s in CASE_STATUSES}
-    for c in ledger["cases"].values():
+    waiting_dependency = 0
+    for cid, c in ledger["cases"].items():
         if isinstance(c, dict):
             st = str(c.get("last_status") or "NEVER_RUN").upper()
             counts[st] = counts.get(st, 0) + 1
+            if _unresolved_dependencies(ledger, cid):
+                waiting_dependency += 1
     return {
         "status": "OK",
         "ledger": lp.as_posix(),
         "exists": lp.is_file(),
         "total_cases": len(ledger["cases"]),
         "counts": counts,
+        "waiting_dependency": waiting_dependency,
+        "resolved_dependencies": len(ledger.get("resolved_dependencies") or {}),
         "ux_reviews": len(ledger["ux_reviews"]),
         "perf_baselines": len(ledger["perf_baselines"]),
         "updated_at": ledger.get("updated_at", ""),
@@ -1352,6 +1609,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--expected", default="")
     p_add.add_argument("--files", action="append", default=[])
     p_add.add_argument("--symbols", action="append", default=[])
+    p_add.add_argument("--depends-on", dest="depends_on", action="append", default=[])
+    p_add.add_argument("--clear-depends-on", dest="clear_depends_on", action="store_true")
     p_add.add_argument("--reset-status", action="store_true")
 
     p_imp = sub.add_parser("import", help="Bulk-import QA test cases from JSON")
@@ -1383,10 +1642,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_ux.add_argument("--files", action="append", default=[])
     p_ux.add_argument("--montage", default="")
 
-    p_plan = sub.add_parser("plan", help="Deterministically compute MUST_RUN vs SKIP_VERIFIED (0 LLM tokens)")
+    p_plan = sub.add_parser("plan", help="Deterministically compute MUST_RUN vs SKIP_VERIFIED vs WAITING_DEPENDENCY (0 LLM tokens)")
     _add_common(p_plan)
     p_plan.add_argument("--feature", default="")
     p_plan.add_argument("--include-ux", action="store_true")
+
+    p_rdep = sub.add_parser("resolve-dep", help="Mark a named dependency as resolved and report newly unblocked cases")
+    _add_common(p_rdep)
+    p_rdep.add_argument("--id", required=True)
+    p_rdep.add_argument("--note", default="")
+
+    p_udep = sub.add_parser("unresolve-dep", help="Unresolve a named dependency and report reblocked cases")
+    _add_common(p_udep)
+    p_udep.add_argument("--id", required=True)
+
+    p_ldeps = sub.add_parser("list-deps", help="List all referenced QA-case and named dependencies")
+    _add_common(p_ldeps)
 
     p_rep = sub.add_parser("report", help="Generate dual-part Markdown QA + UX Critique report")
     _add_common(p_rep)
@@ -1416,6 +1687,9 @@ def main(argv: list[str] | None = None) -> int:
         "record": cmd_record,
         "ux-record": cmd_ux_record,
         "plan": cmd_plan,
+        "resolve-dep": cmd_resolve_dep,
+        "unresolve-dep": cmd_unresolve_dep,
+        "list-deps": cmd_list_deps,
         "report": cmd_report,
         "remove": cmd_remove,
         "status": cmd_status,
