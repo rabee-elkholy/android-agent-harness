@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.12] - 2026-12-15
+
+### Compact UTF-8 Observe, Deterministic Montage Filters & Profile Settle/Wait-Stable
+
+- **Forced UTF-8 Output & `e2e observe --compact` (`agents/scripts/phone_e2e.py`, `agents/harness.py`)**:
+  - Added `_ensure_utf8_streams()` reconfiguring `sys.stdout` and `sys.stderr` to UTF-8 (`errors="replace"`) in `main()` and `cmd_observe()`, plus `PYTHONIOENCODING=utf-8` propagation in `agents/harness.py`, preventing Arabic/Unicode corruption under Windows PowerShell 5.1.
+  - Added `--compact` to `e2e observe` outputting concise UTF-8 text (or compact single-line JSON with `--json`) with only `foreground`, `profile`, `screenshot`, `a11y_warning_count`/`a11y_warnings`, and interactive/text/desc UI elements (~80% lower observation tokens).
+- **Deterministic Montage Filtering & Strip Geometry (`agents/scripts/phone_e2e.py`, `agents/scripts/_png_montage.py`)**:
+  - Added `--files <path...>` (session `screens/` basenames or full paths in exact passed order), repeatable `--exclude <filename_or_substring>` to drop accidental splash/transition frames, and `--cols <1..8>` (default `min(max_tiles, 4)`) with additive `cols`/`rows` metadata in `build_contact_sheet()`.
+- **Profile Settle & UI Stability Wait (`agents/scripts/phone_e2e.py`)**:
+  - Added `--settle-ms <0..15000>` and `--wait-stable` to `e2e profile set` so Activity recreation after `font-scale`/`theme`/`locale` changes settles cleanly before the next checkpoint screenshot.
+- **Skill Docs & Isolated Unit Tests (`agents/skills/phone-qa-audit/SKILL.md`, `agents/scripts/_gradle_device_selftest.py`)**:
+  - Documented the new flags in `phone-qa-audit` (`v2.2.5`, zero always-on token growth) and added `test_21_phone_e2e_compact_observe_montage_filters_and_profile_settle`.
+
 ## [2.2.11] - 2026-12-15
 
 ### General QA Dependency Tracking & Unbounded Dev Virtual Clock Bridge
