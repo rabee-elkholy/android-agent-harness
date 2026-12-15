@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.11] - 2026-12-15
+
+### General QA Dependency Tracking & Unbounded Dev Virtual Clock Bridge
+
+- **General Dependency Tracking (`agents/scripts/qa_ledger.py`)**:
+  - Added backward-compatible `resolved_dependencies` ledger storage (`SCHEMA_VERSION = 1`), per-case `depends_on` support in `qa add` (`--depends-on`, `--clear-depends-on`) and `qa import`, and `_DEP_ID_RE` validation for both QA case IDs and arbitrary named blockers (`FIX:*`, `ASSET:*`, `SCREEN:*`, issue keys).
+  - Added cycle-safe recursive `_unresolved_dependencies()` resolution and a top-level `waiting_dependency` (`WAITING_DEPENDENCY`) bucket in `qa plan`, automatically unblocking cases into `must_run` as soon as all dependencies resolve.
+  - Added `qa resolve-dep`, `qa unresolve-dep`, and `qa list-deps` subcommands, plus dependency counts in `qa status` and a `Waiting on Dependencies` dashboard row and table in `qa report`.
+- **Unbounded Dev Virtual Clock Bridge (`agents/scripts/phone_e2e.py`)**:
+  - Added optional, fail-safe `e2e clock set|reset|status` supporting unbounded `--offset-days <int>` (including negative and `>30`-day horizons) and exact `--iso <YYYY-MM-DDTHH:MM:SSZ>` timestamps via `<pkg>.DEV_CLOCK_SET` / `<pkg>.DEV_CLOCK_RESET` broadcasts, persisted as `virtual_clock` in `session.json`.
+  - Updated `e2e finish` to automatically send `DEV_CLOCK_RESET` when a virtual clock is active (non-fatal if the device is disconnected) alongside restoring phone profile settings.
+- **Isolated Unit Tests (`agents/scripts/_graph_and_context_selftest.py`, `agents/scripts/_gradle_device_selftest.py`)**:
+  - Added `test_15_qa_ledger_dependency_tracking_and_resolution` and `test_20_phone_e2e_virtual_clock_bridge` using isolated temporary directories.
+
 ## [2.2.10] - 2026-12-14
 
 ### Fix `--warm-daemon` / `--no-hold` CLI Flag Parsing in `run_gradle_task.py`
