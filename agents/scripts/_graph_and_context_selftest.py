@@ -655,15 +655,16 @@ class GraphAndContextTests(unittest.TestCase):
 
     def test_14_qa_pack_design_ssot_discovery_and_embedding(self) -> None:
         import io
-        from contextlib import redirect_stdout
+        from contextlib import redirect_stderr, redirect_stdout
         import qa_ledger
 
-        def _run_qa(argv: list[str]) -> dict:
-            buf = io.StringIO()
-            with redirect_stdout(buf):
+        def _run_qa(argv: list[str]) -> tuple[dict, str]:
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
                 rc = qa_ledger.main(argv)
-            self.assertEqual(rc, 0, buf.getvalue())
-            return json.loads(buf.getvalue())
+            self.assertEqual(rc, 0, out_buf.getvalue() + err_buf.getvalue())
+            return json.loads(out_buf.getvalue()), err_buf.getvalue()
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             repo = _make_multi_module_repo(Path(tmp))
@@ -672,39 +673,76 @@ class GraphAndContextTests(unittest.TestCase):
             engine.save_cache()
 
             # 1. No DESIGN.md -> empty design_ssot and no Design System SSOT section
-            pack_none = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            pack_none, _ = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
             self.assertEqual(pack_none["design_ssot"], "")
+            self.assertFalse(pack_none["design_ssot_truncated"])
             md_none = Path(pack_none["pack_file"]).read_text(encoding="utf-8")
             self.assertNotIn("## Design System SSOT", md_none)
 
-            # 2. doc/company/DESIGN.md discovered, preserves UTF-8 Arabic, and truncates > 4000 chars
+            # 2. >4,000-char doc/company/DESIGN.md is included IN FULL by default (20,000-char cap)
             doc_design = repo / "doc" / "company" / "DESIGN.md"
             doc_design.parent.mkdir(parents=True, exist_ok=True)
             doc_design.write_text(
-                "# Brand Design SSOT — كيورافيت\n\n" + ("Token line.\n" * 450),
+                "# Brand Design SSOT — كيورافيت\n\n"
+                + ("Token line.\n" * 450)
+                + "\n## Anti-Slop & Bans\nNo neon glows.\n",
                 encoding="utf-8",
             )
-            pack_doc = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            pack_doc, err_doc = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
             self.assertEqual(pack_doc["design_ssot"], "doc/company/DESIGN.md")
+            self.assertFalse(pack_doc["design_ssot_truncated"])
+            self.assertEqual(pack_doc["design_ssot_warning"], "")
+            self.assertEqual(err_doc, "")
             md_doc = Path(pack_doc["pack_file"]).read_text(encoding="utf-8")
             self.assertIn("## Design System SSOT (`doc/company/DESIGN.md`)", md_doc)
             self.assertIn("كيورافيت", md_doc)
-            self.assertIn("...[truncated]", md_doc)
+            self.assertIn("## Anti-Slop & Bans", md_doc)
+            self.assertIn("No neon glows.", md_doc)
+            self.assertNotIn("...[truncated", md_doc)
 
             # 3. Whitespace-only root DESIGN.md is safely skipped (falls back to doc/company/DESIGN.md)
             root_design = repo / "DESIGN.md"
             root_design.write_text("   \n\t\n", encoding="utf-8")
-            pack_ws = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            pack_ws, _ = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
             self.assertEqual(pack_ws["design_ssot"], "doc/company/DESIGN.md")
 
-            # 4. Non-empty root DESIGN.md takes precedence over doc/company/DESIGN.md
-            root_design.write_text("# Root Design SSOT\nCanvas: #FBF8F5\n", encoding="utf-8")
-            pack_root = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
-            self.assertEqual(pack_root["design_ssot"], "DESIGN.md")
-            md_root = Path(pack_root["pack_file"]).read_text(encoding="utf-8")
-            self.assertIn("## Design System SSOT (`DESIGN.md`)", md_root)
-            self.assertIn("Canvas: #FBF8F5", md_root)
-            self.assertNotIn("...[truncated]", md_root)
+            # 4. >20,000-char root DESIGN.md truncates with explicit warning note; --design-max-chars 0 includes full doc
+            huge_body = (
+                "# Root Design SSOT\nCanvas: #FBF8F5\n"
+                + ("Design token rule line.\n" * 920)
+                + "\n## Final Anti-Slop Bans\nZero pure black.\n"
+            )
+            root_design.write_text(huge_body, encoding="utf-8")
+            raw_len = len(huge_body.strip())
+            self.assertGreater(raw_len, 20000)
+
+            pack_trunc, err_trunc = _run_qa(["pack", "--repo", str(repo), "--feature", "app", "--json"])
+            expected_warn = f"truncated {raw_len} -> 20000 chars; pass --design-max-chars 0 for full doc"
+            self.assertEqual(pack_trunc["design_ssot"], "DESIGN.md")
+            self.assertTrue(pack_trunc["design_ssot_truncated"])
+            self.assertEqual(pack_trunc["design_ssot_warning"], expected_warn)
+            self.assertIn(expected_warn, err_trunc)
+            md_trunc = Path(pack_trunc["pack_file"]).read_text(encoding="utf-8")
+            self.assertIn(f"...[{expected_warn}]", md_trunc)
+            self.assertNotIn("## Final Anti-Slop Bans", md_trunc)
+
+            pack_full, err_full = _run_qa([
+                "pack", "--repo", str(repo), "--feature", "app", "--design-max-chars", "0", "--json",
+            ])
+            self.assertFalse(pack_full["design_ssot_truncated"])
+            self.assertEqual(pack_full["design_ssot_warning"], "")
+            self.assertEqual(err_full, "")
+            md_full = Path(pack_full["pack_file"]).read_text(encoding="utf-8")
+            self.assertIn("## Final Anti-Slop Bans", md_full)
+            self.assertIn("Zero pure black.", md_full)
+            self.assertNotIn("...[truncated", md_full)
+
+            pack_small, err_small = _run_qa([
+                "pack", "--repo", str(repo), "--feature", "app", "--design-max-chars", "500", "--json",
+            ])
+            self.assertTrue(pack_small["design_ssot_truncated"])
+            self.assertIn("-> 500 chars; pass --design-max-chars 0 for full doc", pack_small["design_ssot_warning"])
+            self.assertIn("-> 500 chars; pass --design-max-chars 0 for full doc", err_small)
 
     def test_15_qa_ledger_dependency_tracking_and_resolution(self) -> None:
         import io

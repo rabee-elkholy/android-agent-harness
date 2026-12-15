@@ -250,7 +250,7 @@ _DESIGN_SSOT_CANDIDATES = (
     "doc/DESIGN.md",
     "docs/DESIGN.md",
 )
-_DESIGN_SSOT_MAX_CHARS = 4000
+_DESIGN_SSOT_MAX_CHARS = 20000
 
 
 def _find_design_studio_files(repo: Path) -> list[str]:
@@ -273,12 +273,18 @@ def _read_bounded_design_doc(path: Path, max_chars: int = _DESIGN_SSOT_MAX_CHARS
         return ""
     if not raw:
         return ""
-    if len(raw) <= max_chars:
+    if max_chars <= 0 or len(raw) <= max_chars:
         return raw
-    return raw[:max_chars].rstrip() + "\n...[truncated]"
+    warn = f"truncated {len(raw)} -> {max_chars} chars; pass --design-max-chars 0 for full doc"
+    print(f"[WARN] DESIGN.md {warn}", file=sys.stderr)
+    return raw[:max_chars].rstrip() + f"\n...[{warn}]"
 
 
-def _find_design_system_doc(repo: Path, companions: dict[str, Path]) -> tuple[str, str]:
+def _find_design_system_doc(
+    repo: Path,
+    companions: dict[str, Path],
+    max_chars: int = _DESIGN_SSOT_MAX_CHARS,
+) -> tuple[str, str]:
     repo_resolved = repo.resolve()
     for rel in _DESIGN_SSOT_CANDIDATES:
         target = (repo / rel).resolve()
@@ -288,7 +294,7 @@ def _find_design_system_doc(repo: Path, companions: dict[str, Path]) -> tuple[st
         except ValueError:
             continue
         if target.is_file():
-            excerpt = _read_bounded_design_doc(target)
+            excerpt = _read_bounded_design_doc(target, max_chars=max_chars)
             if excerpt:
                 return (rel, excerpt)
     for label, c_root in sorted(companions.items()):
@@ -301,7 +307,7 @@ def _find_design_system_doc(repo: Path, companions: dict[str, Path]) -> tuple[st
             except ValueError:
                 continue
             if target.is_file():
-                excerpt = _read_bounded_design_doc(target)
+                excerpt = _read_bounded_design_doc(target, max_chars=max_chars)
                 if excerpt:
                     return (f"companion:{label}/{rel}", excerpt)
     return ("", "")
@@ -679,7 +685,15 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         used_chars += len(block)
 
     strings_map = _extract_strings_for_keys(repo, referenced_string_keys, limit=80)
-    design_ssot_path, design_ssot_excerpt = _find_design_system_doc(repo, companions)
+    raw_design_max = getattr(args, "design_max_chars", None)
+    design_max_chars = _DESIGN_SSOT_MAX_CHARS if raw_design_max is None else int(raw_design_max)
+    design_ssot_path, design_ssot_excerpt = _find_design_system_doc(repo, companions, max_chars=design_max_chars)
+    trunc_match = re.search(
+        r"\.\.\.\[(truncated \d+ -> \d+ chars; pass --design-max-chars 0 for full doc)\]\s*$",
+        design_ssot_excerpt,
+    )
+    design_ssot_truncated = bool(trunc_match)
+    design_ssot_warning = trunc_match.group(1) if trunc_match else ""
 
     lines = [
         f"# Feature QA Dossier: `{target_key}`",
@@ -747,6 +761,8 @@ def cmd_pack(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         "companion_files_count": len(companion_matches),
         "strings_extracted": len(strings_map),
         "design_ssot": design_ssot_path,
+        "design_ssot_truncated": design_ssot_truncated,
+        "design_ssot_warning": design_ssot_warning,
         "design_refs": info["design_refs"],
         "repomix_status": repomix_status,
         "repomix_output": repomix_out,
@@ -1591,6 +1607,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument("--list-features", action="store_true")
     p_pack.add_argument("--feature", default="")
     p_pack.add_argument("--max-chars", type=int, default=60000)
+    p_pack.add_argument(
+        "--design-max-chars",
+        dest="design_max_chars",
+        type=int,
+        default=_DESIGN_SSOT_MAX_CHARS,
+        help=f"Max chars of DESIGN.md SSOT to embed (default {_DESIGN_SSOT_MAX_CHARS}; 0 = unlimited)",
+    )
     p_pack.add_argument("--out", default="")
     p_pack.add_argument("--with-repomix", action="store_true")
 
