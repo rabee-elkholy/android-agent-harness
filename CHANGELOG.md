@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.13] - 2026-12-15
+
+### Raise DESIGN.md SSOT Cap to 20,000 Chars & Add `--design-max-chars` Flag
+
+- **Full `DESIGN.md` SSOT Embedding (`agents/scripts/qa_ledger.py`)**:
+  - Raised `_DESIGN_SSOT_MAX_CHARS` from `4000` to `20000` and added `--design-max-chars <int>` on `qa pack` (`0` = unlimited, default `20000`) so real-world `DESIGN.md` files (including final Anti-Slop / Bans sections) are never silently truncated.
+  - Emits an explicit truncation warning (`truncated X -> Y chars; pass --design-max-chars 0 for full doc`) inline, on `stderr`, and in `design_ssot_truncated` / `design_ssot_warning` JSON fields whenever truncation occurs.
+- **Unit Tests (`agents/scripts/_graph_and_context_selftest.py`)**:
+  - Updated `test_14_qa_pack_design_ssot_discovery_and_embedding` to cover full inclusion of `>4,000`-char `DESIGN.md`, explicit warning on `>20,000`-char docs, `--design-max-chars 0` unbounded embedding, and custom smaller caps.
+
 ## [2.2.12] - 2026-12-15
 
 ### Compact UTF-8 Observe, Deterministic Montage Filters & Profile Settle/Wait-Stable
