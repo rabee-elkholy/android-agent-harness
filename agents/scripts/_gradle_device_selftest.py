@@ -909,6 +909,12 @@ class GradleAndDeviceTests(unittest.TestCase):
         self.assertFalse(empty["jank_warning"])
 
     def test_19_warm_gradle_daemon_modes_and_edge_cases(self) -> None:
+        import inspect
+
+        self.assertEqual(
+            inspect.signature(run_gradle_task.warm_gradle_daemon).parameters["max_hold_sec"].default,
+            10800.0,
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "app"
@@ -1016,6 +1022,38 @@ class GradleAndDeviceTests(unittest.TestCase):
                     run_gradle_task.main()
                 self.assertEqual(cm.exception.code, 0)
                 mock_warm.assert_called_once_with(repo, hold_windows=False)
+
+            # 8. Max-hold expiry waits for an in-flight _build_lock before exiting
+            import time
+
+            calls.clear()
+            holder_code = (
+                "import sys, time\nfrom pathlib import Path\n"
+                f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+                "import run_gradle_task as r\n"
+                f"with r._build_lock(Path({str(repo)!r})):\n    print('LOCKED', flush=True)\n    time.sleep(0.5)\n"
+            )
+            proc = subprocess.Popen([sys.executable, "-c", holder_code], stdout=subprocess.PIPE, text=True)
+            try:
+                assert proc.stdout is not None
+                self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+                t0 = time.monotonic()
+                rc = run_gradle_task.warm_gradle_daemon(
+                    repo,
+                    hold_windows=True,
+                    poll_interval_sec=0.01,
+                    max_hold_sec=0.05,
+                    os_name="nt",
+                    pid_finder=lambda _r, _e: [] if not calls else [777],
+                    runner=lambda args, cwd=None: calls.append(list(args)) or 0,
+                )
+                elapsed = time.monotonic() - t0
+                self.assertEqual(rc, 0)
+                self.assertGreaterEqual(elapsed, 0.3)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait(timeout=5)
 
     def test_20_phone_e2e_virtual_clock_bridge(self) -> None:
         import io

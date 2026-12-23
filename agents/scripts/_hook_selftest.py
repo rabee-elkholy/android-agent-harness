@@ -1096,17 +1096,19 @@ class PreToolSafetyTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             repo = _make_android_repo(Path(tmp) / "company-gate-demo", git_policy="ask")
-            # Non-Company repo -> research (flash)
+            # Non-Company repo -> research (main model chooses model/effort)
             msg_plain = session_start_context.build_drift_reminder(repo)
-            self.assertIn("`research` (flash)", msg_plain)
+            self.assertIn("`research`.", msg_plain)
+            self.assertNotIn("(flash)", msg_plain)
             self.assertLessEqual(len(msg_plain), 490)
 
-            # Company OS repo -> qa-tester (flash)
+            # Company OS repo -> qa-tester (main model chooses model/effort)
             cfg = repo / "doc" / "company" / "company-config.json"
             cfg.parent.mkdir(parents=True, exist_ok=True)
             cfg.write_text('{"project_name":"Demo"}\n', encoding="utf-8")
             msg_co = session_start_context.build_drift_reminder(repo)
-            self.assertIn("`qa-tester` (flash)", msg_co)
+            self.assertIn("`qa-tester`.", msg_co)
+            self.assertNotIn("(flash)", msg_co)
             self.assertLessEqual(len(msg_co), 490)
 
         # CLI alias: harness.py debug & device debug route to debug_instrumentation.py cleanly

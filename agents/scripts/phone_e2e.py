@@ -1589,7 +1589,8 @@ def cmd_montage(repo: Path, args) -> dict:
         "total_source_screenshots": len(candidates),
         "montages": created,
         "orchestrator_hint": (
-            "Delegate montage PNG inspection to a read-only `research` subagent (prefer flash model if available) "
+            "Delegate montage PNG inspection to a read-only `research` subagent "
+            "(let the main model choose subagent model and effort for visual accuracy) "
             "so the main Orchestrator context stays free of image tokens."
         ),
     }

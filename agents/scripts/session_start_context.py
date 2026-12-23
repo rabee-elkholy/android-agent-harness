@@ -654,9 +654,9 @@ def build_drift_reminder(repo: Path) -> str:
         top_checks.append(f"[{it['scope']}] {snippet}")
     header = f"[Android Agent Harness — Long-Session Rules Reminder] ({repo.name}, GIT_POLICY={git_policy}) "
     pipeline = (
-        "Gate: `check` -> `test --impacted` -> `qa-tester` (flash)."
+        "Gate: `check` -> `test --impacted` -> `qa-tester`."
         if _has_company_config(repo)
-        else "Gate: `check` -> `test --impacted` -> `research` (flash)."
+        else "Gate: `check` -> `test --impacted` -> `research`."
     )
     if top_checks:
         body = "Top checks: " + " ; ".join(top_checks) + " | " + pipeline

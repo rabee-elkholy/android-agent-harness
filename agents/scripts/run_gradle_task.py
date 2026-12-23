@@ -569,7 +569,7 @@ def warm_gradle_daemon(
     *,
     hold_windows: bool = True,
     poll_interval_sec: float = 15.0,
-    max_hold_sec: float = 3600.0,
+    max_hold_sec: float = 10800.0,
     pid_finder=None,
     os_name: str | None = None,
     runner=None,
@@ -607,6 +607,11 @@ def warm_gradle_daemon(
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                try:
+                    with _build_lock(run_root):
+                        pass
+                except _ExpectedArtifactError:
+                    pass
                 live_print("[OK] Gradle daemon keeper max hold reached; exiting.")
                 return 0
             time.sleep(min(interval, remaining))
