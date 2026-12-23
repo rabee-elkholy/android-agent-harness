@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.14] - 2026-12-23
+
+### 3-Hour Build-Safe Warm Daemon & Accuracy-First Subagent Model/Effort Selection
+
+- **3-Hour Gradle Warm Daemon with Build-Lock Drain (`agents/scripts/run_gradle_task.py`, `agents/scripts/_gradle_device_selftest.py`)**:
+  - Raised `warm_gradle_daemon()` default `max_hold_sec` from `3600.0` (1 hour) to `10800.0` (3 hours) to match Gradle's default daemon idle timeout.
+  - Drains `_build_lock(run_root)` when `max_hold_sec` expires so the Windows daemon keeper never exits mid-build and terminates an active Gradle daemon.
+  - Added default-value and in-flight `_build_lock` drain assertions in `test_19_warm_gradle_daemon_modes_and_edge_cases`.
+- **Accuracy-First Subagent Model & Effort Delegation (`agents/rules/harness-rules.md`, `agents/scripts/session_start_context.py`, `agents/scripts/phone_e2e.py`, `agents/skills/*/SKILL.md`, `agents/scripts/_hook_selftest.py`)**:
+  - Removed all hardcoded `flash` defaults for `research` and `qa-tester` subagents across always-on rules, long-session drift reminders, montage hints, and review/QA skills.
+  - Explicitly authorized the main model to pick explicit subagent `Model`+effort values (or `inherit`) prioritizing accuracy (`harness-rules.md` `3,990 B <= 4,000 B` LF).
+
 ## [2.2.13] - 2026-12-15
 
 ### Raise DESIGN.md SSOT Cap to 20,000 Chars & Add `--design-max-chars` Flag
