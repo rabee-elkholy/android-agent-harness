@@ -28,7 +28,9 @@ from exported_component_guard import check as check_exported  # noqa: E402
 from perf_guard import scan_paths as scan_perf_paths  # noqa: E402
 from roborazzi_gate import auto_collect_after_unit_tests  # noqa: E402
 from room_guard import check_room_working_tree  # noqa: E402
+from slop_guard import scan_slop  # noqa: E402
 from static_health_bridge import check_task_static_health  # noqa: E402
+from test_tampering_guard import check_test_tampering  # noqa: E402
 
 
 def _current_head_sha(repo: Path) -> str:
@@ -198,11 +200,14 @@ def run_checks(
     all_files: bool = False,
     explicit_files: list[str] | None = None,
     no_cache: bool = False,
+    allow_test_edits: bool = False,
+    strict_slop: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
     enable_line_buffered_stdio()
     repo_res = Path(repo).resolve()
     git_head = _current_head_sha(repo_res)
+    deleted_rels: list[str] = []
 
     if explicit_files:
         rel_paths = []
@@ -226,8 +231,12 @@ def run_checks(
         )
     else:
         rel_paths = sorted({p.relative_to(repo_res).as_posix() for p in changed_paths(repo=repo_res, staged_only=staged)})
+        all_delta_rels = sorted(
+            {p.relative_to(repo_res).as_posix() for p in changed_paths(repo=repo_res, staged_only=staged, include_deleted=True)}
+        )
+        deleted_rels = [r for r in all_delta_rels if r not in set(rel_paths)]
 
-    if not rel_paths and not all_files:
+    if not rel_paths and not deleted_rels and not all_files:
         if verbose:
             live_print("[SUCCESS] PREFLIGHT PASSED: working tree clean (no modified files).")
         return {
@@ -257,7 +266,7 @@ def run_checks(
     c_path = _cache_path(repo_res)
     cache_key = canonical_sha256(
         {
-            "v": 3,
+            "v": 4,
             "git_head": git_head,
             "staged": staged,
             "all_files": all_files,
@@ -266,6 +275,7 @@ def run_checks(
             "custom_rules_sha": custom_rules_sha,
             "strict_kdoc": os.environ.get("HARNESS_STRICT_KDOC", ""),
             "strict_unused": os.environ.get("HARNESS_STRICT_UNUSED", ""),
+            "strict_slop": bool(strict_slop) or os.environ.get("HARNESS_STRICT_SLOP", ""),
         }
     )
     cached_entry: dict[str, Any] | None = None
@@ -281,22 +291,45 @@ def run_checks(
     steps: dict[str, Any] = {}
     checks: list[tuple[str, bool]] = []
 
-    prod_only_delta = (len(test_only_paths) == len(rel_paths)) and cached_entry is not None
+    prod_only_delta = bool(rel_paths) and not deleted_rels and (len(test_only_paths) == len(rel_paths)) and cached_entry is not None
     steps["cache_hit"] = bool(prod_only_delta)
 
     # 1. Fast Kotlin Lint & Architectural Rules
-    dirty_staged = _staged_dirty_files(repo_res, rel_paths) if (staged and not all_files and not explicit_files) else []
-    if dirty_staged:
-        lint_rc, lint_out = _run_staged_lint_shadow(repo_res, rel_paths)
-    else:
-        lint_args: list[str] = ["--all"] if all_files else (["--staged", *rel_paths] if staged else list(rel_paths))
-        lint_rc, lint_out = _invoke_in_process_main("fast_kt_lint", lint_args, repo_res)
-    steps["fast_kt_lint"] = lint_rc
-    checks.append(("Kotlin lint", lint_rc == 0))
-    if lint_rc != 0:
-        diagnostics["Kotlin lint"] = lint_out or f"fast_kt_lint exited {lint_rc}"
-    elif verbose:
-        live_print("[OK] Kotlin lint clean")
+    if rel_paths or all_files:
+        dirty_staged = _staged_dirty_files(repo_res, rel_paths) if (staged and not all_files and not explicit_files) else []
+        if dirty_staged:
+            lint_rc, lint_out = _run_staged_lint_shadow(repo_res, rel_paths)
+        else:
+            lint_args: list[str] = ["--all"] if all_files else (["--staged", *rel_paths] if staged else list(rel_paths))
+            lint_rc, lint_out = _invoke_in_process_main("fast_kt_lint", lint_args, repo_res)
+        steps["fast_kt_lint"] = lint_rc
+        checks.append(("Kotlin lint", lint_rc == 0))
+        if lint_rc != 0:
+            diagnostics["Kotlin lint"] = lint_out or f"fast_kt_lint exited {lint_rc}"
+        elif verbose:
+            live_print("[OK] Kotlin lint clean")
+
+    # 1b. Test Tampering Guard (runs unconditionally on every delta — never bypassed by TEST_ONLY cache)
+    try:
+        tamper_scope = None if (all_files or not explicit_files) else sorted(set(rel_paths) | set(deleted_rels))
+        tt_ok, tt_msg, tt_details = check_test_tampering(
+            repo_res,
+            rel_paths=tamper_scope if explicit_files else sorted(set(rel_paths) | set(deleted_rels)) or None,
+            staged=bool(staged and not all_files and not explicit_files),
+            allow_test_edits=allow_test_edits,
+        )
+        steps["test_tampering"] = tt_ok
+        checks.append(("test tampering", tt_ok))
+        if not tt_ok:
+            diagnostics["test tampering"] = tt_msg
+        elif verbose and (tt_details.get("warnings") or tt_details.get("bypassed")):
+            live_print(f"[WARN] Test tampering ({tt_details['warnings']} advisory):\n{tt_msg}")
+        elif verbose:
+            live_print(f"[OK] Test tampering: {tt_msg}")
+    except (OSError, ValueError) as exc:
+        steps["test_tampering"] = False
+        checks.append(("test tampering", False))
+        diagnostics["test tampering"] = f"TEST_TAMPERING_ERROR: {exc}"
 
     if prod_only_delta:
         steps["string_parity"] = 0
@@ -305,6 +338,7 @@ def run_checks(
         steps["exported_components"] = True
         steps["kmp_expect_actual"] = True
         steps["perf_guard"] = True
+        steps["slop_guard"] = True
         checks.extend(
             [
                 ("string parity", True),
@@ -312,6 +346,7 @@ def run_checks(
                 ("architecture drift", True),
                 ("exported components", True),
                 ("perf guard", True),
+                ("slop guard", True),
             ]
         )
         if verbose:
@@ -443,6 +478,28 @@ def run_checks(
             checks.append(("perf guard", False))
             diagnostics["perf guard"] = f"PERF_GUARD_ERROR: {exc}"
 
+        # 8b. AI-slop guard: unused private vals, commented-out code blocks, duplicate function bodies
+        try:
+            slop_ok, slop_msg, slop_details = scan_slop(
+                repo_res,
+                rel_paths,
+                staged=bool(staged and not all_files and not explicit_files),
+                all_files=all_files,
+                strict=strict_slop,
+            )
+            steps["slop_guard"] = slop_ok
+            checks.append(("slop guard", slop_ok))
+            if not slop_ok:
+                diagnostics["slop guard"] = slop_msg
+            elif verbose and slop_details.get("warnings"):
+                live_print(f"[WARN] slop guard ({slop_details['warnings']} advisory):\n{slop_msg}")
+            elif verbose:
+                live_print(f"[OK] Slop guard: {slop_msg}")
+        except (ImportError, OSError, ValueError) as exc:
+            steps["slop_guard"] = False
+            checks.append(("slop guard", False))
+            diagnostics["slop guard"] = f"SLOP_GUARD_ERROR: {exc}"
+
     # 9. Project-local custom lint rules (.agents/project-context/custom-lint-rules.json)
     try:
         cust_ok, cust_msg, cust_details = run_custom_rules(repo_res, rel_paths)
@@ -507,6 +564,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--all", action="store_true", help="Scan all repository source/resource files")
     parser.add_argument("--files", nargs="+", help="Explicit file paths to inspect")
     parser.add_argument("--no-cache", action="store_true", help="Disable TEST_ONLY / production-fingerprint cache")
+    parser.add_argument("--allow-test-edits", action="store_true", help="Downgrade critical test-tampering blocks to advisories")
+    parser.add_argument("--strict-slop", action="store_true", help="Treat slop guard findings (unused private vals, commented code, duplicates) as blocking")
     parser.add_argument("--init-custom-rules", action="store_true", help="Scaffold starter .agents/project-context/custom-lint-rules.json and exit")
     parser.add_argument("--diagnostic", action="store_true", help="Compatibility flag (no-op in stateless v2)")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON summary")
@@ -543,6 +602,8 @@ def main(argv: list[str] | None = None) -> int:
         all_files=bool(args.all),
         explicit_files=args.files,
         no_cache=bool(args.no_cache),
+        allow_test_edits=bool(args.allow_test_edits),
+        strict_slop=bool(args.strict_slop),
         verbose=not args.json,
     )
     if args.json:

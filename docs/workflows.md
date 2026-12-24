@@ -34,8 +34,9 @@ In Android Agent Harness v2, planning, task decomposition, subagent delegation, 
 7. **On-Demand Code Review (PRs / Diffs / Orchestrator Review Pass)**:
    - Load `.agents/skills/android-code-review/SKILL.md` on demand for the 5 specialist review lenses (`BLOCKER`/`MAJOR` only, zero workflow locks), alongside `python .agents/harness.py graph --blast-radius <file>`.
 
-## 2. Health, Repair & Upgrades
+## 2. Health Score, Bounded Cleanup, Repair & Upgrades
 
+- **Repo Health Score (0 tokens):** `python .agents/harness.py health score --module :app --top 5 --record` (or `--score --json`); load `.agents/skills/android-cleanup/SKILL.md` on demand for max-3 bounded module cleanups.
 - **Diagnostics**: `python .agents/harness.py doctor --json`
 - **Self-repair**: `python .agents/harness.py repair`
 - **Upgrade from kit**: `python ~/.android-harness/kit/harness_cli.py update --repo .` (or `--replace-legacy` from v1.x)

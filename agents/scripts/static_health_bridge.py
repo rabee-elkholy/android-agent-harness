@@ -346,17 +346,35 @@ def check_device_leaks(
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # Support shorthand `harness.py health --score [...]` as an alias for `health score [...]`
+    if "--score" in raw_argv:
+        raw_argv = [tok for tok in raw_argv if tok != "--score"]
+        if not raw_argv or raw_argv[0] not in ("capabilities", "report", "leak-check", "score"):
+            raw_argv.insert(0, "score")
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("capabilities", "report", "leak-check"))
+    parser.add_argument("action", choices=("capabilities", "report", "leak-check", "score"))
     parser.add_argument("--repo", type=Path, default=Path(os.environ.get("HARNESS_REPO") or Path(__file__).resolve().parents[2]))
     parser.add_argument("--serial", help="Optional adb device serial for leak-check")
     parser.add_argument("--package", dest="application_id", help="Optional applicationId for leak-check")
     parser.add_argument("--paths", nargs="*", help="Optional explicit changed paths for report")
+    parser.add_argument("--module", default=None, help="Optional Gradle module (:feature:x) or path prefix for score")
+    parser.add_argument("--top", type=int, default=5, help="Top-N remediation queue items for score (default: 5)")
+    parser.add_argument("--record", action="store_true", help="Record score snapshot to health-score-history.jsonl")
     parser.add_argument("--json", action="store_true")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
 
     repo = args.repo.resolve()
     try:
+        if args.action == "score":
+            from repo_health_score import compute_health_score, format_report
+            res = compute_health_score(repo, module=args.module, top=args.top, record=bool(args.record))
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(format_report(res))
+            return 0
         if args.action == "capabilities":
             res = probe_capabilities(repo)
             print(json.dumps(res, ensure_ascii=False, indent=2))

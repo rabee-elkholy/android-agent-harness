@@ -408,6 +408,329 @@ class StaticGatesTests(unittest.TestCase):
             self.assertEqual(len(big_errs), 1)
             self.assertEqual(big_errs[0]["type"], "GOD_FILE")
 
+    def test_10_test_tampering_guard_catches_weakening_and_ignores_renames(self) -> None:
+        import test_tampering_guard
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _init_android_repo(Path(tmp))
+            test_dir = repo / "app" / "src" / "test" / "kotlin" / "demo"
+            test_dir.mkdir(parents=True, exist_ok=True)
+            test_file = test_dir / "CalculatorTest.kt"
+            baseline_xml = repo / "app" / "lint-baseline.xml"
+            baseline_xml.write_text("<issues format=\"6\"></issues>\n", encoding="utf-8")
+            original_test = (
+                "package demo\n\n"
+                "import org.junit.Assert.assertEquals\n"
+                "import org.junit.Test\n\n"
+                "class CalculatorTest {\n"
+                "    @Test\n"
+                "    fun addsNumbers() {\n"
+                "        assertEquals(2, 1 + 1)\n"
+                "        assertEquals(4, 2 + 2)\n"
+                "    }\n"
+                "}\n"
+            )
+            test_file.write_text(original_test, encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-qm", "Add test and baseline")
+
+            # 1. Pure test file deletion fails preflight (cannot hit empty_diff fast path!)
+            test_file.unlink()
+            res_del = preflight_check.run_checks(repo, no_cache=True, verbose=False)
+            self.assertNotEqual(res_del["exit_code"], 0, res_del)
+            self.assertIn("test tampering", res_del["failed_checks"])
+            self.assertIn("TEST_FILE_DELETED", res_del["diagnostics"]["test tampering"])
+
+            # Restore and verify git mv rename is NOT flagged as deletion
+            _git(repo, "checkout", "--", "app/src/test/kotlin/demo/CalculatorTest.kt")
+            renamed = test_dir / "MathCalculatorTest.kt"
+            _git(repo, "mv", str(test_file), str(renamed))
+            res_mv = preflight_check.run_checks(repo, staged=True, no_cache=True, verbose=False)
+            self.assertEqual(res_mv["exit_code"], 0, res_mv)
+            _git(repo, "reset", "--hard", "HEAD")
+
+            # 2. Assertion count drop (2 -> 1) fails even after TEST_ONLY cache warm-up
+            res_clean = preflight_check.run_checks(repo, verbose=False)
+            self.assertEqual(res_clean["exit_code"], 0, res_clean)
+            weakened = original_test.replace("        assertEquals(4, 2 + 2)\n", "")
+            test_file.write_text(weakened, encoding="utf-8")
+            res_drop = preflight_check.run_checks(repo, verbose=False)
+            self.assertNotEqual(res_drop["exit_code"], 0, res_drop)
+            self.assertIn("test tampering", res_drop["failed_checks"])
+            self.assertIn("ASSERTION_COUNT_DROPPED", res_drop["diagnostics"]["test tampering"])
+
+            # 3. --allow-test-edits downgrades critical tampering to advisory
+            res_bypass = preflight_check.run_checks(repo, allow_test_edits=True, no_cache=True, verbose=False)
+            self.assertEqual(res_bypass["exit_code"], 0, res_bypass)
+
+            # 4. @Ignore + tautological assertTrue(true) + empty catch all detected
+            tampered = (
+                "package demo\n\n"
+                "import org.junit.Assert.assertEquals\n"
+                "import org.junit.Assert.assertTrue\n"
+                "import org.junit.Ignore\n"
+                "import org.junit.Test\n\n"
+                "class CalculatorTest {\n"
+                "    @Ignore\n"
+                "    @Test\n"
+                "    fun addsNumbers() {\n"
+                "        try { assertEquals(2, 1 + 1) } catch (e: Exception) { }\n"
+                "        assertTrue(true)\n"
+                "    }\n"
+                "}\n"
+            )
+            test_file.write_text(tampered, encoding="utf-8")
+            ok_t, msg_t, info_t = test_tampering_guard.check_test_tampering(repo)
+            self.assertFalse(ok_t)
+            rules_hit = {f["rule"] for f in info_t["findings"]}
+            self.assertIn("TEST_SKIPPED", rules_hit)
+            self.assertIn("TAUTOLOGICAL_ASSERTION", rules_hit)
+            self.assertIn("EMPTY_TEST_CATCH", rules_hit)
+
+            # 5. Rewritten assertion (same count 2 -> 2) emits WARNING only (passes check)
+            rewritten = original_test.replace("assertEquals(4, 2 + 2)", "assertEquals(6, 3 + 3)")
+            test_file.write_text(rewritten, encoding="utf-8")
+            ok_rw, _, info_rw = test_tampering_guard.check_test_tampering(repo)
+            self.assertTrue(ok_rw, info_rw)
+            self.assertIn("ASSERTION_REWRITTEN", {f["rule"] for f in info_rw["findings"]})
+
+            # 6. Modifying lint-baseline.xml blocks
+            _git(repo, "checkout", "--", "app/src/test/kotlin/demo/CalculatorTest.kt")
+            baseline_xml.write_text("<issues format=\"6\"><issue id=\"Fake\"/></issues>\n", encoding="utf-8")
+            ok_bl, _, info_bl = test_tampering_guard.check_test_tampering(repo)
+            self.assertFalse(ok_bl)
+            self.assertIn("SNAPSHOT_OR_BASELINE_TAMPERED", {f["rule"] for f in info_bl["findings"]})
+
+            # 7. Generic assertFailsWith<T> { } and Kotest `shouldBe` count as real assertions
+            _git(repo, "checkout", "--", "app/lint-baseline.xml")
+            kotest_src = (
+                "package demo\n\n"
+                "class CalculatorTest {\n"
+                "    fun checksModern() {\n"
+                "        assertFailsWith<IllegalArgumentException> { error(\"boom\") }\n"
+                "        (1 + 1) shouldBe 2\n"
+                "    }\n"
+                "}\n"
+            )
+            test_file.write_text(kotest_src, encoding="utf-8")
+            ok_mod, _, _ = test_tampering_guard.check_test_tampering(repo)
+            self.assertTrue(ok_mod)
+
+            # 8. Explicit --files scope does not leak unrelated deleted test files
+            test_file.unlink()
+            res_scoped = preflight_check.run_checks(
+                repo,
+                explicit_files=["app/src/main/kotlin/demo/Main.kt"],
+                no_cache=True,
+                verbose=False,
+            )
+            self.assertEqual(res_scoped["exit_code"], 0, res_scoped)
+
+    def test_11_slop_guard_unused_private_val_commented_code_and_duplicates(self) -> None:
+        import slop_guard
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _init_android_repo(Path(tmp))
+            kt_dir = repo / "app" / "src" / "main" / "kotlin" / "demo"
+            dup_body = (
+                "    val cleaned = input.trim().lowercase()\n"
+                "    if (cleaned.isEmpty()) return emptyList()\n"
+                "    val tokens = cleaned.split(\" \").filter { it.isNotBlank() }\n"
+                "    val filtered = tokens.filter { it.length >= 2 }\n"
+                "    val distinct = filtered.distinct()\n"
+                "    val sorted = distinct.sorted()\n"
+                "    val capped = sorted.take(20)\n"
+                "    return capped.map { it.replaceFirstChar(Char::uppercase) }\n"
+            )
+            helper_a = kt_dir / "HelperA.kt"
+            helper_a.write_text(
+                "package demo\n\n"
+                "/**\n"
+                " * Multi-line KDoc must never trigger commented-out code.\n"
+                " * fun fakeExample() { val a = 1 }\n"
+                " * val b = 2\n"
+                " * if (true) return\n"
+                " * when (a) { else -> Unit }\n"
+                " */\n"
+                "class HelperA {\n"
+                "    private val usedLabel = \"ready\"\n"
+                "    fun formatLabel(): String = \"status=$usedLabel\"\n"
+                "    fun normalizeQueryA(input: String): List<String> {\n"
+                + dup_body
+                + "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-qm", "Add HelperA")
+
+            # Add HelperB with unused private val, >=4-line commented-out code block, and duplicate body
+            helper_b = kt_dir / "HelperB.kt"
+            helper_b.write_text(
+                "package demo\n\n"
+                "class HelperB {\n"
+                "    private val staleCounter = 42\n"
+                "    // fun oldLegacyPath(x: Int): Int {\n"
+                "    //     val doubled = x * 2\n"
+                "    //     if (doubled > 10) return doubled\n"
+                "    //     return doubled + 1\n"
+                "    // }\n"
+                "    fun normalizeQueryB(input: String): List<String> {\n"
+                + dup_body
+                + "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_adv, _, info_adv = slop_guard.scan_slop(
+                repo, ["app/src/main/kotlin/demo/HelperB.kt"], all_files=False, strict=False
+            )
+            self.assertTrue(ok_adv)
+            rules = {f["rule"] for f in info_adv["findings"]}
+            self.assertIn("UNUSED_PRIVATE_VAL", rules)
+            self.assertIn("COMMENTED_OUT_CODE", rules)
+            self.assertIn("DUPLICATE_FUNCTION_BODY", rules)
+
+            # HelperA's `$usedLabel` in string template, KDoc, and prose `//` comments with `->` must NOT false-positive
+            prose_file = kt_dir / "ProseComments.kt"
+            prose_file.write_text(
+                "package demo\n\n"
+                "class ProseComments {\n"
+                "    // Strict 3-state fasting separation (W2-6B):\n"
+                "    // 1) Ramadan enabled -> ONLY Ramadan settings (IF & Voluntary hidden)\n"
+                "    // 2) Active season, Ramadan off -> IF + Voluntary + Enable Ramadan\n"
+                "    // 3) Off-season -> IF + Voluntary ONLY when public class state returns\n"
+                "    fun ok(): Boolean = true\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_a, _, info_a = slop_guard.scan_slop(
+                repo,
+                ["app/src/main/kotlin/demo/HelperA.kt", "app/src/main/kotlin/demo/ProseComments.kt"],
+                all_files=True,
+                strict=False,
+            )
+            self.assertTrue(ok_a)
+            rules_a = {f["rule"] for f in info_a["findings"]}
+            self.assertNotIn("UNUSED_PRIVATE_VAL", rules_a)
+            self.assertNotIn("COMMENTED_OUT_CODE", rules_a)
+
+            # Strict mode fails on slop findings
+            ok_strict, _, _ = slop_guard.scan_slop(
+                repo, ["app/src/main/kotlin/demo/HelperB.kt"], all_files=False, strict=True
+            )
+            self.assertFalse(ok_strict)
+
+    def test_12_repo_health_score_and_top_queue(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = _init_android_repo(Path(tmp))
+            feat_dir = repo / "feature" / "workout" / "src" / "main" / "kotlin" / "demo"
+            feat_dir.mkdir(parents=True, exist_ok=True)
+            big_vm = feat_dir / "WorkoutViewModel.kt"
+            lines = ["package demo", "", "class WorkoutViewModel {", "    private val orphanFlag = true"]
+            lines.extend([f"    fun step{i}(): Int = {i}" for i in range(660)])
+            lines.append("}")
+            big_vm.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            # Run via static_health_bridge --score shorthand with --module and --record
+            p1 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "static_health_bridge.py"),
+                    "--score",
+                    "--repo",
+                    str(repo),
+                    "--module",
+                    ":feature:workout",
+                    "--top",
+                    "3",
+                    "--record",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p1.returncode, 0, p1.stderr + p1.stdout)
+            d1 = json.loads(p1.stdout)
+            self.assertEqual(d1["scope"], "feature/workout")
+            self.assertLess(d1["overall_score"], 95.0)
+            self.assertEqual(len(d1["dimensions"]), 6)
+            self.assertLessEqual(len(d1["queue"]), 3)
+            self.assertEqual(d1["queue"][0]["rule"], "GOD_FILE")
+
+            # Fix the god file and unused private val -> score rises with positive delta
+            big_vm.write_text("package demo\n\nclass WorkoutViewModel {\n    fun ready(): Boolean = true\n}\n", encoding="utf-8")
+            p2 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "static_health_bridge.py"),
+                    "score",
+                    "--repo",
+                    str(repo),
+                    "--module",
+                    ":feature:workout",
+                    "--top",
+                    "3",
+                    "--record",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p2.returncode, 0, p2.stderr + p2.stdout)
+            d2 = json.loads(p2.stdout)
+            self.assertGreater(d2["overall_score"], d1["overall_score"])
+            self.assertIsNotNone(d2["delta_vs_previous"])
+            self.assertGreater(d2["delta_vs_previous"], 0.0)
+
+            # Nonexistent --module scope reports EMPTY_SCOPE instead of a misleading 100.0
+            p3 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "static_health_bridge.py"),
+                    "score",
+                    "--repo",
+                    str(repo),
+                    "--module",
+                    ":feature:does_not_exist",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p3.returncode, 0, p3.stderr + p3.stdout)
+            d3 = json.loads(p3.stdout)
+            self.assertEqual(d3["status"], "EMPTY_SCOPE")
+            self.assertIsNone(d3["overall_score"])
+
+            # Scoping to src/main/... still picks up sibling src/test/... files for test_ratio
+            feat_test_dir = repo / "feature" / "workout" / "src" / "test" / "kotlin" / "demo"
+            feat_test_dir.mkdir(parents=True, exist_ok=True)
+            (feat_test_dir / "WorkoutViewModelTest.kt").write_text(
+                "package demo\nclass WorkoutViewModelTest { fun ok() { assertTrue(true) } }\n",
+                encoding="utf-8",
+            )
+            p4 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "static_health_bridge.py"),
+                    "score",
+                    "--repo",
+                    str(repo),
+                    "--module",
+                    "feature/workout/src/main/kotlin/demo",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p4.returncode, 0, p4.stderr + p4.stdout)
+            d4 = json.loads(p4.stdout)
+            self.assertEqual(d4["test_files_scanned"], 1, d4)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(StaticGatesTests)

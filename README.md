@@ -19,7 +19,7 @@
   <a href="#best-way-to-work-with-the-harness"><b>Best Way to Work</b></a> ·
   <a href="#v2-architecture"><b>v2 Architecture</b></a> ·
   <a href="#cli-reference"><b>CLI Reference</b></a> ·
-  <a href="#10-domain-skills"><b>10 Domain Skills</b></a> ·
+  <a href="#11-domain-skills"><b>11 Domain Skills</b></a> ·
   <a href="#docs"><b>Docs</b></a>
 </p>
 
@@ -96,7 +96,7 @@ python .agents/harness.py maestro init
 
 You do **not** need to micromanage the checks—just ask for your feature or fix. The harness automatically guides your agent through the delta-scoped pipeline:
 
-1. **Static gate first (`0` tokens):** `python .agents/harness.py check` (checks Kotlin lint, file modularization, `perf_guard`, `custom-lint-rules.json`, EN/AR strings, Room migrations, KMP `commonMain` purity, exported components, Roborazzi `.uitree.json` bounds).
+1. **Static gate first (`0` tokens):** `python .agents/harness.py check` (checks Kotlin lint, `test_tampering_guard`, `slop_guard` dead-code & duplicate-body advisories, file modularization, `perf_guard`, `custom-lint-rules.json`, EN/AR strings, Room migrations, KMP `commonMain` purity, exported components, Roborazzi `.uitree.json` bounds).
 2. **Compile & impacted unit tests (`0` tokens):** `python .agents/harness.py test --impacted` (auto-detects KMP multi-module repos, runs both `:shared:testAndroidHostTest`/`jvmTest` and `:app:testDebugUnitTest`, and skips `:baselineprofile`).
 3. **Parallel review + preview check:** For `3+` changed files, the agent runs independent `research` subagent review (`2` reviewers for `>10` files) and renders changed `@Preview` PNGs via `android-ui` in parallel.
 4. **Device install on connected phone:** When a physical phone is connected via ADB, runs `device install-start --build` + `debug`. *(Live phone E2E/QA only runs when you explicitly ask.)*
@@ -140,8 +140,8 @@ python .agents/harness.py workspace add ../my-backend --label backend --git-poli
 | **Host Orchestration** | Native `Orchestrator`, host subagents, single-model loops, batched MCP calls (`Linear`, `GitHub`, `Jira`, `Zoho`) | 100% native host speed — zero `Stop` hooks, zero state locks |
 | **Rules & Memory Anchor** | Zero-drop `SessionStart` (`<= 7,500` chars) + compaction-aware mid-turn `PreInvocation` drift guard (`35` steps, `session_start_context.py`) + `HANDOFF.md` / `current-status.md` digests + `.agents/rules/*.md` discovery | `0` extra tokens on cached turns; prevents long-chat drift & cross-chat amnesia |
 | **Security Boundary** | Scoped stateless `PreToolUse` (`pre_tool_safety.py` via `.agents/hooks.json`) on shell & file-mutation tools only: blocks secrets, traversals, mixed CRLF, destructive `rm`/`git`/`adb`; permits user-owned memory/glob-rule/custom-lint files & pure read-only cross-workspace reads | Single fast check, exit `0` protojson; `0 ms` on reads, MCP, & browser calls |
-| **Deterministic Gates** | `check` (lint, Compose modularization, `perf_guard`, `custom-lint-rules.json`, EN/AR strings, git-HEAD-aware `room_guard`, KMP purity, exported components, architecture drift), `test --impacted`/`--all`, `compile`, `gradle`, `assemble`, `android-ui`, `roborazzi`, `health`, `device`, `debug`, `e2e`, `maestro` | `0` LLM tokens |
-| **Always-On Context** | Lean `harness-rules.md`, `AGENTS.md`, `GEMINI.md` (~5.2 KB combined vs 8 KB ceiling) + 10 on-demand Android/KMP domain skills + batch session-handoff discipline | Minimal prompt footprint |
+| **Deterministic Gates** | `check` (lint, `test_tampering`, `slop_guard`, Compose modularization, `perf_guard`, `custom-lint-rules.json`, EN/AR strings, git-HEAD-aware `room_guard`, KMP purity, exported components, architecture drift), `test --impacted`/`--all`, `compile`, `gradle`, `assemble`, `android-ui`, `roborazzi`, `health score`, `device`, `debug`, `e2e`, `maestro` | `0` LLM tokens |
+| **Always-On Context** | Lean `harness-rules.md`, `AGENTS.md`, `GEMINI.md` (~5.2 KB combined vs 8 KB ceiling) + 11 on-demand Android/KMP domain skills + batch session-handoff discipline | Minimal prompt footprint |
 
 See [ADR-025](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/adr/025-v2-lean-orchestrator-native-architecture.md) and [Architecture Overview](https://github.com/rabee-elkholy/android-agent-harness/blob/main/docs/architecture.md).
 
@@ -196,25 +196,27 @@ python .agents/harness.py context glob-rule --name design-system --glob "**/ui/*
 python .agents/harness.py context prune-instructions
 python .agents/harness.py context refresh --update-policy --json
 python .agents/harness.py pre-commit --install
-python .agents/harness.py health
+python .agents/harness.py health score --top 5
+python .agents/harness.py health score --module :app --top 3 --record --json
 python .agents/harness.py doctor --json
 python .agents/harness.py repair
 ```
 
 ---
 
-## 10 Domain Skills
+## 11 Domain Skills
 
 1. `android-code-review` — High-signal on-demand review checklist & parallel split guide (bugs, concurrency, blast-radius, security, 4-pillar ANR/16 KB performance, Design System parity, `@Preview` coverage, Compose Multiplatform `%` & EN/AR parity, RTL/Edge-to-Edge UI, spec & tests)
-2. `android-security-billing` — Auth, crypto, Keystore, BillingClient, and exported component safety
-3. `android-ui-diagnostics` — Headless `android-ui` Compose previews, indexed `android-inspect`, and Roborazzi checks
-4. `compose-inspector` — Recomposition stability, modifier order, state hoisting, and modular Compose screens
-5. `gradle-build-optimizer` — Variant resolution, Gradle daemon hygiene, and compiler/test diagnostics
-6. `kotlin-coroutines-expert` — Structured concurrency, `CancellationException` propagation, and `Flow` lifecycles
-7. `phone-e2e` — Physical device QA profiles (per-app locale/dark/font-scale snapshot & restore), XML-first `montage`, `ADBKeyboard`/`FLAG_SECURE` handling, issue/logcat reporting, Maestro flows, and batch triage
-8. `phone-qa-audit` — On-request multi-profile real-phone QA matrix, zero-token A11Y/RTL audit, batch triage & delta re-testing, logcat/LeakCanary verification, and regression export
-9. `session-handoff` — Interactive `end chat` / `refresh memory` workflow with 0-token `context memory-audit`, conflict & duplicate checks, preview-before-write confirmation, and clean memory-bank persistence
-10. `android-debugging` — Evidence-first ADB/logcat/JVM root-cause analysis, multi-component boundary tracing, condition-based waiting, and 3-strike architectural escalation
+2. `android-cleanup` — On-demand bounded tech-debt & AI-slop cleanup workflow driven by `harness.py health score` (single-module lock, max-3 remediation queue, caller blast-radius check, anti-tampering `check --strict-slop` + `test --impacted`, before/after score delta)
+3. `android-security-billing` — Auth, crypto, Keystore, BillingClient, and exported component safety
+4. `android-ui-diagnostics` — Headless `android-ui` Compose previews, indexed `android-inspect`, and Roborazzi checks
+5. `compose-inspector` — Recomposition stability, modifier order, state hoisting, and modular Compose screens
+6. `gradle-build-optimizer` — Variant resolution, Gradle daemon hygiene, and compiler/test diagnostics
+7. `kotlin-coroutines-expert` — Structured concurrency, `CancellationException` propagation, and `Flow` lifecycles
+8. `phone-e2e` — Physical device QA profiles (per-app locale/dark/font-scale snapshot & restore), XML-first `montage`, `ADBKeyboard`/`FLAG_SECURE` handling, issue/logcat reporting, Maestro flows, and batch triage
+9. `phone-qa-audit` — On-request multi-profile real-phone QA matrix, zero-token A11Y/RTL audit, batch triage & delta re-testing, logcat/LeakCanary verification, and regression export
+10. `session-handoff` — Interactive `end chat` / `refresh memory` workflow with 0-token `context memory-audit`, conflict & duplicate checks, preview-before-write confirmation, and clean memory-bank persistence
+11. `android-debugging` — Evidence-first ADB/logcat/JVM root-cause analysis, multi-component boundary tracing, condition-based waiting, and 3-strike architectural escalation
 
 ---
 
