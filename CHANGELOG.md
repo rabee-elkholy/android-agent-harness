@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.15] - 2026-12-24
+
+### Zero-Token Test Tampering Guard, Delta Slop Guard, Repo Health Score & Bounded Cleanup Skill
+
+- **Test Tampering Guard (`agents/scripts/test_tampering_guard.py`, `agents/scripts/preflight_check.py`)**:
+  - Deterministically blocks deleted existing test files (while permitting `git mv` renames via `git diff -M`), added `@Ignore`/`@Disabled`/false assumptions, assertion-count drops (covering JUnit, `kotlin.test`, Truth, MockK, Turbine, Compose UI Test, generic `assertFailsWith<T> { }`, and Kotest infix assertions), tautological assertions, empty test `catch` blocks, and tracked lint/snapshot baseline tampering or record-mode flags.
+  - Runs unconditionally on every delta (including pure-deletion diffs and `TEST_ONLY` cache hits); emits non-blocking advisories for rewritten assertion lines, lint suppressions, and lint-config edits; supports explicit `--allow-test-edits` opt-out.
+- **Delta Slop Guard (`agents/scripts/slop_guard.py`, `agents/scripts/preflight_check.py`)**:
+  - Complements `fast_kt_lint.py` with unused `private [const] val/var` detection (string-template aware, exact-offset blanking), contiguous `>=4`-line commented-out Kotlin/Java code detection (strict syntax tokens, excluding KDoc and prose comments), and cross-file normalized `>=8`-line duplicate function body detection (`--staged` index aware).
+  - Advisory by default in `harness.py check` for zero daily friction; blocking under `--strict-slop` or `HARNESS_STRICT_SLOP=1`.
+- **Deterministic Repo Health Score (`agents/scripts/repo_health_score.py`, `agents/scripts/static_health_bridge.py`)**:
+  - Added `harness.py health score` (and `--score` shorthand) computing an anti-gaming `0..100` score across 6 weighted dimensions (`lint_and_resources`, `modularization`, `slop_hygiene`, `architecture_kmp`, `perf_and_anr`, `test_integrity`), an impact-sorted `--top N` remediation queue, `--module` scoping (including parallel `src/test`/`src/commonTest` lookup and `EMPTY_SCOPE` validation), and `--record` trend history in `.agents/state/health-score-history.jsonl`.
+- **On-Demand Bounded Cleanup Skill & Selftests (`agents/skills/android-cleanup/SKILL.md`, `agents/scripts/_static_gates_selftest.py`, `agents/scripts/_lifecycle_cli_selftest.py`)**:
+  - Added the 11th on-demand skill (`android-cleanup`, 0 always-on bytes) enforcing single-module scope lock, max-3 queue items per pass, caller checks via `graph --find`, `check --strict-slop` + `test --impacted`, and before/after score proof.
+  - Added comprehensive deterministic unit tests (`test_10`, `test_11`, `test_12`) and updated plugin skill count validation (`11` skills).
+
 ## [2.2.14] - 2026-12-23
 
 ### 3-Hour Build-Safe Warm Daemon & Accuracy-First Subagent Model/Effort Selection
