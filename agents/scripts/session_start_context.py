@@ -495,8 +495,8 @@ def build_session_message(repo: Path) -> str:
         header_lines.append("Companions: " + "; ".join(companions))
 
     footer = (
-        "Mandatory Pipeline: 0) BEFORE planning/coding: review ALL Project Skills (`.agents/skills/` + host skills), Scoped Rules (`.agents/rules/`), & `DESIGN.md`; "
-        "declare applicable skills/rules in your plan, `read_file` each matching `SKILL.md`/rule, & on UI edits inspect `.agents/ui-map/` links + PNGs via `read_file` "
+        "Mandatory Pipeline: 0) BEFORE planning/coding: review Project Skills (`.agents/skills/` + host), Scoped Rules (`.agents/rules/`), & `DESIGN.md`, "
+        "declare applicable skills/rules in your plan + `read_file` each, inspect `.agents/ui-map/` links/PNGs on UI edits, & run 1 Pre-Plan Adversarial 6-Boundary Audit (`file:line` proof) on non-trivial plans "
         "1) Follow EVERY active rule above (DS, Previews, MVI, clinical/RTL, real-data DTO contracts) "
         "2) Run `python .agents/harness.py check` + `test --impacted` BEFORE review "
         "3) Run `research` diff review (3+ files; 2 parallel if >10) via `.agents/skills/android-code-review/SKILL.md` "

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.22] - 2026-12-27
+
+### Pre-Plan Adversarial 6-Boundary Audit (`file:line` Proof Before Draft 1)
+
+- **Pre-Plan Adversarial Boundary Audit (`agents/rules/harness-rules.md`, `agents/scripts/session_start_context.py`)**:
+  - Extended Step 0 and the `SessionStart` delivery pipeline anchor so non-trivial and cross-stack plans run a 1-pass adversarial `research` boundary audit with concrete `file:line` evidence *before* presenting Draft 1 across 6 high-risk engineering boundaries: (1) Build/Bundler/R8, (2) SQL/Concurrency/Idempotency/GDPR, (3) Real Data/Enums/Constants, (4) Cache/CORS/DeepLinks/Lifecycle, (5) Skills/Scoped Rules/`ui-map`, and (6) Existing DRY helpers.
+  - Preserved the strict `<= 4,000 B` single-file and `<= 8,000 B` combined always-on instruction budget (`3,986 B` for `harness-rules.md`, `5,802 B` total across 3 always-on files).
+
 ## [2.2.21] - 2026-12-27
 
 ### Zero-Fling Pixel-Exact UI Map Scroll-Stitch, Floating Overlay Stripping & Mandatory Skills/Rules Plan Declaration
