@@ -2,7 +2,7 @@
   "algorithm": "sha256",
   "files": {
     "agents/.gitignore": "9301948707e490b9d9c14ead2dbfbfa8bb75ff70b156cb1d2858f9a6defb8c20",
-    "agents/VERSION": "fab262bc6e84cb0b7a70d9a33da7ae31de8039cdd55b4211912947e28aa9cdc5",
+    "agents/VERSION": "43f83a0b708c4518cb434aa68b2327f39095700fe8b1b61b49a177180bd273d7",
     "agents/harness.py": "9a79988c8f0b51707e6a90a046e253ef199c59995dc4678c3af9f8a0946e0453",
     "agents/harness_shared/__init__.py": "123d7a509cad95f35619ff1849fcfc990205aca7e77fcdc2460a27acb029118c",
     "agents/harness_shared/commands.py": "6a0df1ae17ca0a879950bef7eb26598a5953eb70cd19bb7e6910e24a9eb64f1c",
