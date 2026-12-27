@@ -36,7 +36,7 @@
     "agents/scripts/_static_gates_selftest.py": "bddba81268209409ad260937eb64bad8f89f25487fc8ca637d09f634427f50d1",
     "agents/scripts/_ui_map_extractor.py": "c4e7c58873074f6f08d5bdbd7b58ac4826700802747ef2a6c4a10a2b7802440c",
     "agents/scripts/_ui_map_render.py": "5a4cd8f87ef5cf05db56c125429da9b1855ad39e41a177eb0b3cc6b4f249fc49",
-    "agents/scripts/_ui_map_selftest.py": "e18d9cf302be1adc7c7fff075c374c747cc0c12442ee086890170c67efc0871d",
+    "agents/scripts/_ui_map_selftest.py": "f787650eb73a685006a54d30054a822dae5bdd8d50439bde01ebdfc8fa76684c",
     "agents/scripts/_ui_map_templates.py": "1c543505bfde32a062005f6605ec91d6ebf3ea77a11a59bbdbcf07cf9fc4209a",
     "agents/scripts/_variants.py": "c3a5872929ab64be8265901963cbfb9b766863c907224af9a45f5e915c71edd6",
     "agents/scripts/_vnext_common.py": "2ed9567d801d9aa76d34b7f23a87645d93739b3c85b6aa57b4786d6b365cef4e",
