@@ -8,28 +8,25 @@ description: Android Agent Harness v2 rules — fail-closed guard, ordered pipel
 
 ## Execution Model
 
-- Plan, research, delegate, batch MCP natively; main model picks explicit subagent Model+effort (or `inherit`, never force `flash`).
+- Works directly in single-model sessions (e.g., Gemini Neon) or with optional subagents (`research`/`qa-tester`); main model picks explicit Model+effort (or `inherit`, never force `flash`) and batches MCP natively.
 - `.agents/hooks.json` runs `SessionStart`/`PreInvocation` (`session_start_context.py`) & stateless `PreToolUse` (`pre_tool_safety.py`) on writes/shell only (reads/MCP = 0 ms).
-- **Context budget (5+ files/mocks/specs):** Trust `SessionStart` anchor (don't dump instructions/decisions); offload heavy reads to `research` (`<=120L`) or `graph`/`context`.
+- **Context & Slice Hygiene:** Trust `SessionStart` anchor; offload heavy reads to `research` (`<=120L`) or `graph`/`context`. Verify backend on real data before mobile (split chats only if needed).
 
 ## Mandatory Delivery Pipeline (Run in Order)
 
-**Delta Scope:** Skip for Q&A/docs/companion-only edits. Scope gates to **this task's delta** (never re-audit unrelated files). Never run raw `./gradlew`; use `python .agents/harness.py`:
+**Delta Scope:** Skip for Q&A/docs/companion-only edits. Scope gates to **this task's delta**. Never run raw `./gradlew` or hand-crafted `gradle -D`; use `python .agents/harness.py`:
 
+0. **Visual & Link Context (BEFORE UI edits):** Run `ui-map query --find`/`--links <Name> --depth 2` & open target screen/component PNGs in `.agents/ui-map/` via `read_file` to see real layout, RTL, Dark mode & blast radius before coding.
 1. **Static gate (0 tokens):** `python .agents/harness.py check` (`--staged`/`--all`; auto-syncs `ui-map` on UI edits). Fix first.
-2. **Compile & tests (0 tokens):** On Windows multi-edit/`ui-map` sessions, start `gradle --warm-daemon` once (`IsDaemon=true`; 4h warm, auto-exits on idle). Never write `>8` Kotlin files blind: iterate per slice with `compile` or targeted `gradle <task> --tests "*Class*"`, then run `test --impacted` (or full tests + `assembleDebug`) once at end. **Fresh Evidence:** Never claim done/pass/fixed without fresh exit-0 output this turn.
-3. **Parallel Quality Audit (after compile & tests pass):**
-   - **Independent Diff Review** (`developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md`; pass delta paths + `git diff` summary):
-     - `1-2` delta files: focused self-review.
-     - `3-10` delta files: **mandatory** `research` subagent (1 reviewer, 5 lenses; defer to `qa-tester` if Company OS active).
-     - `>10` delta files or clinical/security/contract edits: **2 parallel** `research` subagents (A: Lenses 1-3 bugs/arch/security; B: Lenses 4-5 UI/DS/previews/strings/tests).
-   - **Visual UI Check (UI delta):** Before editing, inspect target screen/component PNGs in `.agents/ui-map/` via `read_file` for full visual context. After compile/test (parallel w/ `research`, never w/ Gradle), run `ui-map sync` -> `ui-map diff --montage` (else `android-ui`) & inspect updated PNGs.
-4. **Fix, Re-verify & Device:** Verify findings before patching `BLOCKER`/`MAJOR` (after 2 failed fixes on 1 bug, STOP & question architecture). Re-run `check` + `test --impacted` (+ changed `@Preview`s); max 1 re-review on 3+ fixed files. If `device status` connected, run `device install-start --build` + `debug` (never start emulator/fail disconnected).
-- **Extras (on request — never run E2E unprompted):** `doctor` | `health` | `pre-commit --install` | `assemble` | `ui-map` | `qa` / `e2e` / `maestro` / `roborazzi` / `android-inspect`.
-- **Session handoff:** Update `.agents/project-context/HANDOFF.md` (`current-status.md` on milestones) via `harness.py context memory-write` before ending a multi-step session.
+2. **Compile & tests (0 tokens):** On Windows multi-edit/`ui-map` sessions, start `gradle --warm-daemon` once (`IsDaemon=true`; 4h warm). Iterate `<=8` Kotlin files/slice via `compile` or targeted `gradle <task> --tests "*Class*"`, then `test --impacted` (+ `assembleDebug`). Verify DTO/catalog keys & constants against **real fixtures/live dev** (not mocks alone). **Fresh Evidence:** exit-0 output this turn before claiming done.
+3. **Quality Audit & Visual Diff (after compile & tests pass):**
+   - **Independent Diff Review** (`developer-instructions.json`, `project-notes.md`, `.agents/skills/android-code-review/SKILL.md`): `1-2` files = self-review; `3-10` = `research` (5 lenses, or `qa-tester` if Company OS); `>10` or clinical/security/contract = 2 parallel `research` (A: bugs/contracts/security; B: UI/RTL/previews/tests).
+   - **UI Neural Map Diff (UI delta):** Run `ui-map sync` (or `--resume`/`--modes ...`) -> `ui-map diff --montage` (else `android-ui`) & `read_file` ONLY updated PNGs (parallel w/ `research`, never w/ Gradle).
+4. **Fix, Live Device & Closure (STRICT ORDER):** Patch verified `BLOCKER`/`MAJOR` (after 2 failed fixes on 1 bug, STOP & rethink), re-run `check` + `test --impacted`. If `device status` connected: run `device install-start --build` + `debug`; if a project PO lock/spec mandates live phone UI/UX QA (or Company OS Gear 2), run `qa-tester` or ask/run `phone-e2e` **before** claiming done (otherwise E2E is on request only). **Update `HANDOFF.md` & spec `[x]` locks LAST — ONLY after all reviews, visual & device gates PASS.**
+- **Extras:** `doctor` | `health` | `pre-commit --install` | `assemble` | `ui-map` | `qa` / `e2e` / `maestro` / `roborazzi` / `android-inspect`.
 
 ## Strict Code & Security Rules
 
 - **Project rules:** Enforce `ACTIVE` directives in `developer-instructions.json` (DS tokens, `@Preview` on visual Composables, MVI, clinical guards, RTL).
-- **Clean Kotlin & SOLID:** Modular files (`<= 450L`, new `> 650L` pure code excl. comments/imports/`@Preview` fail `check`), search before building (Rule-of-3 vs YAGNI), zero hardcoded UI strings (`values/` + `values-ar/`; single `%` in `composeResources`), unify constants, no Android imports in `commonMain`/domain, check callers (`graph --blast-radius`).
-- **Scale, Concurrency & Secrets:** Bounded/paginated/indexed queries (no N+1), structured coroutines (rethrow `CancellationException`), `collectAsStateWithLifecycle`, stable `LazyColumn` keys, no main-thread I/O; never leak secrets or run destructive Git/ADB; ask before `git commit`/`push`.
+- **Clean Kotlin & SOLID:** Modular files (`<= 450L`, new `> 650L` pure code fail `check`), search before building (Rule-of-3 vs YAGNI), zero hardcoded UI strings (`values/` + `values-ar/`; single `%` in `composeResources`), unify constants, no Android imports in `commonMain`/domain, check callers (`graph`/`ui-map query --links`).
+- **Scale, Concurrency & Secrets:** Bounded/paginated/indexed queries, structured coroutines (rethrow `CancellationException`), `collectAsStateWithLifecycle`, stable `LazyColumn` keys, no main-thread I/O; never leak secrets or run destructive Git/ADB; ask before `git commit`/`push`.

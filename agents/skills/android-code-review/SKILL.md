@@ -1,6 +1,6 @@
 ---
 name: android-code-review
-description: High-signal Android/KMP code review checklist covering bugs, concurrency, Compose/XML lifecycle, multi-entry navigation & regression blast-radius, security/privacy, 4-pillar ANR/performance prevention, RTL/Edge-to-Edge UI, spec compliance, and unit test quality. Load on demand when auditing diffs, reviewing PRs, or running an Orchestrator review pass. Don't load during routine single-file edits or non-review tasks.
+description: High-signal Android/KMP code review checklist covering bugs, concurrency, Compose/XML lifecycle, multi-entry navigation & regression blast-radius, real-data API/catalog contract parity, security/privacy, 4-pillar ANR/performance prevention, RTL/Edge-to-Edge UI, spec compliance, and unit test quality. Load on demand when auditing diffs or reviewing PRs in single-model or subagent sessions. Don't load during routine single-file edits or non-review tasks.
 version: 2.1.0
 kernel-major: 2
 disable-slash-command: true
@@ -8,7 +8,7 @@ disable-slash-command: true
 
 # Android & KMP High-Signal Code Review
 
-Distills the strict specialist review checklists into an on-demand reference with zero always-on prompt overhead and zero workflow locks. Compatible with native Orchestrator subagents and single-model reviews alike.
+Distills the strict specialist review checklists into an on-demand reference with zero always-on prompt overhead and zero workflow locks. Works cleanly in single-model Gemini Neon sessions and with optional `research`/`qa-tester` subagents alike.
 
 ## Untrusted Evidence Boundary & Review Protocol
 
@@ -48,7 +48,7 @@ Distills the strict specialist review checklists into an on-demand reference wit
 
 ## Lens 2 — Architecture, Blast-Radius, Navigation & Persistence
 
-1. **Caller & Contract Regressions**: Signature changes, default parameter changes, or behavioral shifts in shared UseCases/Repositories/helpers that break upstream callers or downstream consumers (verify callers via `harness.py graph`).
+1. **Caller & Real-Data Contract Regressions**: Signature changes, default parameter changes, or behavioral shifts in shared UseCases/Repositories/helpers that break upstream callers (`harness.py graph --blast-radius` & `ui-map query --links <Component> --depth 2`). For any API/catalog/DTO integration, cross-check exact wire keys (e.g., `energy` vs `energy_kcal`, `label` vs `name_ar`), per-100g vs per-serving scaling, and shared clinical/domain limit constants against **real data files/fixtures and backend handlers** — never trust hand-written test mocks alone.
 2. **Multi-Entry-Point Screen Reuse & Back-Stack Integrity**: Whenever a modified Screen, Fragment, Activity, Dialog, or BottomSheet is reachable from multiple entry points (e.g., onboarding vs settings/home/deep-link):
    - All callers pass required navigation arguments and mode flags cleanly.
    - Hardware back (`BackHandler`, `OnBackPressedCallback`) and top-bar back/close buttons behave consistently and return to the right caller for **every** entry point instead of hardcoding one destination or misusing `getBackStackEntry(...)`.

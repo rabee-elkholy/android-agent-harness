@@ -7,7 +7,7 @@ kernel-major: 2
 
 # Live Phone E2E & Maestro Verification (`/phone-e2e`)
 
-Run on request only on the already-installed build when live phone testing is requested — without forcing unnecessary rebuilds if the APK is already installed.
+Run when requested OR when a project's `[PINNED PO LOCK]` / spec mandates live phone UI/UX parity verification (in Company OS Gear 2, delegate to `qa-tester`; in single-model Neon mode, run directly on the already-installed build after `device install-start` without forcing unnecessary rebuilds).
 
 ## 1. Live ADB E2E Session (`harness.py e2e`)
 1. Start session and bind installed build: `python .agents/harness.py e2e start` (pass `--session <id>` when needed).
@@ -21,7 +21,7 @@ Run on request only on the already-installed build when live phone testing is re
    - Act: `e2e tap --text|--resource-id|--desc|--x --y`, `e2e type --value "..."`, `e2e key --name BACK|ENTER`, `e2e swipe --direction up|down|left|right`, `e2e wait --until-text "..."`, `e2e restart`
    - Unicode / Arabic input: `e2e type` accepts ASCII `[A-Za-z0-9 @._+-]` natively and automatically uses `ADBKeyboard` (`ADB_INPUT_B64`) for Arabic/Unicode if installed; otherwise use a Maestro `inputText` flow or pause via `e2e need-developer`.
    - Record result: `python .agents/harness.py e2e step --scenario <S#> --status PASS|FAIL|BLOCKED|SKIPPED --observed "..."` (`e2e result --verdict ... --evidence "..."` is also accepted as a backwards-compatible alias).
-5. Combine checkpoint screenshots into compact contact sheets (`e2e montage --session <id>`) and, in Orchestrator mode, inspect them in a read-only `research` subagent (main model chooses subagent model and effort prioritizing accuracy) so image tokens never accumulate in the main context (keep all ADB calls strictly sequential).
+5. Combine checkpoint screenshots into compact contact sheets (`e2e montage --session <id>`) and inspect them via `read_file` (or delegate inspection to a read-only `research` subagent on large batches so image tokens never bloat the main context; keep all ADB calls strictly sequential).
 6. Log any defects found: `python .agents/harness.py e2e issue --severity BLOCKER|MAJOR|MINOR --category CRASH|RTL|LAYOUT|A11Y|FLOW|LOGIC|PERF --title "..." --repro "..." --expected "..." --actual "..." --screenshot <path> --scenario <S#>`.
 7. Pause on OTP/login/2FA/biometric/real-payment boundaries via `e2e need-developer --scenario <S#> --ask "..."` and ask the developer cleanly to perform the human-only action (never bypass security gates or clear app data without explicit developer confirmation).
 8. Finish with `python .agents/harness.py e2e finish` (auto-restores phone profile unless `--keep-profile`, runs session-window Logcat crash/ANR + LeakCanary checks, and writes `report.md` + `issues.json`).

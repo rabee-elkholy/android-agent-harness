@@ -434,10 +434,10 @@ def _summarize_ui_map(repo: Path) -> str:
     if not isinstance(counts, dict):
         return ""
     return (
-        f"UI Neural Map: read .agents/ui-map/UI_MAP.md first "
-        f"({int(counts.get('screens', 0))} screens, {int(counts.get('overlays', 0))} overlays, "
-        f"{int(counts.get('components', 0))} comps, {int(counts.get('captures', 0))} PNGs); "
-        f"after UI edits run `ui-map sync` -> `ui-map diff --montage` to inspect ONLY updated designs."
+        f"UI Neural Map: {int(counts.get('screens', 0))} screens, {int(counts.get('overlays', 0))} overlays, "
+        f"{int(counts.get('components', 0))} comps, {int(counts.get('captures', 0))} PNGs. "
+        f"BEFORE UI edits run `ui-map query --find/--links` & `read_file` target PNGs from `.agents/ui-map/`; "
+        f"AFTER UI edits run `ui-map sync` (or `--resume`/`--modes`) -> `ui-map diff --montage` & inspect ONLY updated PNGs."
     )
 
 
@@ -463,11 +463,13 @@ def build_session_message(repo: Path) -> str:
         header_lines.append("Companions: " + "; ".join(companions))
 
     footer = (
-        "Mandatory Pipeline: 1) Follow EVERY active rule above (design system, Previews, MVI, clinical/RTL) "
-        "2) Run `python .agents/harness.py check` + `test --impacted`/`--all` BEFORE review "
-        "3) Run parallel independent `research` diff review (mandatory on 3+ files; 2 parallel reviewers if >10) "
-        "via `.agents/skills/android-code-review/SKILL.md` + `android-ui` preview check on Compose edits "
-        "4) Fix BLOCKER/MAJOR, re-verify, then `device install-start` if connected."
+        "Mandatory Pipeline: 0) BEFORE UI edits inspect `.agents/ui-map/` links & target PNGs via `read_file` "
+        "1) Follow EVERY active rule above (DS, Previews, MVI, clinical/RTL, real-data DTO contracts) "
+        "2) Run `python .agents/harness.py check` + `test --impacted` BEFORE review "
+        "3) Run `research` diff review (3+ files; 2 parallel if >10) via `.agents/skills/android-code-review/SKILL.md` "
+        "+ `ui-map sync` -> `ui-map diff --montage` on UI edits "
+        "4) Fix BLOCKER/MAJOR, re-verify, run `device install-start` (+ `qa-tester`/`phone-e2e` if PO lock/Gear 2) "
+        "5) Update `HANDOFF.md`/spec `[x]` LAST, only after all gates PASS."
     )
 
     notes_block: list[str] = []
@@ -678,9 +680,9 @@ def build_drift_reminder(repo: Path) -> str:
         top_checks.append(f"[{it['scope']}] {snippet}")
     header = f"[Android Agent Harness — Long-Session Rules Reminder] ({repo.name}, GIT_POLICY={git_policy}) "
     pipeline = (
-        "Gate: `check` -> `test --impacted` -> `qa-tester`."
+        "Gate: `check` -> `test --impacted` -> `ui-map diff` -> `HANDOFF` last; verify via `qa-tester`."
         if _has_company_config(repo)
-        else "Gate: `check` -> `test --impacted` -> `research`."
+        else "Gate: `check` -> `test --impacted` -> `ui-map diff` -> `HANDOFF` last; review via `research`."
     )
     if top_checks:
         body = "Top checks: " + " ; ".join(top_checks) + " | " + pipeline
