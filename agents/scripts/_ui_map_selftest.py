@@ -415,7 +415,29 @@ def run_selftest() -> None:
         for cf in card_files:
             assert cf.stat().st_mtime_ns == mtimes_before[cf.name], f"Unchanged card JSON was unnecessarily rewritten: {cf.name}"
 
-    print("[PASS] _ui_map_selftest: all 14 UI Neural Map checks passed.")
+        # 15. ReDoS / catastrophic backtracking regression test on heavy multi-annotation Kotlin file
+        import time
+        import _ui_map_extractor as ui_ex
+        adversarial_kt = (
+            "package com.demo.stress\n"
+            + "".join(
+                f'@Suppress("UnusedPrivateMember", "LongMethod", "MagicNumber", "a(b)c{i}")\n'
+                f'@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)\n'
+                f'@Serializable\ndata class Payload{i}(val a: String = "x(y)z", val b: List<Int> = emptyList())\n'
+                for i in range(60)
+            )
+            + '@Preview(name = "Stress (Dark, AR)", device = "spec:width=412dp,height=915dp")\n'
+            + "@Composable private fun StressScreenPreview() { StressScreen() }\n"
+            + "@Composable fun StressScreen() {}\n"
+        )
+        t0 = time.perf_counter()
+        decls = ui_ex._iter_annotated_functions(adversarial_kt)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 250.0, f"Extractor scanner too slow ({elapsed_ms:.1f}ms) — possible backtracking!"
+        assert any(fn == "StressScreenPreview" for _, fn, _, _, _ in decls), decls
+        assert any(fn == "StressScreen" for _, fn, _, _, _ in decls), decls
+
+    print("[PASS] _ui_map_selftest: all 15 UI Neural Map checks passed.")
 
 
 if __name__ == "__main__":

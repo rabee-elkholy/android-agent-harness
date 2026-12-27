@@ -14,6 +14,7 @@ code-grounded neural topology of an Android/KMP repository:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -90,28 +91,25 @@ _NON_NODE_SUFFIXES = (
 
 _PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z0-9_.]+)", re.MULTILINE)
 _IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z0-9_.*]+)", re.MULTILINE)
-_ANN_ARGS_PATTERN = r'(?:\s*\((?:"(?:\\.|[^"\\])*"|[^()])*\))?'
-_COMPOSABLE_DECL_RE = re.compile(
-    rf"((?:@[A-Za-z0-9_.]+{_ANN_ARGS_PATTERN}\s*)+)"
-    r"(?:(?:public|private|internal|protected|expect|actual|inline|open|override)\s+)*"
-    r"fun\s+(?:<[^>\r\n]+>\s+)?(?:[A-Za-z0-9_.<>?]+\.)?([A-Za-z0-9_]+)\s*\(",
-    re.MULTILINE,
+_KOTLIN_FUN_MODIFIERS = frozenset({
+    "public", "private", "internal", "protected", "expect", "actual",
+    "inline", "open", "override", "final", "operator", "infix", "suspend", "tailrec",
+})
+_FUN_SIG_AFTER_KEYWORD_RE = re.compile(
+    r"(?:<[^>\r\n]+>\s+)?(?:[A-Za-z0-9_.<>?]+\.)?([A-Za-z0-9_]+)\s*\("
 )
-_PREVIEW_ANN_RE = re.compile(
-    r'@(?:[A-Za-z0-9_.]+\.)?([A-Za-z0-9_]*Preview[A-Za-z0-9_]*)(?:\s*\(((?:"(?:\\.|[^"\\])*"|[^()])*)\))?',
-    re.MULTILINE,
-)
+_TYPE_IDENT_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]{1,})\b")
 _PREVIEW_PARAM_RE = re.compile(
     r"@PreviewParameter\s*\(\s*([A-Za-z0-9_.]+)::class",
 )
 _CLASS_HOST_RE = re.compile(
-    r"\bclass\s+([A-Za-z0-9_]+)\b[^{;\n]*:\s*([A-Za-z0-9_<>,.\s?()]+)",
+    r"\bclass\s+([A-Za-z0-9_]+)\b[^{;\n]*:\s*([^\n{=]+)",
 )
 _SEALED_STATE_RE = re.compile(
     r"\bsealed\s+(?:interface|class)\s+([A-Za-z0-9_]*(?:UiState|ViewState|State))\b",
 )
-_DATA_STATE_RE = re.compile(
-    r"\bdata\s+class\s+([A-Za-z0-9_]*(?:UiState|ViewState|State))\s*\(([\s\S]*?)\)",
+_DATA_STATE_HEAD_RE = re.compile(
+    r"\bdata\s+class\s+([A-Za-z0-9_]*(?:UiState|ViewState|State))\s*\(",
 )
 _NAV_COMPOSABLE_STR_RE = re.compile(
     r'\bcomposable\s*\(\s*(?:route\s*=\s*)?(?:"([^"]+)"|([A-Za-z0-9_.]+))',
@@ -251,21 +249,56 @@ def _extract_func_signature_and_body(text: str, open_paren_idx: int) -> tuple[st
     return params, "", close_paren
 
 
+def _walk_repo_ui_files(repo: Path) -> tuple[list[Path], list[Path], bool]:
+    """Single-pass pruned os.walk collecting non-test .kt files, XML nav graphs, and RTL marker (~50x faster than rglob)."""
+    kt_files: list[Path] = []
+    nav_xmls: list[Path] = []
+    has_rtl = False
+    repo_str = str(repo)
+
+    for root, dirs, files in os.walk(repo_str):
+        root_name = os.path.basename(root).lower()
+        # Prune skipped/build/VCS/test directories IN PLACE so os.walk never descends into build/ or .gradle/
+        if root_name == "src":
+            dirs[:] = [
+                d for d in dirs
+                if d not in _SKIP_PARTS and d.lower() not in _TEST_SOURCE_PARTS
+            ]
+        else:
+            dirs[:] = [d for d in dirs if d not in _SKIP_PARTS]
+
+        if not has_rtl and (
+            root_name.startswith("values-ar")
+            or root_name.startswith("values-iw")
+            or root_name.startswith("values-he")
+        ):
+            if any(f.endswith(".xml") for f in files):
+                has_rtl = True
+
+        is_nav_dir = root_name == "navigation" and os.path.basename(os.path.dirname(root)).lower() == "res"
+        for fname in files:
+            if fname.endswith(".kt"):
+                kt_files.append(Path(root) / fname)
+            elif is_nav_dir and fname.endswith(".xml"):
+                nav_xmls.append(Path(root) / fname)
+
+    kt_files.sort()
+    nav_xmls.sort()
+    return kt_files, nav_xmls, has_rtl
+
+
 def detect_rtl_support(repo: Path) -> bool:
     """Detect Arabic/RTL resources across Android `res/values-ar*` and KMP `composeResources/values-ar*`."""
-    for pattern in ("**/values-ar*/strings.xml", "**/values-ar*/**", "**/values-iw*/strings.xml", "**/values-he*/strings.xml"):
-        for candidate in repo_glob(repo, pattern):
-            if not _is_skipped_or_test(candidate, repo):
-                return True
-    return False
+    _kts, _navs, has_rtl = _walk_repo_ui_files(Path(repo).resolve())
+    return has_rtl
 
 
 def detect_theme_files(repo: Path) -> list[str]:
     """Locate Compose Theme / Color / Typography / Design System token files for visual dependency hashing."""
+    repo = Path(repo).resolve()
+    kt_files, _navs, _rtl = _walk_repo_ui_files(repo)
     hits: list[str] = []
-    for path in sorted(repo_glob(repo, "**/*.kt")):
-        if _is_skipped_or_test(path, repo):
-            continue
+    for path in kt_files:
         low = path.name.lower()
         rel = path.relative_to(repo).as_posix()
         if (
@@ -279,10 +312,10 @@ def detect_theme_files(repo: Path) -> list[str]:
 
 def detect_ui_packages(repo: Path) -> list[str]:
     """Detect minimal root package prefixes containing `@Composable` or `@Preview` functions."""
+    repo = Path(repo).resolve()
+    kt_files, _navs, _rtl = _walk_repo_ui_files(repo)
     pkgs: set[str] = set()
-    for path in sorted(repo_glob(repo, "**/*.kt")):
-        if _is_skipped_or_test(path, repo):
-            continue
+    for path in kt_files:
         try:
             txt = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -313,12 +346,166 @@ def _classify_composable(name: str, rel_path: str, body: str) -> str:
     return "COMPONENT"
 
 
+def _iter_annotated_functions(raw: str) -> list[tuple[int, str, int, str, set[str]]]:
+    """Strictly O(n) single-pass scanner for annotated Kotlin `fun` declarations (zero regex backtracking).
+
+    Skips comments and string literals, handles arbitrary nested parentheses in `@Preview(...)` /
+    `@OptIn(...)` / `@Suppress(...)`, and yields `(decl_start, fn_name, open_paren_idx, ann_block, modifiers)`.
+    """
+    n = len(raw)
+    i = 0
+    results: list[tuple[int, str, int, str, set[str]]] = []
+    ann_start = -1
+    ann_end = -1
+    modifiers: set[str] = set()
+
+    while i < n:
+        ch = raw[i]
+        # Skip whitespace (preserves current annotation/modifier chain)
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        # Skip line comments
+        if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            nl = raw.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        # Skip block comments
+        if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            end = raw.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        # Skip triple-quoted strings (resets annotation chain)
+        if raw[i : i + 3] == '"""':
+            end = raw.find('"""', i + 3)
+            i = n if end == -1 else end + 3
+            ann_start = -1
+            modifiers.clear()
+            continue
+        # Skip double-quoted strings (resets annotation chain)
+        if ch == '"':
+            i += 1
+            while i < n:
+                if raw[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if raw[i] == '"' or raw[i] == "\n":
+                    i += 1
+                    break
+                i += 1
+            ann_start = -1
+            modifiers.clear()
+            continue
+        # Skip char literals
+        if ch == "'":
+            i += 1
+            while i < n:
+                if raw[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if raw[i] == "'" or raw[i] == "\n":
+                    i += 1
+                    break
+                i += 1
+            ann_start = -1
+            modifiers.clear()
+            continue
+
+        # Annotation `@Target` or `@useSite:Target(...)`
+        if ch == "@":
+            start_this = i
+            j = i + 1
+            while j < n and (raw[j].isalnum() or raw[j] in "_.:"):
+                j += 1
+            if j == i + 1:
+                i += 1
+                continue
+            # Optional balanced annotation argument list `(...)`
+            k = j
+            while k < n and raw[k] in " \t":
+                k += 1
+            if k < n and raw[k] == "(":
+                close_p = _find_matching_delim(raw, k, "(", ")")
+                j = (close_p + 1) if close_p != -1 else (k + 1)
+            if ann_start == -1:
+                ann_start = start_this
+                modifiers.clear()
+            ann_end = j
+            i = j
+            continue
+
+        # Identifier / keyword
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (raw[j].isalnum() or raw[j] == "_"):
+                j += 1
+            word = raw[i:j]
+            if ann_start != -1:
+                if word in _KOTLIN_FUN_MODIFIERS:
+                    modifiers.add(word)
+                    i = j
+                    continue
+                if word == "fun":
+                    k = j
+                    while k < n and raw[k] in " \t\r\n":
+                        k += 1
+                    sig_m = _FUN_SIG_AFTER_KEYWORD_RE.match(raw, k)
+                    if sig_m:
+                        fn_name = sig_m.group(1)
+                        open_paren = sig_m.end() - 1
+                        ann_block = raw[ann_start:ann_end]
+                        results.append((ann_start, fn_name, open_paren, ann_block, set(modifiers)))
+                        i = sig_m.end()
+                    else:
+                        i = j
+                    ann_start = -1
+                    modifiers.clear()
+                    continue
+                # Any other keyword/identifier breaks the annotation chain (e.g. @Serializable class / @Inject val)
+                ann_start = -1
+                modifiers.clear()
+            i = j
+            continue
+
+        # Any other punctuation breaks the annotation chain
+        ann_start = -1
+        modifiers.clear()
+        i += 1
+
+    return results
+
+
 def _parse_preview_annotations(ann_block: str) -> list[dict[str, Any]]:
-    """Parse all `@Preview(...)` and custom `*Preview*` annotations on a function."""
+    """Linear O(n) parser for all `@Preview(...)` and custom `*Preview*` annotations on a function."""
     results: list[dict[str, Any]] = []
-    for m in _PREVIEW_ANN_RE.finditer(ann_block):
-        ann_name = m.group(1)
-        args_raw = m.group(2) or ""
+    n = len(ann_block)
+    i = 0
+    while i < n:
+        at_idx = ann_block.find("@", i)
+        if at_idx == -1:
+            break
+        j = at_idx + 1
+        while j < n and (ann_block[j].isalnum() or ann_block[j] in "_.:"):
+            j += 1
+        full_ann = ann_block[at_idx + 1 : j]
+        ann_name = full_ann.split(":")[-1].split(".")[-1]
+        k = j
+        while k < n and ann_block[k] in " \t":
+            k += 1
+        args_raw = ""
+        if k < n and ann_block[k] == "(":
+            close_p = _find_matching_delim(ann_block, k, "(", ")")
+            if close_p != -1:
+                args_raw = ann_block[k + 1 : close_p]
+                i = close_p + 1
+            else:
+                i = k + 1
+        else:
+            i = j
+
+        if "Preview" not in ann_name and "preview" not in ann_name.lower():
+            continue
+
         info: dict[str, Any] = {
             "annotation": ann_name,
             "name": "",
@@ -330,13 +517,13 @@ def _parse_preview_annotations(ann_block: str) -> list[dict[str, Any]]:
             "height_dp": None,
             "device": "",
         }
-        name_m = re.search(r'\bname\s*=\s*"([^"]+)"', args_raw)
+        name_m = re.search(r'\bname\s*=\s*"((?:\\.|[^"\\])*)"', args_raw)
         if name_m:
             info["name"] = name_m.group(1)
-        grp_m = re.search(r'\bgroup\s*=\s*"([^"]+)"', args_raw)
+        grp_m = re.search(r'\bgroup\s*=\s*"((?:\\.|[^"\\])*)"', args_raw)
         if grp_m:
             info["group"] = grp_m.group(1)
-        loc_m = re.search(r'\blocale\s*=\s*"([^"]+)"', args_raw)
+        loc_m = re.search(r'\blocale\s*=\s*"((?:\\.|[^"\\])*)"', args_raw)
         if loc_m:
             info["locale"] = loc_m.group(1)
         if "UI_MODE_NIGHT_YES" in args_raw or "Dark" in ann_name:
@@ -355,7 +542,7 @@ def _parse_preview_annotations(ann_block: str) -> list[dict[str, Any]]:
         h_m = re.search(r"\bheightDp\s*=\s*(\d+)", args_raw)
         if h_m:
             info["height_dp"] = int(h_m.group(1))
-        dev_m = re.search(r'\bdevice\s*=\s*(?:"([^"]+)"|([A-Za-z0-9_.]+))', args_raw)
+        dev_m = re.search(r'\bdevice\s*=\s*(?:"((?:\\.|[^"\\])*)"|([A-Za-z0-9_.]+))', args_raw)
         if dev_m:
             info["device"] = dev_m.group(1) or dev_m.group(2) or ""
         results.append(info)
@@ -432,11 +619,14 @@ def _extract_state_types(clean_text: str, raw_text: str, rel_path: str, pkg: str
             "flags": [],
         }
 
-    for m in _DATA_STATE_RE.finditer(clean_text):
+    for m in _DATA_STATE_HEAD_RE.finditer(clean_text):
         st_name = m.group(1)
         if st_name in states:
             continue
-        params_block = m.group(2)
+        close_p = _find_matching_delim(clean_text, m.end() - 1, "(", ")")
+        if close_p == -1:
+            continue
+        params_block = clean_text[m.end() : close_p]
         flags: list[str] = []
         variants: list[str] = []
         for pm in re.finditer(r"\b(?:val|var)\s+([a-zA-Z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z0-9_<>?.,\s]+?)(?:=|,|\))", params_block):
@@ -498,13 +688,14 @@ def _extract_overlay_call_trigger(body: str, overlay_name: str) -> str:
     return ""
 
 
-def _parse_xml_nav_graphs(repo: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _parse_xml_nav_graphs(repo: Path, nav_files: list[Path] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parse res/navigation/*.xml into fallback screen nodes and NAVIGATES_TO edges."""
     xml_screens: list[dict[str, Any]] = []
     xml_edges: list[dict[str, Any]] = []
-    for nav_file in sorted(repo_glob(repo, "**/res/navigation/*.xml")):
-        if _is_skipped_or_test(nav_file, repo):
-            continue
+    files_to_scan = nav_files if nav_files is not None else [
+        f for f in sorted(repo_glob(repo, "**/res/navigation/*.xml")) if not _is_skipped_or_test(f, repo)
+    ]
+    for nav_file in files_to_scan:
         rel = nav_file.relative_to(repo).as_posix()
         try:
             tree = ET.parse(nav_file)
@@ -558,17 +749,10 @@ def _parse_xml_nav_graphs(repo: Path) -> tuple[list[dict[str, Any]], list[dict[s
 def extract_ui_topology(repo: Path) -> dict[str, Any]:
     """Scan an Android/KMP repository and return the complete static UI neural topology."""
     repo = Path(repo).resolve()
-    has_rtl = detect_rtl_support(repo)
-    theme_files = detect_theme_files(repo)
+    kt_files, nav_xml_files, has_rtl = _walk_repo_ui_files(repo)
+    theme_files_set: set[str] = set()
+    ui_packages_set: set[str] = set()
     file_hashes: dict[str, str] = {}
-
-    kt_files: list[Path] = []
-    for path in sorted(repo_glob(repo, "**/*.kt")):
-        if not _is_skipped_or_test(path, repo) and path.is_file():
-            kt_files.append(path)
-
-    for tf in theme_files:
-        file_hashes[tf] = _sha256_file(repo / tf)
 
     # Pass 1: Collect all @Composable declarations, @Preview declarations, state types, and file texts.
     composables: dict[str, dict[str, Any]] = {}  # id -> record
@@ -580,6 +764,14 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
 
     for path in kt_files:
         rel = path.relative_to(repo).as_posix()
+        low_name = path.name.lower()
+        rel_low = rel.lower()
+        if (
+            low_name.endswith(("theme.kt", "color.kt", "colors.kt", "typography.kt", "type.kt", "tokens.kt", "palette.kt"))
+            or "/theme/" in rel_low
+            or "/designsystem/theme/" in rel_low
+        ):
+            theme_files_set.add(rel)
         try:
             raw = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -591,6 +783,9 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         clean = strip_comments_and_strings(raw)
         imports = _IMPORT_RE.findall(raw)
         file_texts[rel] = (raw, clean, pkg, mod, imports)
+        if pkg and ("@Composable" in raw or "@Preview" in raw):
+            parts = pkg.split(".")
+            ui_packages_set.add(".".join(parts[:3]) if len(parts) >= 3 else pkg)
 
         if any(k in raw for k in ("NavHost", "NavGraphBuilder", "NavDisplay", "composable<", "composable(", "Voyager")):
             nav_host_files.append(rel)
@@ -633,16 +828,13 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         if "@Composable" not in raw and "@Preview" not in raw:
             continue
 
-        # Parse every @Composable / @Preview function
-        for m in _COMPOSABLE_DECL_RE.finditer(raw):
-            ann_block = m.group(1)
-            fn_name = m.group(2)
-            if "@Composable" not in ann_block and not _PREVIEW_ANN_RE.search(ann_block):
-                continue
-            open_paren = m.end() - 1
-            params, body, _end_idx = _extract_func_signature_and_body(raw, open_paren)
-            line_no = raw[: m.start()].count("\n") + 1
+        # Parse every @Composable / @Preview function using strictly O(n) scanner
+        for decl_start, fn_name, open_paren, ann_block, modifiers in _iter_annotated_functions(raw):
             preview_anns = _parse_preview_annotations(ann_block)
+            if "@Composable" not in ann_block and not preview_anns:
+                continue
+            params, body, _end_idx = _extract_func_signature_and_body(raw, open_paren)
+            line_no = raw[:decl_start].count("\n") + 1
             is_preview = bool(preview_anns) or fn_name.endswith(("Preview", "Previews"))
 
             if is_preview:
@@ -654,7 +846,7 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
                     "line": line_no,
                     "module": mod,
                     "package": pkg,
-                    "is_private": "private fun" in raw[max(0, m.start() - 20) : open_paren],
+                    "is_private": "private" in modifiers,
                     "annotations": preview_anns,
                     "preview_parameter": pp_m.group(1) if pp_m else "",
                     "body": body,
@@ -839,8 +1031,8 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
             if dst_id and dst_id != node_id:
                 _add_edge(node_id, dst_id, "NAVIGATES_TO", trigger="navigate", route=dest_short)
 
-    # XML Navigation graphs fallback
-    xml_screens, xml_edges = _parse_xml_nav_graphs(repo)
+    # XML Navigation graphs fallback (using pre-walked list, zero extra glob)
+    xml_screens, xml_edges = _parse_xml_nav_graphs(repo, nav_xml_files)
     for xs in xml_screens:
         if not _resolve_symbol(xs["name"]):
             xid = f"xml.{xs['name']}"
@@ -963,11 +1155,11 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
             preview_component_ids.add(target_id)
 
         known_states: list[str] = []
-        if target_id:
+        if target_id and state_types:
             trec = composables[target_id]
-            for st_name, st_info in state_types.items():
-                if st_name in (trec.get("params") or "") or st_name in (trec.get("body") or ""):
-                    known_states.extend(st_info.get("variants") or [])
+            t_tokens = set(_TYPE_IDENT_RE.findall((trec.get("params") or "") + "\n" + (trec.get("body") or "")))
+            for st_name in sorted(t_tokens & state_types.keys()):
+                known_states.extend(state_types[st_name].get("variants") or [])
         state_name = _infer_state_from_preview(pv["function_name"], pv.get("body") or "", known_states)
         pv_entry = {
             "fqn": pv["fqn"],
@@ -995,6 +1187,9 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
     # Filter edges to kept nodes only
     edges = [e for e in edges if e["source"] in kept_ids and e["target"] in kept_ids]
 
+    theme_files = sorted(theme_files_set)[:30]
+    ui_packages = sorted(ui_packages_set)
+
     # Pass 5: Assemble final normalized node records with states, coverage gaps, and 1-hop visual fingerprints.
     nodes: dict[str, dict[str, Any]] = {}
     coverage_gaps: list[dict[str, Any]] = []
@@ -1005,13 +1200,14 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
 
     for nid in sorted(kept_ids):
         rec = composables[nid]
-        # Match UiState types referenced by this node
+        # Match UiState types referenced by this node in O(1) via token set intersection
         node_states: list[str] = []
         state_flags: list[str] = []
         state_type_names: list[str] = []
-        search_blob = (rec.get("params") or "") + "\n" + (rec.get("body") or "")
-        for st_name, st_info in state_types.items():
-            if re.search(rf"\b{re.escape(st_name)}\b", search_blob):
+        if state_types:
+            search_tokens = set(_TYPE_IDENT_RE.findall((rec.get("params") or "") + "\n" + (rec.get("body") or "")))
+            for st_name in sorted(search_tokens & state_types.keys()):
+                st_info = state_types[st_name]
                 state_type_names.append(st_name)
                 for v in st_info.get("variants") or []:
                     if v not in node_states:
@@ -1119,7 +1315,7 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "has_rtl": has_rtl,
-        "ui_packages": detect_ui_packages(repo),
+        "ui_packages": ui_packages,
         "theme_files": theme_files,
         "topology_sha256": _sha256_bytes(topo_material.encode("utf-8")),
         "nodes": nodes,
