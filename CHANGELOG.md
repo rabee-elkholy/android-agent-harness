@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.16] - 2026-12-27
+
+### Roborazzi Full-Height Neural UI Map, Delta Montage Diff & 4-Hour Warm Daemon
+
+- **Roborazzi Full-Height Screen & Neural UI Map (`agents/scripts/ui_map.py`, `_ui_map_extractor.py`, `_ui_map_templates.py`, `_ui_map_render.py`)**:
+  - Added `python .agents/harness.py ui-map` (`init`, `sync`, `diff`, `status`, `query`, `open`, `scaffold-previews`, `prune`) with zero external Python dependencies.
+  - Extracts code-grounded `SCREEN`, `OVERLAY` (`Dialog`/`AlertDialog`/`ModalBottomSheet`/`DropdownMenu`/`Popup`/inline overlays), and `COMPONENT` nodes, `NAVIGATES_TO` (Compose Nav2 typed & string routes, Nav3, Voyager, Decompose, XML nav), `OPENS_OVERLAY`, and `USES_COMPONENT` edges, `UiState` sealed hierarchies & flags, stateless `*ScreenContent`/`*Content`/`*Body` companion folding, cross-package import disambiguation, and `MISSING_PREVIEW` / `MISSING_STATE_PREVIEW` coverage gaps.
+  - Scaffolds lint-clean Kotlin capture helpers (`UiMapFullHeightCapturer.kt`, `UiMapRoborazziSuiteTest.kt`) with Mode-Outer `ActivityScenario` reuse (`key(slot)`), `RoborazziTaskType.Record`, deterministic clock stepping (`mainClock.autoAdvance = false`), multi-window `captureScreenRoboImage()` for overlays, in-memory `captureToImage().asAndroidBitmap()` (`ARGB_8888` guard) vertical scroll-stitching with sticky bar stripping, `@PreviewParameter` index disambiguation, `.includePrivatePreviews()`, `filterFile` support (avoiding Windows 8,191-char CLI limits), and KMP `androidUnitTest` detection.
+  - Produces dual-layer outputs under `.agents/ui-map/`: AI-first `ui-map.json`, compact `UI_MAP.md`, incremental `cards/*.json`, fast 24-byte `IHDR` PNG ingestion, automatic orphan deletion pruning, `ui-map diff --montage` (with pixel SHA-256 change detection), and a zero-CDN offline interactive `ui-map.html` canvas (`ui-map open [--serve]`).
+- **4-Hour Gradle Warm Daemon (`agents/scripts/run_gradle_task.py`, `agents/scripts/_gradle_device_selftest.py`)**:
+  - Extended `warm_gradle_daemon()` default `max_hold_sec` from `10800.0` (3h) to `14400.0` (4h; overridable via `HARNESS_WARM_DAEMON_MAX_HOLD_SEC`) without mutating immutable Gradle daemon JVM flags.
+- **Lifecycle, Safety, Rules, Skill & Selftests (`agents/skills/ui-neural-map/SKILL.md`, `agents/scripts/_ui_map_selftest.py`, `lifecycle.py`, `pre_tool_safety.py`, `session_start_context.py`)**:
+  - Added the 12th on-demand skill (`ui-neural-map`), updated `compose-context.md`, `gradle-context.md`, `harness-rules.md` (`3,994 B <= 4,000 B`), `AGENTS.md.template`, `GEMINI.md.template`, and `<0.5 ms` `SessionStart` anchor; preserved `.agents/ui-map/` and `ui-map-config.json` across `update`/`repair`; added 14 deterministic checks in `_ui_map_selftest.py`.
+
 ## [2.2.15] - 2026-12-24
 
 ### Zero-Token Test Tampering Guard, Delta Slop Guard, Repo Health Score & Bounded Cleanup Skill
