@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.21] - 2026-12-27
+
+### Zero-Fling Pixel-Exact UI Map Scroll-Stitch, Floating Overlay Stripping & Mandatory Skills/Rules Plan Declaration
+
+- **Zero-Fling Full-Overlap Scroll-Stitch & ComposeView Warmup (`agents/scripts/_ui_map_templates.py`, `agents/scripts/_ui_map_selftest.py`)**:
+  - Replaced `swipeUp(durationMillis = 250L)` (which induced high-velocity flings and skipped/duplicated sections) with `dragUpWithoutFling` inside the unobstructed scroller region (~56% viewport advance, `180ms` stationary hold before finger-up).
+  - Added `detectSemanticOverlayChrome` + Haze frosted-glass edge refinement so floating TopBars and Bottom CTA sheets over `LazyColumn(fillMaxSize)` are stripped from intermediate pages and rendered cleanly once.
+  - Replaced single-24px-strip `findBandOverlap` with `findScrollDelta` (full-overlap multi-row SAD with 2x weighting on high-texture rows and immediate `delta < 8px` stop), eliminating duplicate full-screen pasting on short `LazyColumn` screens.
+  - Warmed up `ComposeView` attachment (`fetchSemanticsNode()` + 3 warmup frames + chunked `900ms` virtual-clock settle) before Frame 0 capture so `MutableTransitionState` / `AnimatedVisibility` enter transitions reach `alpha = 1f` on the first frame.
+- **Automatic Skill & `DESIGN.md` Discovery + Mandatory Plan Declaration (`agents/scripts/session_start_context.py`, `agents/rules/harness-rules.md`)**:
+  - `SessionStart` now auto-discovers installed project skills (`.agents/skills/*/SKILL.md`) and `DESIGN.md` SSOT alongside scoped `.agents/rules/*.md` files.
+  - Step 0 now requires reviewing all matching project/host skills, scoped rules, and `DESIGN.md`, declaring which skills and rules apply in the plan, and reading each matching `SKILL.md`/rule via `read_file` before coding.
+
 ## [2.2.20] - 2026-12-27
 
 ### Neon-First Single-Model Flow, Mandatory UI Map Before/After, Real-Data Contract Checks & Strict Closure Order

@@ -331,7 +331,37 @@ def _discover_glob_rules(repo: Path) -> list[str]:
         if len(glob_str) > 48:
             glob_str = glob_str[:45].rstrip() + "..."
         entries.append(f"{path.name} ({glob_str})")
-    return entries[:12]
+    return entries[:16]
+
+
+def _discover_project_skills(repo: Path) -> list[str]:
+    """List installed project skills under `.agents/skills/*/SKILL.md` (<1ms, zero subprocesses)."""
+    skills_dir = repo / ".agents" / "skills"
+    if not skills_dir.is_dir():
+        return []
+    names: list[str] = []
+    for path in sorted(skills_dir.iterdir()):
+        if path.is_dir() and (path / "SKILL.md").is_file():
+            names.append(path.name)
+    return names[:24]
+
+
+def _discover_design_doc(repo: Path) -> str:
+    """Detect project DESIGN.md SSOT if present."""
+    for rel in (
+        "DESIGN.md",
+        "doc/company/DESIGN.md",
+        "docs/company/DESIGN.md",
+        "doc/DESIGN.md",
+        "docs/DESIGN.md",
+    ):
+        p = repo / rel
+        try:
+            if p.is_file() and p.stat().st_size > 0:
+                return rel
+        except OSError:
+            continue
+    return ""
 
 
 def _summarize_notes(repo: Path) -> tuple[bool, list[str]]:
@@ -447,8 +477,10 @@ def build_session_message(repo: Path) -> str:
     has_notes, note_highlights = _summarize_notes(repo)
     memory_lines = _summarize_memory_bank(repo)
     glob_rules = _discover_glob_rules(repo)
+    project_skills = _discover_project_skills(repo)
+    design_doc = _discover_design_doc(repo)
     ui_map_line = _summarize_ui_map(repo)
-    if not active_items and not has_notes and not memory_lines and not glob_rules and not ui_map_line:
+    if not active_items and not has_notes and not memory_lines and not glob_rules and not project_skills and not ui_map_line:
         return ""
 
     version = _read_version(repo)
@@ -463,7 +495,8 @@ def build_session_message(repo: Path) -> str:
         header_lines.append("Companions: " + "; ".join(companions))
 
     footer = (
-        "Mandatory Pipeline: 0) BEFORE UI edits inspect `.agents/ui-map/` links & target PNGs via `read_file` "
+        "Mandatory Pipeline: 0) BEFORE planning/coding: review ALL Project Skills (`.agents/skills/` + host skills), Scoped Rules (`.agents/rules/`), & `DESIGN.md`; "
+        "declare applicable skills/rules in your plan, `read_file` each matching `SKILL.md`/rule, & on UI edits inspect `.agents/ui-map/` links + PNGs via `read_file` "
         "1) Follow EVERY active rule above (DS, Previews, MVI, clinical/RTL, real-data DTO contracts) "
         "2) Run `python .agents/harness.py check` + `test --impacted` BEFORE review "
         "3) Run `research` diff review (3+ files; 2 parallel if >10) via `.agents/skills/android-code-review/SKILL.md` "
@@ -488,6 +521,12 @@ def build_session_message(repo: Path) -> str:
         if glob_rules
         else ""
     )
+    skills_parts: list[str] = []
+    if project_skills:
+        skills_parts.append(f"Project Skills (.agents/skills/): {', '.join(project_skills)}")
+    if design_doc:
+        skills_parts.append(f"Design SSOT: {design_doc}")
+    skills_block = " | ".join(skills_parts)
 
     header_txt = "\n".join(header_lines)
     notes_txt = "\n".join(notes_block)
@@ -499,6 +538,7 @@ def build_session_message(repo: Path) -> str:
         + len(notes_txt)
         + len(memory_txt)
         + len(glob_block)
+        + len(skills_block)
         + len(ui_map_line)
         + len(footer)
         + 140
@@ -509,6 +549,8 @@ def build_session_message(repo: Path) -> str:
         parts.append(memory_txt)
     if glob_block:
         parts.append(glob_block)
+    if skills_block:
+        parts.append(skills_block)
     if ui_map_line:
         parts.append(ui_map_line)
     if active_items:
@@ -575,6 +617,9 @@ def _compute_rules_fingerprint(repo: Path) -> str:
     if rules_dir.is_dir():
         for rp in sorted(rules_dir.glob("*.md")):
             h.update(rp.name.encode("utf-8"))
+    for sk in _discover_project_skills(repo):
+        h.update(sk.encode("utf-8"))
+    h.update(_discover_design_doc(repo).encode("utf-8"))
     h.update(_read_git_policy(repo).encode("utf-8"))
     return h.hexdigest()
 

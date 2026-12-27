@@ -169,7 +169,8 @@ def run_selftest() -> None:
         suite_src = (repo / suite_kt).read_text(encoding="utf-8")
         assert "CaptureType.Dump" not in capturer_src, "Must use CaptureType.Screenshot (RoborazziOptions()), not CaptureType.Dump"
         assert "RoborazziTaskType.Record" in capturer_src, "Must force RoborazziTaskType.Record so testDebugUnitTest writes PNGs"
-        assert "startY = bottom * 0.85f" in capturer_src and "bounds.top +" not in capturer_src, "swipeUp must use local TouchInjectionScope coordinates"
+        assert "dragUpWithoutFling" in capturer_src and "swipeUp(" not in capturer_src and "bounds.top +" not in capturer_src, "Must use zero-fling local TouchInjectionScope drag"
+        assert "detectSemanticOverlayChrome" in capturer_src and "findScrollDelta" in capturer_src, "Must detect floating overlays and match full-overlap scroll delta"
         assert "captureToImage().asAndroidBitmap()" in capturer_src and "Bitmap.Config.ARGB_8888" in capturer_src, "Scroll capture must use in-memory bitmap with ARGB_8888 guard"
         assert "createEmptyComposeRule()" in suite_src and "ActivityScenario.launch" in suite_src, "Suite must isolate each mode in fresh ActivityScenario"
         assert "captureIsolatedPreview" in suite_src and "uimap_comp_root" in suite_src and "captureXmlLayoutBatch" in suite_src, "Suite must isolate every Compose preview and capture XML batches"
