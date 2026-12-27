@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.20] - 2026-12-27
+
+### Neon-First Single-Model Flow, Mandatory UI Map Before/After, Real-Data Contract Checks & Strict Closure Order
+
+- **UI Neural Map Before & After UI Edits (`agents/rules/harness-rules.md`, `agents/scripts/session_start_context.py`, `agents/tool-adapters/*.template`)**:
+  - Added Step 0 to the delivery pipeline so agents run `ui-map query --find/--links` and inspect target screen/component PNGs in `.agents/ui-map/` via `read_file` *before* writing UI code, and replaced the legacy `android-ui` anchor in `SessionStart` with `ui-map sync -> ui-map diff --montage` after UI edits.
+- **Single-Model Neon Execution (`agents/rules/harness-rules.md`, `agents/tool-adapters/*.template`, `agents/skills/android-code-review/SKILL.md`, `agents/skills/phone-e2e/SKILL.md`)**:
+  - Removed Orchestrator-only wording across rules, templates, and skills so single-model Gemini Neon sessions work natively alongside optional `research` and `qa-tester` subagents.
+- **Real-Data Contract Verification & Strict Closure Order (`agents/rules/harness-rules.md`, `agents/scripts/session_start_context.py`, `agents/skills/android-code-review/SKILL.md`, `agents/skills/phone-e2e/SKILL.md`)**:
+  - Added Real-Data Contract & Constant Parity checks to catch backend/catalog JSON key mismatches, unit/serving scaling bugs, localization key mismatches, and cross-stack constant drift that mock-only tests miss.
+  - Resolved the `phone-e2e` trigger conflict with project `[PINNED PO LOCK]` / Company OS Gear 2 requirements and enforced updating `HANDOFF.md` and spec `[x]` locks **last**, only after all reviews, visual diffs, and device QA pass.
+
 ## [2.2.19] - 2026-12-27
 
 ### Resumable UI Map Sync (`--resume`), Explicit `--modes`, Smart Locale Dedup & Multi-Module `test --impacted` Fix
