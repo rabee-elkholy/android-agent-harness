@@ -1079,6 +1079,7 @@ FULL_SELFTEST_SUITES = (
     "_static_gates_selftest.py",
     "_gradle_device_selftest.py",
     "_graph_and_context_selftest.py",
+    "_ui_map_selftest.py",
     "_lifecycle_cli_selftest.py",
     "_performance_selftest.py",
 )
@@ -1101,6 +1102,7 @@ SELFTEST_EXPECTED_SECONDS = {
     "_static_gates_selftest.py": 15,
     "_gradle_device_selftest.py": 15,
     "_graph_and_context_selftest.py": 15,
+    "_ui_map_selftest.py": 15,
     "_lifecycle_cli_selftest.py": 25,
     "_performance_selftest.py": 20,
 }

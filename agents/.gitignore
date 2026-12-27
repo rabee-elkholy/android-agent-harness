@@ -7,3 +7,8 @@ mcp/zoho_sprints/__pycache__/
 mcp/zoho_sprints/zoho_config.json
 *zoho*token*
 *.secret
+ui-map/images/
+ui-map/ui-map.html
+ui-map/.sync-cache.json
+ui-map/.filter-targets.txt
+ui-map/last-sync-montage.png

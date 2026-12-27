@@ -913,7 +913,7 @@ class GradleAndDeviceTests(unittest.TestCase):
 
         self.assertEqual(
             inspect.signature(run_gradle_task.warm_gradle_daemon).parameters["max_hold_sec"].default,
-            10800.0,
+            14400.0,
         )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

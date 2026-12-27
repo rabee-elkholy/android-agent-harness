@@ -564,18 +564,29 @@ def extract_flavor(task_args: list[str]) -> tuple[str | None, list[str]]:
     return None, task_args
 
 
+WARM_DAEMON_DEFAULT_MAX_HOLD_SEC = 14400.0  # 4 hours
+
+
 def warm_gradle_daemon(
     repo: Path,
     *,
     hold_windows: bool = True,
     poll_interval_sec: float = 15.0,
-    max_hold_sec: float = 10800.0,
+    max_hold_sec: float = WARM_DAEMON_DEFAULT_MAX_HOLD_SEC,
     pid_finder=None,
     os_name: str | None = None,
     runner=None,
 ) -> int:
-    """Warm a compatible Gradle daemon and (on Windows) hold its Job Object alive until it stops."""
+    """Warm a compatible Gradle daemon and (on Windows) hold its Job Object alive up to 4 hours until it stops."""
     enable_line_buffered_stdio()
+    eff_max_hold = float(max_hold_sec)
+    if eff_max_hold == WARM_DAEMON_DEFAULT_MAX_HOLD_SEC:
+        env_hold = os.environ.get("HARNESS_WARM_DAEMON_MAX_HOLD_SEC", "").strip()
+        if env_hold:
+            try:
+                eff_max_hold = float(env_hold)
+            except ValueError:
+                pass
     run_root = Path(repo).resolve()
     if is_linked_git_worktree(run_root):
         live_print("[SKIP] Linked Git worktree uses --no-daemon; skipping daemon warm-up.")
@@ -598,10 +609,11 @@ def warm_gradle_daemon(
     if not tracked:
         live_print("[OK] Gradle finished without a persistent daemon; exiting.")
         return 0
+    hold_hours = eff_max_hold / 3600.0
     live_print(
-        f"[OK] Gradle daemon warm (PID {sorted(tracked)}); holding process group alive until daemon stops or idles out..."
+        f"[OK] Gradle daemon warm (PID {sorted(tracked)}); holding process group alive up to {hold_hours:.1f}h until daemon stops or idles out..."
     )
-    deadline = time.monotonic() + max(0.0, float(max_hold_sec))
+    deadline = time.monotonic() + max(0.0, eff_max_hold)
     interval = max(0.01, float(poll_interval_sec))
     try:
         while True:

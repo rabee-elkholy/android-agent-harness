@@ -142,6 +142,7 @@ USER_OWNED_AGENTS_EXACT = frozenset({
     ".agents/project-context/qa-ledger.json",
     ".agents/project-context/roborazzi-matrix.json",
     ".agents/project-context/roborazzi-preview-template.kt.txt",
+    ".agents/project-context/ui-map-config.json",
 })
 USER_OWNED_GLOB_RULE_RE = re.compile(r"^\.agents/rules/[a-z0-9][a-z0-9_-]*\.md$")
 USER_OWNED_BRANCH_HANDOFF_RE = re.compile(r"^\.agents/project-context/branches/[a-z0-9][a-z0-9._-]{0,79}/handoff\.md$")

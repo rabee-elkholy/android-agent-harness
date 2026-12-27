@@ -23,3 +23,6 @@ Requires installed Android CLI (and running Android Studio for workspace index q
 
 ## 3. Roborazzi Headless JVM `.uitree.json` Bounds Check
 When `io.github.takahirom.roborazzi` is present (`python .agents/harness.py roborazzi capabilities --json`), run `python .agents/harness.py roborazzi verify` (or `roborazzi inspect-tree`) to catch zero-size controls, RTL clipping, and sibling overlap on the JVM before APK assembly.
+
+## 4. Full-Height Screen & Neural UI Map (`ui-map`)
+For full-height scrollable screens, popups/sheets, shared components, states, navigation flows, and post-edit visual diffs, load `.agents/skills/ui-neural-map/SKILL.md` and run `python .agents/harness.py ui-map sync` -> `ui-map diff --montage` (or `ui-map open` to browse `.agents/ui-map/ui-map.html`).

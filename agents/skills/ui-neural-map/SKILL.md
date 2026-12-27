@@ -1,0 +1,64 @@
+---
+name: ui-neural-map
+description: Full-height Roborazzi Screen & Neural UI Map (`python .agents/harness.py ui-map`) — understand every screen, popup, component, state, mode, and navigation flow before editing, and surgically verify ONLY updated designs after editing.
+version: 2.0.0
+kernel-major: 2
+disable-slash-command: true
+---
+<!-- managed-by: android-agent-harness -->
+
+# UI Neural Map (`ui-map`) Playbook
+
+Use this skill whenever you need to understand the app's UI screens, dialogs/bottom sheets, reusable components, states (`Loading`/`Empty`/`Error`/`Content`), display modes (Light/Dark, LTR/RTL), or navigation graph — or after editing any UI, Theme, or Navigation code.
+
+## Canonical Command Sequence
+
+### 1. Understand the App (Before Editing Code)
+1. Read `.agents/ui-map/UI_MAP.md` first (compact index of all screens, overlays, components, navigation flows, and coverage gaps).
+2. Drill into one target without scanning raw Kotlin files:
+   ```bash
+   python .agents/harness.py ui-map query --screen <ScreenName> --json
+   python .agents/harness.py ui-map query --component <ComponentName> --json
+   python .agents/harness.py ui-map query --path-from <ScreenA> --path-to <ScreenB> --json
+   ```
+3. Read `.agents/ui-map/cards/<card>.json` for exact full-height PNG paths and `.uitree.json` semantic summaries, then call `read_file` **only** on the specific PNG(s) you need.
+
+### 2. Verify ONLY Your Updated Designs (After Editing UI / Nav / Theme)
+1. On Windows multi-edit sessions, ensure `python .agents/harness.py gradle --warm-daemon` is started once (`IsDaemon=true`; stays warm up to **4 hours** and auto-exits on idle) to skip repeated Gradle/Kotlin JVM cold starts.
+2. Run incremental sync (re-captures **only** added/modified/dependency-impacted previews via `--rerun` on the test task while keeping upstream compilation `UP-TO-DATE`, prunes deleted screens/PNGs immediately, and regenerates `ui-map.json`, `UI_MAP.md`, changed `cards/*.json`, and `ui-map.html`):
+   ```bash
+   python .agents/harness.py ui-map sync
+   ```
+   *(Use `--graph-only` for an instant `<250ms` topology + deletion-prune update without invoking Gradle.)*
+3. Inspect **ONLY** what changed in this task:
+   ```bash
+   python .agents/harness.py ui-map diff --montage
+   python .agents/harness.py ui-map diff --json --pixel-changed-only
+   ```
+4. Open `.agents/ui-map/last-sync-montage.png` (or the exact `updated_captures[].png_repo_rel` paths from `diff --json`) with `read_file`. Check visual polish, RTL mirroring, Dark contrast, and any `new_bounds_issues` reported from `.uitree.json`.
+
+### 3. First-Time Setup & Closing Missing Preview Gaps
+- Initialize config + Smart Hybrid full-height Roborazzi Kotlin capture suite (`UiMapFullHeightCapturer.kt`, `UiMapRoborazziSuiteTest.kt`):
+  ```bash
+  python .agents/harness.py ui-map init
+  ```
+- Find screens, overlays, or `UiState` variants missing `@Preview` coverage and print ready-to-use stubs:
+  ```bash
+  python .agents/harness.py ui-map query --gaps --json
+  python .agents/harness.py ui-map scaffold-previews
+  ```
+- Check freshness in `<150ms` (or gate CI/pre-push with `--check`):
+  ```bash
+  python .agents/harness.py ui-map status --check
+  ```
+- Let the user browse the interactive neural canvas in their browser:
+  ```bash
+  python .agents/harness.py ui-map open
+  python .agents/harness.py ui-map open --serve
+  ```
+
+## Strict Guardrails (Do / Do Not)
+- **DO** use `ui-map sync` -> `ui-map diff --montage` after UI/Nav/Theme edits so you inspect ONLY the affected screens/popups/components.
+- **DO NOT** run raw `./gradlew` for screenshot capture or manually edit `.agents/ui-map/ui-map.json` / `UI_MAP.md` / `ui-map.html` (they are regenerated deterministically).
+- **DO NOT** read dozens of unrelated PNGs from `.agents/ui-map/images/` when `ui-map diff` gives you the exact delta.
+- **DO NOT** leave deleted screens behind — `ui-map sync` automatically prunes removed nodes, edges, cards, and orphaned PNGs.

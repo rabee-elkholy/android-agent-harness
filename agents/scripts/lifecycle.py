@@ -183,6 +183,10 @@ PRESERVE_GLOBS = (
     ".agents/project-context/custom-lint-rules.json",
     ".agents/project-context/qa-ledger.json",
     ".agents/project-context/roborazzi-uitree-baseline.json",
+    ".agents/project-context/ui-map-config.json",
+    ".agents/ui-map/*",
+    ".agents/ui-map/*/*",
+    ".agents/ui-map/*/*/*",
     ".agents/project-context/architecture-policy.json",
     ".agents/project-context/project-facts.json",
     # Rendered from project-facts.json; doctor requires them after every update.

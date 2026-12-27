@@ -10,4 +10,5 @@ Authoritative runtime rules live in `.agents/rules/harness-rules.md`.
   - Unit tests: `{{PY}} .agents/harness.py test --impacted`
   - Compile / APK: `{{PY}} .agents/harness.py compile` | `assemble`
   - Device / UI: `{{PY}} .agents/harness.py device install-start --build`
+  - UI Neural Map: `{{PY}} .agents/harness.py ui-map sync` & `ui-map diff --montage` (inspect updated designs only; `ui-map open` to browse)
   - Diagnostics: `{{PY}} .agents/harness.py doctor`

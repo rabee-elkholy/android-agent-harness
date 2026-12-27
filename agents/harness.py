@@ -27,6 +27,7 @@ SCRIPT_MAP: dict[str, str] = {
     "android-ui": "android_ui.py",
     "android-inspect": "android_inspect.py",
     "roborazzi": "roborazzi_gate.py",
+    "ui-map": "ui_map.py",
     "health": "static_health_bridge.py",
     "graph": "project_graph.py",
     "dep-inspect": "dep_inspect.py",

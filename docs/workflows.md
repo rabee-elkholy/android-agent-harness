@@ -24,6 +24,9 @@ In Android Agent Harness v2, planning, task decomposition, subagent delegation, 
    python .agents/harness.py debug logs --lines 200
    python .agents/harness.py e2e --help
    python .agents/harness.py roborazzi --help
+   python .agents/harness.py ui-map sync          # incremental full-height neural UI map + orphan prune
+   python .agents/harness.py ui-map diff --montage # inspect ONLY updated designs in one PNG
+   python .agents/harness.py ui-map open          # browse interactive ui-map.html offline
    ```
 6. **Optional Local Git `pre-commit` Hook**:
    ```bash

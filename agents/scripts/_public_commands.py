@@ -16,6 +16,7 @@ PUBLIC_COMMANDS: tuple[tuple[str, str], ...] = (
     ("android-ui", "Headless Android UI / Compose preview screenshot renderer"),
     ("android-inspect", "Indexed Kotlin symbol inspector and official docs search"),
     ("roborazzi", "JVM screenshot regression verification via Roborazzi"),
+    ("ui-map", "Full-height Roborazzi screen & neural UI map (init, sync, diff, status, query, open)"),
     ("health", "Zero-token repo health score, SARIF/BuildHealth, and LeakCanary checks"),
     ("graph", "Project module and symbol dependency graph queries"),
     ("dep-inspect", "Dependency bytecode API surface inspector"),

@@ -421,13 +421,34 @@ def _pack_zero_drop_rules(items: list[dict[str, str]], budget: int) -> list[str]
     return packed_lines
 
 
+def _summarize_ui_map(repo: Path) -> str:
+    """Fast (<0.5ms) summary read of `.agents/ui-map/ui-map.json` when present (0 scans, 0 subprocesses)."""
+    map_file = repo / ".agents" / "ui-map" / "ui-map.json"
+    if not map_file.is_file():
+        return ""
+    try:
+        data = json.loads(map_file.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, ValueError):
+        return ""
+    counts = data.get("counts") if isinstance(data, dict) else None
+    if not isinstance(counts, dict):
+        return ""
+    return (
+        f"UI Neural Map: read .agents/ui-map/UI_MAP.md first "
+        f"({int(counts.get('screens', 0))} screens, {int(counts.get('overlays', 0))} overlays, "
+        f"{int(counts.get('components', 0))} comps, {int(counts.get('captures', 0))} PNGs); "
+        f"after UI edits run `ui-map sync` -> `ui-map diff --montage` to inspect ONLY updated designs."
+    )
+
+
 def build_session_message(repo: Path) -> str:
     """Build a zero-drop rules & memory digest strictly <= MAX_CHARS, or empty string when none exist."""
     active_items = _load_active_instruction_items(repo)
     has_notes, note_highlights = _summarize_notes(repo)
     memory_lines = _summarize_memory_bank(repo)
     glob_rules = _discover_glob_rules(repo)
-    if not active_items and not has_notes and not memory_lines and not glob_rules:
+    ui_map_line = _summarize_ui_map(repo)
+    if not active_items and not has_notes and not memory_lines and not glob_rules and not ui_map_line:
         return ""
 
     version = _read_version(repo)
@@ -476,6 +497,7 @@ def build_session_message(repo: Path) -> str:
         + len(notes_txt)
         + len(memory_txt)
         + len(glob_block)
+        + len(ui_map_line)
         + len(footer)
         + 140
     )
@@ -485,6 +507,8 @@ def build_session_message(repo: Path) -> str:
         parts.append(memory_txt)
     if glob_block:
         parts.append(glob_block)
+    if ui_map_line:
+        parts.append(ui_map_line)
     if active_items:
         rules_budget = max(900, MAX_CHARS - overhead)
         parts.append(
