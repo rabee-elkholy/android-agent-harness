@@ -1052,7 +1052,7 @@ def _sync_tree_in_place(src: Path, dst: Path, *, keep: frozenset[str] = frozense
 # Top-level `.agents/` entries an in-place engine update never rewrites: the live task state, the
 # rebuilt graph cache, and `.agents/agents/` (Antigravity custom agent definitions generated and
 # updated in-place by `_configure()`, so open sessions never lose directory identity).
-IN_PLACE_KEEP = frozenset({"state", "cache"})
+IN_PLACE_KEEP = frozenset({"state", "cache", "ui-map"})
 
 _RETIRED_HARNESS_WORKFLOWS = (
     "android-harness.md",
@@ -1262,6 +1262,20 @@ def _warm_project_graph(repo: Path) -> tuple[bool, str | None]:
         )
         print(f"[WARN] {sanitized}")
         return False, sanitized
+
+
+def _warm_ui_map(repo: Path) -> tuple[dict, str | None]:
+    try:
+        import ui_map
+        res = ui_map.bootstrap_ui_map(repo)
+        return res, None
+    except Exception as exc:
+        sanitized = (
+            f"UI map bootstrap skipped ({type(exc).__name__}). "
+            "Run: python .agents/harness.py ui-map sync --graph-only"
+        )
+        print(f"[WARN] {sanitized}")
+        return {"status": "ERROR"}, sanitized
 
 
 BASELINE_CAPTURE_COMMAND = "python .agents/scripts/baseline_capture.py --run-tests"
@@ -1565,8 +1579,9 @@ def _install_locked(repo: Path, kit: Path) -> dict:
             ownership = _write_ownership(
                 repo, version=version, before=before, backup=backup, git_config_before=git_config_before,
             )
-        with step_progress("5. Warming project graph cache"):
+        with step_progress("5. Warming project graph & UI map caches"):
             graph_cache_warmed, graph_cache_warning = _warm_project_graph(repo)
+            ui_map_bootstrap, ui_map_warning = _warm_ui_map(repo)
     except Exception:
         if (repo / ".agents").exists():
             shutil.rmtree(repo / ".agents", ignore_errors=True)
@@ -1585,10 +1600,13 @@ def _install_locked(repo: Path, kit: Path) -> dict:
         "backup": str(backup),
         "app_snapshot_verified": True,
         "graph_cache_warmed": graph_cache_warmed,
+        "ui_map_bootstrap": ui_map_bootstrap,
         "test_baseline": test_baseline,
     }
     if not graph_cache_warmed and graph_cache_warning:
         result["graph_cache_warning"] = graph_cache_warning
+    if ui_map_warning:
+        result["ui_map_warning"] = ui_map_warning
     return result
 
 
@@ -1802,8 +1820,9 @@ def _update_locked(repo: Path, kit: Path, answers: dict | None = None, *, discar
             journal["ownership_after_sha256"] = new_ownership.get("ownership_sha256")
             _set_stage("OWNERSHIP_WRITTEN")
 
-        with step_progress("5. Warming project graph cache"):
+        with step_progress("5. Warming project graph & UI map caches"):
             graph_cache_warmed, graph_cache_warning = _warm_project_graph(repo)
+            ui_map_bootstrap, ui_map_warning = _warm_ui_map(repo)
             if state_before is not None and _state_snapshot(repo) != state_before:
                 raise ValidationError("active-task state changed during update; rolling back")
             journal["status"] = "COMPLETED"
@@ -1847,6 +1866,7 @@ def _update_locked(repo: Path, kit: Path, answers: dict | None = None, *, discar
         "app_snapshot_verified": True,
         "legacy_reference_migrated": legacy_migrated,
         "graph_cache_warmed": graph_cache_warmed,
+        "ui_map_bootstrap": ui_map_bootstrap,
     }
     if discarded:
         result["discarded_local_edits"] = discarded
@@ -1862,6 +1882,8 @@ def _update_locked(repo: Path, kit: Path, answers: dict | None = None, *, discar
         )
     if not graph_cache_warmed and graph_cache_warning:
         result["graph_cache_warning"] = graph_cache_warning
+    if ui_map_warning:
+        result["ui_map_warning"] = ui_map_warning
     return result
 
 
@@ -1946,8 +1968,9 @@ def _replace_legacy_locked(repo: Path, kit: Path) -> dict:
             )
             v1_own_file.unlink(missing_ok=True)
             _managed_exclude(repo, ownership=ownership)
-        with step_progress("5. Warming project graph cache"):
+        with step_progress("5. Warming project graph & UI map caches"):
             graph_cache_warmed, graph_cache_warning = _warm_project_graph(repo)
+            ui_map_bootstrap, ui_map_warning = _warm_ui_map(repo)
             shutil.rmtree(old_agents, ignore_errors=True)
     except Exception:
         if old_agents.exists():
@@ -1973,9 +1996,12 @@ def _replace_legacy_locked(repo: Path, kit: Path) -> dict:
         "preserved": preserved,
         "app_snapshot_verified": True,
         "graph_cache_warmed": graph_cache_warmed,
+        "ui_map_bootstrap": ui_map_bootstrap,
     }
     if not graph_cache_warmed and graph_cache_warning:
         result["graph_cache_warning"] = graph_cache_warning
+    if ui_map_warning:
+        result["ui_map_warning"] = ui_map_warning
     return result
 
 

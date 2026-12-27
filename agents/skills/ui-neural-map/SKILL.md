@@ -9,19 +9,21 @@ disable-slash-command: true
 
 # UI Neural Map (`ui-map`) Playbook
 
-Use this skill whenever you need to understand the app's UI screens, dialogs/bottom sheets, reusable components, states (`Loading`/`Empty`/`Error`/`Content`), display modes (Light/Dark, LTR/RTL), or navigation graph — or after editing any UI, Theme, or Navigation code.
+Use this skill whenever you need to understand the app's UI screens (Jetpack Compose, XML Views/Activities/Fragments, or hybrid), dialogs/bottom sheets, reusable components (`@Composable`, `<include>`, Custom Views), states (`Loading`/`Empty`/`Error`/`Content`), display modes (Light/Dark, LTR/RTL), or navigation graph — or after editing any UI, Layout XML, Theme, or Navigation code.
 
 ## Canonical Command Sequence
 
-### 1. Understand the App (Before Editing Code)
+### 1. Understand & Visually Inspect the App (Before Editing Code)
 1. Read `.agents/ui-map/UI_MAP.md` first (compact index of all screens, overlays, components, navigation flows, and coverage gaps).
-2. Drill into one target without scanning raw Kotlin files:
+2. Drill into any screen, overlay, or shared component and inspect ALL its incoming/outgoing links and blast radius without scanning raw Kotlin files:
    ```bash
+   python .agents/harness.py ui-map query --find <KeywordOrRoute>
+   python .agents/harness.py ui-map query --links <ScreenOrComponent> --depth 2 --json
    python .agents/harness.py ui-map query --screen <ScreenName> --json
    python .agents/harness.py ui-map query --component <ComponentName> --json
    python .agents/harness.py ui-map query --path-from <ScreenA> --path-to <ScreenB> --json
    ```
-3. Read `.agents/ui-map/cards/<card>.json` for exact full-height PNG paths and `.uitree.json` semantic summaries, then call `read_file` **only** on the specific PNG(s) you need.
+3. **Inspect existing screenshots before editing (strongly recommended):** Open `.agents/ui-map/cards/<card>.json` for exact full-height PNG paths and `.uitree.json` semantic summaries, then call `read_file` on the target screen(s), overlays, and reused components' PNGs so you have complete visual understanding of layout, spacing, Light/Dark contrast, and RTL behavior before changing code.
 
 ### 2. Verify ONLY Your Updated Designs (After Editing UI / Nav / Theme)
 1. On Windows multi-edit sessions, ensure `python .agents/harness.py gradle --warm-daemon` is started once (`IsDaemon=true`; stays warm up to **4 hours** and auto-exits on idle) to skip repeated Gradle/Kotlin JVM cold starts.
@@ -35,10 +37,11 @@ Use this skill whenever you need to understand the app's UI screens, dialogs/bot
    python .agents/harness.py ui-map diff --montage
    python .agents/harness.py ui-map diff --json --pixel-changed-only
    ```
-4. Open `.agents/ui-map/last-sync-montage.png` (or the exact `updated_captures[].png_repo_rel` paths from `diff --json`) with `read_file`. Check visual polish, RTL mirroring, Dark contrast, and any `new_bounds_issues` reported from `.uitree.json`.
+4. Open `.agents/ui-map/last-sync-montage.png` (or the exact `updated_captures[].png_repo_rel` paths from `diff --json`) with `read_file`. Compare against the pre-edit screenshots and verify visual polish, RTL mirroring, Dark/Light contrast, component consistency, and any `new_bounds_issues` reported from `.uitree.json`.
 
-### 3. First-Time Setup & Closing Missing Preview Gaps
-- Initialize config + Smart Hybrid full-height Roborazzi Kotlin capture suite (`UiMapFullHeightCapturer.kt`, `UiMapRoborazziSuiteTest.kt`):
+### 3. Automatic Lifecycle, Setup & Closing Missing Preview Gaps
+- **Zero-setup automation:** Harness `install`/`update` automatically bootstraps `.agents/project-context/ui-map-config.json` and `.agents/ui-map/` (`UI_MAP.md`, `ui-map.json`, `ui-map.html`, `cards/`) in Android/Compose repos. Every non-staged `python .agents/harness.py check` on UI/Nav/Theme edits automatically refreshes the topology/HTML and prunes deleted screens (`0 ms` on non-UI/clean/staged diffs). `ui-map sync` also auto-initializes config (and scaffolds the Kotlin capture suite if Roborazzi is already in Gradle).
+- Explicitly (re-)initialize config + Smart Hybrid full-height Roborazzi Kotlin capture suite (`UiMapFullHeightCapturer.kt`, `UiMapRoborazziSuiteTest.kt`):
   ```bash
   python .agents/harness.py ui-map init
   ```
@@ -58,7 +61,7 @@ Use this skill whenever you need to understand the app's UI screens, dialogs/bot
   ```
 
 ## Strict Guardrails (Do / Do Not)
-- **DO** use `ui-map sync` -> `ui-map diff --montage` after UI/Nav/Theme edits so you inspect ONLY the affected screens/popups/components.
+- **DO** inspect target screen & component PNGs **before** editing (full visual context) and run `ui-map sync` -> `ui-map diff --montage` **after** UI/Nav/Theme edits so you verify ONLY the affected screens/popups/components.
 - **DO NOT** run raw `./gradlew` for screenshot capture or manually edit `.agents/ui-map/ui-map.json` / `UI_MAP.md` / `ui-map.html` (they are regenerated deterministically).
 - **DO NOT** read dozens of unrelated PNGs from `.agents/ui-map/images/` when `ui-map diff` gives you the exact delta.
 - **DO NOT** leave deleted screens behind — `ui-map sync` automatically prunes removed nodes, edges, cards, and orphaned PNGs.

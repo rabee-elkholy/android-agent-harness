@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.2.18] - 2026-12-27
+
+### Auto-Bootstrapped Compose + XML UI Map, 3-Pane Explorer, Live Progress & Pixel-Exact Scroll-Stitch
+
+- **Zero-Setup Auto-Bootstrap & Auto-Sync (`agents/scripts/lifecycle.py`, `agents/scripts/preflight_check.py`, `agents/scripts/ui_map.py`)**:
+  - Automatically bootstraps `.agents/project-context/ui-map-config.json` and `.agents/ui-map/` inside `.agents/` during `install`, `update`, and `replace-legacy` (preserving `.agents/ui-map/` via `IN_PLACE_KEEP`, never touching app source files).
+  - Automatically refreshes the UI Neural Map topology, cards, HTML, and orphan pruning during working-tree `harness.py check` when UI/Layout/Nav/Theme files change (`0 ms` on clean trees or non-UI diffs; strictly read-only on `check --staged`).
+  - `ui-map sync` now auto-initializes config (and Kotlin suite when Roborazzi is ready) and streams live progress (`[UI-MAP 1/4..4/4]` + live PNG/meta counters every 4s) to `stderr` while keeping `--json` `stdout` clean.
+- **Full Compose + XML Views / Hybrid / Pure-XML Support (`agents/scripts/_ui_map_extractor.py`, `agents/scripts/_ui_map_templates.py`, `agents/scripts/ui_map.py`)**:
+  - Parses `res/layout*/*.xml` (including qualifier variants like `res/layout-land/`), `<include>`, `<merge>`, `<FragmentContainerView>`, Custom Views, `R.layout.*`, `*Binding`, `tools:context`, and Java/Kotlin `Activity`/`Fragment`/`DialogFragment` hosts alongside Jetpack Compose.
+  - Generates Hybrid or Pure-XML (zero Compose/PreviewScanner imports) Roborazzi suites with offscreen Skia rendering, automatic Material3/AppCompat theme fallback, full phone minimum height for XML `ConstraintLayout` screens, and `-Proborazzi.uiMap.skipCompose=true` when only XML files change.
+- **High-Fidelity Compose Capture & Exact Scroll-Stitch (`agents/scripts/_ui_map_templates.py`, `agents/scripts/ui_map.py`)**:
+  - Isolates every Compose `@Preview` in a fresh `ActivityScenario<ComponentActivity>` (eliminating cross-preview `Scaffold` frame bleed) and wraps component previews in `Modifier.wrapContentSize().testTag("uimap_comp_root")` for crisp card-sized PNGs.
+  - Stops vertical scroll-stitching immediately via `VerticalScrollAxisRange.value()` / `maxValue()` (eliminating repeated bottom frames on ambient shimmer/glow animations), strips translucent sticky TopBar/BottomBar chrome using semantic scroller bounds, and computes overlap via exact scroll pixel delta with SAD row-similarity fallback.
+  - Automatically removes `.annotated.png` Roborazzi sidecars and deletes stale PNGs whenever a subsequent capture fails with `capture_mode = "error"`.
+- **3-Pane Gallery + Neural Graph Explorer & Ranked CLI Search (`agents/scripts/_ui_map_render.py`, `agents/scripts/ui_map.py`)**:
+  - Redesigned `ui-map.html` into a modern zero-CDN 3-pane workspace (collapsible Navigator Sidebar with `/` & `Ctrl+K` ranked autocomplete, Gallery grid with uncropped `object-fit: contain` thumbnails and `Fallback` mode indicators, Neural Graph with balanced multi-column `1-Hop`/`2-Hop` `Isolate Links`, `0-Link` toggle, Flex Inspector Drawer with Lightbox zoom & `ResizeObserver` auto-refit, and Dark/Light workspace theme toggle).
+  - Added `ui-map query --find <term>` (ranked search across screens, overlays, components, routes, XML layouts, and ViewModels) and `ui-map query --links <Name> --depth 1..4` (full link & transitive blast-radius dossier).
+- **Before & After Visual Review Guidance (`agents/rules/harness-rules.md`, `agents/rules/compose-context.md`, `agents/skills/ui-neural-map/SKILL.md`)**:
+  - Updated instructions so AI models inspect existing screen/component PNGs in `.agents/ui-map/` **before** editing for complete visual context, and run `ui-map sync` -> `ui-map diff --montage` **after** editing to verify only updated designs (within the `4,000 B` / `8,000 B` always-on budget).
+
 ## [2.2.17] - 2026-12-27
 
 ### Zero-Backtracking `O(n)` UI Map Scanner & Single-Pass Pruned Repository Walk

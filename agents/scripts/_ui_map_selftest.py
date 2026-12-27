@@ -172,7 +172,7 @@ def run_selftest() -> None:
         assert "startY = bottom * 0.85f" in capturer_src and "bounds.top +" not in capturer_src, "swipeUp must use local TouchInjectionScope coordinates"
         assert "captureToImage().asAndroidBitmap()" in capturer_src and "Bitmap.Config.ARGB_8888" in capturer_src, "Scroll capture must use in-memory bitmap with ARGB_8888 guard"
         assert "createEmptyComposeRule()" in suite_src and "ActivityScenario.launch" in suite_src, "Suite must isolate each mode in fresh ActivityScenario"
-        assert "captureSharedActivityBatch" in suite_src and "key(slot)" in suite_src and "captureIsolatedPreview" in suite_src, "Suite must reuse mode Activity via key(slot) and isolate overlays"
+        assert "captureIsolatedPreview" in suite_src and "uimap_comp_root" in suite_src and "captureXmlLayoutBatch" in suite_src, "Suite must isolate every Compose preview and capture XML batches"
         assert "roborazzi.uiMap.filterFile" in suite_src and "roborazzi.uiMap.componentModes" in suite_src, "Suite must support filterFile and componentModes"
         assert "Locale.setDefault" in suite_src and "-port-" in suite_src, "Suite must set Locale.setDefault and explicit portrait qualifier"
         assert "compact_360" in suite_src and "font_135" in suite_src, "Suite must support full mode presets"
@@ -437,7 +437,205 @@ def run_selftest() -> None:
         assert any(fn == "StressScreenPreview" for _, fn, _, _, _ in decls), decls
         assert any(fn == "StressScreen" for _, fn, _, _, _ in decls), decls
 
-    print("[PASS] _ui_map_selftest: all 15 UI Neural Map checks passed.")
+        # 16. Auto-init on sync, bootstrap_ui_map, and preflight auto-sync (UI delta only; 0ms on non-UI / --staged)
+        with tempfile.TemporaryDirectory() as auto_tmp:
+            auto_repo = Path(auto_tmp)
+            (auto_repo / ".agents").mkdir(parents=True)
+            (auto_repo / "app" / "src" / "main" / "kotlin" / "com" / "auto" / "ui").mkdir(parents=True)
+            (auto_repo / "app" / "src" / "main" / "kotlin" / "com" / "auto" / "data").mkdir(parents=True)
+            (auto_repo / "app" / "src" / "main" / "kotlin" / "com" / "auto" / "ui" / "FeedScreen.kt").write_text(
+                "package com.auto.ui\nimport androidx.compose.runtime.Composable\n"
+                "@Composable fun FeedScreen() {}\n",
+                encoding="utf-8",
+            )
+            (auto_repo / "app" / "src" / "main" / "kotlin" / "com" / "auto" / "data" / "FeedRepository.kt").write_text(
+                "package com.auto.data\nclass FeedRepository { fun load(): Int = 1 }\n",
+                encoding="utf-8",
+            )
+            # Non-UI edit must NOT trigger auto-sync
+            assert ui_map.auto_sync_graph_if_ui_delta(
+                auto_repo,
+                ["app/src/main/kotlin/com/auto/data/FeedRepository.kt"],
+                [],
+            ) is None, "Non-UI edit must skip auto-sync!"
+            assert not (auto_repo / ".agents" / "ui-map" / "ui-map.json").exists()
+
+            # UI edit triggers auto-init + graph sync automatically
+            auto_res = ui_map.auto_sync_graph_if_ui_delta(
+                auto_repo,
+                ["app/src/main/kotlin/com/auto/ui/FeedScreen.kt"],
+                [],
+            )
+            assert auto_res is not None and auto_res["status"] == "PASS", auto_res
+            assert (auto_repo / ".agents" / "project-context" / "ui-map-config.json").is_file(), "Auto-init config missing!"
+            assert (auto_repo / ".agents" / "ui-map" / "ui-map.html").is_file(), "Auto-synced HTML missing!"
+            assert auto_res["counts"]["screens"] == 1, auto_res["counts"]
+
+            # preflight_check.run_checks auto-syncs on working-tree UI edit, NEVER on --staged
+            import shutil
+            import preflight_check
+            shutil.rmtree(auto_repo / ".agents" / "ui-map", ignore_errors=True)
+            pf_staged = preflight_check.run_checks(
+                auto_repo,
+                staged=True,
+                explicit_files=["app/src/main/kotlin/com/auto/ui/FeedScreen.kt"],
+                no_cache=True,
+                verbose=False,
+            )
+            assert "ui_map_auto_sync" not in pf_staged.get("steps", {}), pf_staged
+            assert not (auto_repo / ".agents" / "ui-map" / "ui-map.json").exists(), "--staged must remain read-only!"
+
+            pf_wt = preflight_check.run_checks(
+                auto_repo,
+                staged=False,
+                explicit_files=["app/src/main/kotlin/com/auto/ui/FeedScreen.kt"],
+                no_cache=True,
+                verbose=False,
+            )
+            assert pf_wt.get("steps", {}).get("ui_map_auto_sync", {}).get("screens") == 1, pf_wt
+            assert (auto_repo / ".agents" / "ui-map" / "ui-map.json").is_file(), "preflight check must auto-sync ui-map!"
+
+            # bootstrap_ui_map skips pure non-UI repos cleanly
+            with tempfile.TemporaryDirectory() as non_ui_tmp:
+                non_ui_repo = Path(non_ui_tmp)
+                (non_ui_repo / ".agents").mkdir(parents=True)
+                (non_ui_repo / "core" / "src" / "main" / "kotlin").mkdir(parents=True)
+                (non_ui_repo / "core" / "src" / "main" / "kotlin" / "MathUtil.kt").write_text(
+                    "package com.core\nobject MathUtil { fun add(a: Int, b: Int) = a + b }\n",
+                    encoding="utf-8",
+                )
+                skip_res = ui_map.bootstrap_ui_map(non_ui_repo)
+                assert skip_res["status"] == "SKIPPED", skip_res
+                assert not (non_ui_repo / ".agents" / "ui-map").exists()
+
+        # 17. Ranked search (--find), full link & 2-hop blast radius (--links --depth 2), and HTML search/isolate explorer
+        q_find = ui_map.cmd_query(repo, find="Primary")
+        assert q_find["status"] == "PASS" and q_find["results"], q_find
+        assert q_find["results"][0]["name"] == "BrandPrimaryButton", q_find["results"][0]
+        assert q_find["results"][0]["link_counts"]["used_by"] >= 1, q_find["results"][0]
+
+        q_links = ui_map.cmd_query(repo, links="HomeScreen", depth=2)
+        assert q_links["status"] == "PASS" and q_links["node"]["name"] == "HomeScreen", q_links
+        assert any(r["to_name"] == "DetailScreen" for r in q_links["node"]["outgoing_routes"]), q_links["node"]
+        assert any("ModalBottomSheet" in o["overlay_name"] for o in q_links["node"]["opens_overlays"]), q_links["node"]
+        assert any(c["component_name"] == "BrandPrimaryButton" for c in q_links["node"]["used_components"]), q_links["node"]
+        assert "transitive_reachable_screens" in q_links["node"], q_links["node"]
+
+        q_comp_links = ui_map.cmd_query(repo, links="BrandPrimaryButton", depth=2)
+        assert q_comp_links["status"] == "PASS" and q_comp_links["node"]["used_by"], q_comp_links["node"]
+        assert "transitive_used_by" in q_comp_links["node"], q_comp_links["node"]
+
+        html_out = (repo / ".agents" / "ui-map" / "ui-map.html").read_text(encoding="utf-8")
+        for marker in ("search-dropdown", "toggle-isolate", "focus-banner", "btn-back", "computeIsolatedPositions", "rankedSearch"):
+            assert marker in html_out, f"Missing interactive explorer feature '{marker}' in ui-map.html"
+
+        # 18. Hybrid Compose + XML Views + Pure-XML templates, layout folding, <include>, qualifier variants, Java host & XML PNG prune
+        res_layout = repo / "app" / "src" / "main" / "res" / "layout"
+        res_layout_land = repo / "app" / "src" / "main" / "res" / "layout-land"
+        res_layout.mkdir(parents=True, exist_ok=True)
+        res_layout_land.mkdir(parents=True, exist_ok=True)
+        (res_layout / "view_promo_banner.xml").write_text(
+            '<merge xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/promo_title" />\n'
+            '</merge>\n',
+            encoding="utf-8",
+        )
+        (res_layout / "activity_legacy.xml").write_text(
+            '<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" tools:context=".ui.LegacyActivity">\n'
+            '    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">\n'
+            '        <include layout="@layout/view_promo_banner" />\n'
+            '    </LinearLayout>\n'
+            '</ScrollView>\n',
+            encoding="utf-8",
+        )
+        (res_layout_land / "activity_legacy.xml").write_text(
+            '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" />\n',
+            encoding="utf-8",
+        )
+        (res_layout / "dialog_xml_confirm.xml").write_text(
+            '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" />\n',
+            encoding="utf-8",
+        )
+        legacy_kt = repo / "app" / "src" / "main" / "kotlin" / "com" / "demo" / "app" / "ui" / "LegacyActivity.kt"
+        legacy_kt.write_text(
+            "package com.demo.app.ui\n"
+            "import androidx.appcompat.app.AppCompatActivity\n"
+            "import android.os.Bundle\n"
+            "class LegacyActivity : AppCompatActivity() {\n"
+            "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+            "        super.onCreate(savedInstanceState)\n"
+            "        setContentView(R.layout.activity_legacy)\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        java_dir = repo / "app" / "src" / "main" / "java" / "com" / "demo" / "legacy"
+        java_dir.mkdir(parents=True, exist_ok=True)
+        (java_dir / "JavaSettingsActivity.java").write_text(
+            "package com.demo.legacy;\n"
+            "import androidx.appcompat.app.AppCompatActivity;\n"
+            "public class JavaSettingsActivity extends AppCompatActivity {}\n",
+            encoding="utf-8",
+        )
+
+        # Relevant path checks for XML layout qualifier variants & Java Activity
+        assert ui_map.is_ui_map_relevant_path(repo, "app/src/main/res/layout-land/activity_legacy.xml")
+        assert ui_map.is_ui_map_relevant_path(repo, "app/src/main/java/com/demo/legacy/JavaSettingsActivity.java")
+
+        # Add simulated XML PNG captures for activity_legacy and dialog_xml_confirm
+        xml_act_png = img_root / "screens" / "activity-legacy__light_ltr__99991111.png"
+        _make_png(xml_act_png, 412, 1850, (40, 80, 140))
+        xml_act_png.with_suffix(".meta.json").write_text(
+            json.dumps({"node_id": "com.demo.app.ui.LegacyActivity", "xml_layout": "activity_legacy", "mode_id": "light_ltr", "capture_mode": "xml_full_height"}),
+            encoding="utf-8",
+        )
+        xml_dlg_png = img_root / "overlays" / "dialog-xml-confirm__light_ltr__99992222.png"
+        _make_png(xml_dlg_png, 412, 420, (120, 60, 160))
+        xml_dlg_png.with_suffix(".meta.json").write_text(
+            json.dumps({"node_id": "xml.layout.dialog_xml_confirm", "xml_layout": "dialog_xml_confirm", "mode_id": "light_ltr", "capture_mode": "xml_full_height"}),
+            encoding="utf-8",
+        )
+
+        sync_xml = ui_map.cmd_sync(repo, graph_only=True)
+        assert sync_xml["status"] == "PASS" and sync_xml["counts"]["xml_layouts"] >= 3, sync_xml["counts"]
+        map_xml = json.loads((repo / ".agents" / "ui-map" / "ui-map.json").read_text(encoding="utf-8"))
+        leg_node = map_xml["nodes"]["com.demo.app.ui.LegacyActivity"]
+        assert leg_node["xml_layout"] == "activity_legacy" and leg_node["ui_framework"] == "xml", leg_node
+        assert not any(g["code"] == "MISSING_PREVIEW" for g in leg_node["gaps"]), "XML layout must not emit false MISSING_PREVIEW gap!"
+        assert len(leg_node["captures"]) == 1 and leg_node["captures"][0]["height_px"] == 1850, leg_node["captures"]
+        assert "com.demo.legacy.JavaSettingsActivity" in map_xml["nodes"], "Java Activity host missing!"
+        assert any(e["source"] == "com.demo.app.ui.LegacyActivity" and e["target"] == "xml.layout.view_promo_banner" and e["kind"] == "USES_COMPONENT" for e in map_xml["edges"]), map_xml["edges"]
+
+        # Editing landscape qualifier variant must mark LegacyActivity MODIFIED_DIRECT
+        (res_layout_land / "activity_legacy.xml").write_text(
+            '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content"><TextView android:layout_width="wrap_content" android:layout_height="wrap_content"/></LinearLayout>\n',
+            encoding="utf-8",
+        )
+        sync_land = ui_map.cmd_sync(repo, graph_only=True)
+        assert sync_land["delta"]["modified_direct"] >= 1, sync_land["delta"]
+
+        # Deleting dialog_xml_confirm.xml must prune its node AND its PNG
+        (res_layout / "dialog_xml_confirm.xml").unlink()
+        sync_xml_del = ui_map.cmd_sync(repo, graph_only=True)
+        assert not xml_dlg_png.exists(), "Deleted XML layout PNG must be pruned!"
+        assert "xml.layout.dialog_xml_confirm" in sync_xml_del["delta"] or sync_xml_del["delta"]["deleted"] >= 1, sync_xml_del["delta"]
+
+        # Pure-XML templates must contain ZERO Compose imports and pass fast_kt_lint cleanly
+        import _ui_map_templates as ui_tpl
+        pure_cap = ui_tpl.render_full_height_capturer_kt("com.xmlonly.app", include_compose=False)
+        pure_suite = ui_tpl.render_roborazzi_suite_kt("com.xmlonly.app", ["com.xmlonly.app"], True, include_compose=False)
+        assert "androidx.compose" not in pure_cap and "androidx.compose" not in pure_suite
+        assert "ComposablePreviewScanner" not in pure_suite
+        with tempfile.TemporaryDirectory() as lint_tmp:
+            p_cap = Path(lint_tmp) / "UiMapFullHeightCapturer.kt"
+            p_ste = Path(lint_tmp) / "UiMapRoborazziSuiteTest.kt"
+            p_cap.write_text(pure_cap, encoding="utf-8")
+            p_ste.write_text(pure_suite, encoding="utf-8")
+            for kp in (p_cap, p_ste):
+                errs = [v for v in fast_kt_lint.lint_file(kp) if v.severity == "ERROR"]
+                assert not errs, f"Pure-XML template lint errors in {kp.name}: {errs}"
+
+    print("[PASS] _ui_map_selftest: all 18 UI Neural Map checks passed.")
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ import socketserver
 import struct
 import subprocess
 import sys
+import threading
+import time
 import webbrowser
 from collections import deque
 from pathlib import Path
@@ -37,6 +39,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from _png_montage import build_contact_sheet  # noqa: E402
 from _ui_map_extractor import (  # noqa: E402
+    _SKIP_PARTS,
+    _TEST_SOURCE_PARTS,
     detect_rtl_support,
     detect_ui_packages,
     extract_ui_topology,
@@ -67,6 +71,29 @@ from roborazzi_gate import detect_roborazzi, inspect_uitree_files  # noqa: E402
 CONFIG_REL_PATH = ".agents/project-context/ui-map-config.json"
 DEFAULT_OUT_REL = ".agents/ui-map"
 _ALLOWED_PRUNE_SUFFIXES = (".png", ".json")
+_UI_PATH_SEGMENTS = frozenset({
+    "ui", "presentation", "screen", "screens", "component", "components",
+    "designsystem", "design", "navigation", "nav", "theme", "widget", "widgets",
+    "dialog", "dialogs", "sheet", "sheets", "overlay", "overlays", "view", "views",
+})
+_UI_FILE_SUFFIXES = (
+    "Screen", "Page", "Route", "Destination", "Dialog", "BottomSheet", "Sheet",
+    "Popup", "Modal", "Overlay", "Drawer", "Preview", "Previews", "Theme",
+    "Colors", "Typography", "NavGraph", "Navigation", "NavHost", "Activity",
+    "Fragment", "UiState", "ViewState", "ViewModel", "ScreenModel",
+    "Component", "Components", "Card", "Bar", "Button", "Banner", "Header",
+    "Footer", "Badge", "Chip",
+)
+_UI_CONTENT_MARKERS = (
+    "@Composable",
+    "@Preview",
+    "NavHost",
+    "NavDisplay",
+    "ModalBottomSheet",
+    "AlertDialog",
+    "UiState",
+    "ViewState",
+)
 
 
 def _default_repo() -> Path:
@@ -169,16 +196,16 @@ def _module_dir(repo: Path, module: str) -> Path:
 
 
 def _primary_package(repo: Path, cfg: dict[str, Any]) -> str:
-    pkgs = cfg.get("packages") if isinstance(cfg.get("packages"), list) else []
-    if pkgs and isinstance(pkgs[0], str) and pkgs[0].strip():
-        return pkgs[0].strip()
     try:
         import _product
         app_id = str(getattr(_product, "APPLICATION_ID", "") or "").strip()
-        if app_id:
-            return app_id
+        if app_id and app_id != "com.example.app":
+            return re.sub(r"\.(?:debug|staging|dev)$", "", app_id)
     except Exception:
         pass
+    pkgs = cfg.get("packages") if isinstance(cfg.get("packages"), list) else []
+    if pkgs and isinstance(pkgs[0], str) and pkgs[0].strip():
+        return pkgs[0].strip()
     return "com.example.app"
 
 
@@ -234,13 +261,15 @@ def cmd_init(repo: Path, *, config_only: bool = False, force: bool = False, modu
             test_root = mod_dir / "src" / "test" / "java" / pkg_rel
         test_root.mkdir(parents=True, exist_ok=True)
 
+        topo_probe = extract_ui_topology(repo)
+        include_compose = bool(topo_probe.get("has_compose") or not topo_probe.get("has_xml") or robo.get("composable_preview_scanner"))
         capturer_path = test_root / "UiMapFullHeightCapturer.kt"
         suite_path = test_root / "UiMapRoborazziSuiteTest.kt"
         if force or not capturer_path.is_file():
-            atomic_write_text(capturer_path, render_full_height_capturer_kt(pkg_name))
+            atomic_write_text(capturer_path, render_full_height_capturer_kt(pkg_name, include_compose=include_compose))
             written_files.append(capturer_path.relative_to(repo).as_posix())
         if force or not suite_path.is_file():
-            atomic_write_text(suite_path, render_roborazzi_suite_kt(pkg_name, cfg["packages"], has_rtl))
+            atomic_write_text(suite_path, render_roborazzi_suite_kt(pkg_name, cfg["packages"], has_rtl, include_compose=include_compose))
             written_files.append(suite_path.relative_to(repo).as_posix())
 
     guide_rel = ""
@@ -318,8 +347,17 @@ def _match_capture_to_node(
         # Explicit preview_fqn did not match any live @Preview -> deleted/renamed preview -> prune!
         return None, inferred_state, mode_id
 
-    # 2. Match explicit `node_id` in meta.json
+    # 2. Match explicit `xml_layout` (from XML LayoutInflater Roborazzi captures) or `node_id` in meta.json
+    explicit_xml = str(meta.get("xml_layout") or "").strip()
     explicit_nid = str(meta.get("node_id") or "").strip()
+    if explicit_xml:
+        if explicit_nid and explicit_nid in nodes and nodes[explicit_nid].get("xml_layout") == explicit_xml:
+            return explicit_nid, str(meta.get("state") or inferred_state), mode_id
+        for nid, node in nodes.items():
+            if node.get("xml_layout") == explicit_xml:
+                return nid, str(meta.get("state") or inferred_state), mode_id
+        # XML layout was deleted/renamed -> prune orphaned PNG immediately!
+        return None, inferred_state, mode_id
     if explicit_nid and explicit_nid in nodes:
         return explicit_nid, str(meta.get("state") or inferred_state), mode_id
 
@@ -415,6 +453,25 @@ def _resolve_unit_test_task(repo: Path, cfg: dict[str, Any], mod: str) -> str:
     return f"{mod.rstrip(':')}:testDebugUnitTest" if mod != ":" else "testDebugUnitTest"
 
 
+def _emit_progress(msg: str, *, enabled: bool = True) -> None:
+    if enabled:
+        print(msg, file=sys.stderr, flush=True)
+
+
+def _count_live_artifacts(images_dir: Path) -> tuple[int, int]:
+    pngs = 0
+    metas = 0
+    if not images_dir.is_dir():
+        return 0, 0
+    for _root, _dirs, files in os.walk(images_dir):
+        for fn in files:
+            if fn.endswith(".png") and not fn.endswith((".annotated.png", "_compare.png", "_actual.png")) and ".__page" not in fn:
+                pngs += 1
+            elif fn.endswith(".meta.json"):
+                metas += 1
+    return pngs, metas
+
+
 def _run_targeted_roborazzi(
     repo: Path,
     cfg: dict[str, Any],
@@ -423,6 +480,9 @@ def _run_targeted_roborazzi(
     active_modes: list[str],
     *,
     modes_tier: str | None = None,
+    xml_targets: list[tuple[str, str, str]] | None = None,
+    skip_compose: bool = False,
+    progress: bool = True,
 ) -> dict[str, Any]:
     robo = detect_roborazzi(repo)
     if not robo.get("installed"):
@@ -439,6 +499,7 @@ def _run_targeted_roborazzi(
     # module compilation UP-TO-DATE / FROM-CACHE (fast incremental build!).
     cmd = [
         sys.executable,
+        "-u",
         str(SCRIPTS_DIR / "run_gradle_task.py"),
         task,
         "--rerun",
@@ -454,32 +515,223 @@ def _run_targeted_roborazzi(
         if comp_modes:
             cmd.append(f"-Proborazzi.uiMap.componentModes={','.join(comp_modes)}")
     filter_file = out_dir / ".filter-targets.txt"
-    if filter_fqns:
+    if skip_compose:
+        cmd.append("-Proborazzi.uiMap.skipCompose=true")
+        if filter_file.is_file():
+            filter_file.unlink(missing_ok=True)
+    elif filter_fqns:
         # Use a filter file to avoid Windows 8,191-char command-line length overflow on large repos.
         atomic_write_text(filter_file, "\n".join(filter_fqns) + "\n")
         cmd.append(f"-Proborazzi.uiMap.filterFile={filter_file.resolve().as_posix()}")
     elif filter_file.is_file():
         filter_file.unlink(missing_ok=True)
 
-    proc = subprocess.run(
-        cmd,
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
+    xml_targets_file = out_dir / ".xml-targets.txt"
+    if xml_targets:
+        atomic_write_text(
+            xml_targets_file,
+            "\n".join(f"{nid}|{lname}|{bucket}" for nid, lname, bucket in xml_targets) + "\n",
+        )
+        cmd.append(f"-Proborazzi.uiMap.xmlTargetsFile={xml_targets_file.resolve().as_posix()}")
+    elif xml_targets_file.is_file():
+        xml_targets_file.unlink(missing_ok=True)
+
+    base_pngs, base_metas = _count_live_artifacts(images_dir)
+    compose_desc = "skip" if skip_compose else (f"{len(filter_fqns)} filtered" if filter_fqns else "all")
+    _emit_progress(
+        f"[UI-MAP 2/4] Running Roborazzi ({task} | compose={compose_desc}, xml={len(xml_targets or [])}, modes={','.join(active_modes)})...",
+        enabled=progress,
     )
-    tail = "\n".join((proc.stdout or proc.stderr or "").splitlines()[-12:])
+
+    t_start = time.monotonic()
+    lines: list[str] = []
+    stop_evt = threading.Event()
+
+    def _poll_png_progress() -> None:
+        last_reported = (-1, -1)
+        while not stop_evt.wait(4.0):
+            cur_pngs, cur_metas = _count_live_artifacts(images_dir)
+            elapsed = int(time.monotonic() - t_start)
+            new_p = max(0, cur_pngs - base_pngs)
+            new_m = max(0, cur_metas - base_metas)
+            if (cur_pngs, cur_metas) != last_reported or elapsed % 12 < 4:
+                last_reported = (cur_pngs, cur_metas)
+                _emit_progress(
+                    f"[UI-MAP 2/4] Capturing... {cur_pngs} PNGs (+{new_p} new), {cur_metas} meta (+{new_m} new) [{elapsed}s]",
+                    enabled=progress,
+                )
+
+    watcher = threading.Thread(target=_poll_png_progress, daemon=True)
+    if progress:
+        watcher.start()
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(repo),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            lines.append(line)
+            if progress and line.strip():
+                _emit_progress(f"  {line}", enabled=True)
+        rc = int(proc.wait())
+    finally:
+        stop_evt.set()
+        if progress:
+            watcher.join(timeout=1.0)
+
+    tail = "\n".join(lines[-12:])
     return {
         "ran": True,
-        "ok": proc.returncode == 0,
-        "exit_code": int(proc.returncode),
+        "ok": rc == 0,
+        "exit_code": rc,
         "task": task,
         "filtered_preview_count": len(filter_fqns),
+        "filtered_xml_count": len(xml_targets or []),
         "modes": active_modes,
-        "output_tail": tail if proc.returncode != 0 else "",
+        "output_tail": tail if rc != 0 else "",
     }
+
+
+def _ensure_initialized_for_sync(repo: Path, *, graph_only: bool) -> dict[str, Any] | None:
+    """Auto-initialize UI Map config (and Kotlin suite when Roborazzi is ready) on first sync."""
+    cfg_path = repo / CONFIG_REL_PATH
+    init_res: dict[str, Any] | None = None
+    if not cfg_path.is_file():
+        init_res = cmd_init(repo, config_only=True)
+    if not graph_only:
+        robo = detect_roborazzi(repo)
+        if robo.get("installed"):
+            topo_probe = extract_ui_topology(repo)
+            can_scaffold = bool(robo.get("composable_preview_scanner") or (topo_probe.get("has_xml") and not topo_probe.get("has_compose")))
+            if can_scaffold:
+                cfg = _load_config(repo)
+                mod = str(cfg.get("gradle_module") or (robo["modules"][0] if robo.get("modules") else ":app"))
+                if _find_roborazzi_suite_file(repo, mod) is None:
+                    init_res = cmd_init(repo, config_only=False, force=False, module=mod)
+    return init_res
+
+
+def is_ui_map_relevant_path(
+    repo: Path,
+    rel: str,
+    *,
+    deleted: bool = False,
+    known_node_files: set[str] | None = None,
+) -> bool:
+    """Return True if `rel` can affect Compose or XML UI screens, overlays, components, navigation, or states."""
+    norm = str(rel or "").replace("\\", "/").lstrip("./")
+    if not norm:
+        return False
+    parts = [p for p in norm.split("/") if p]
+    lower_parts = [p.lower() for p in parts]
+    if any(p in _SKIP_PARTS for p in parts) or any(lp in _TEST_SOURCE_PARTS for lp in lower_parts):
+        return False
+
+    lower_norm = norm.lower()
+    if lower_norm.endswith(".xml"):
+        return bool(re.search(r"(?:^|/)res/(?:layout|navigation)(?:-[^/]+)?/", lower_norm))
+    if not lower_norm.endswith((".kt", ".java")):
+        return False
+
+    if any(lp in _UI_PATH_SEGMENTS for lp in lower_parts[:-1]):
+        return True
+    stem = Path(norm).stem
+    if any(stem.endswith(sfx) for sfx in _UI_FILE_SUFFIXES) or (lower_norm.endswith(".java") and stem.endswith("View")):
+        return True
+    if deleted:
+        return bool(known_node_files and norm in known_node_files)
+
+    full_path = repo / norm
+    if not full_path.is_file():
+        return False
+    try:
+        with full_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(16384)
+        return any(marker in head for marker in (*_UI_CONTENT_MARKERS, "R.layout.", "setContentView"))
+    except OSError:
+        return False
+
+
+def bootstrap_ui_map(repo: Path) -> dict[str, Any]:
+    """Safely auto-bootstrap `.agents/ui-map/` inside `.agents/` during harness install/update.
+
+    Never writes outside `.agents/` (preserves application snapshot immutability).
+    Silently skips repositories with no detected UI Composables/Activities/Fragments.
+    """
+    repo_res = Path(repo).resolve()
+    out_existing = (repo_res / DEFAULT_OUT_REL / "ui-map.json").is_file()
+    topo = extract_ui_topology(repo_res)
+    counts = topo.get("counts") or {}
+    total_nodes = int(counts.get("screens", 0)) + int(counts.get("overlays", 0)) + int(counts.get("components", 0))
+    if total_nodes == 0 and not out_existing:
+        return {"status": "SKIPPED", "reason": "no_ui_nodes_detected"}
+    res = cmd_sync(repo_res, graph_only=True, _precomputed_topo=topo, progress=False)
+    c = res.get("counts") or {}
+    return {
+        "status": str(res.get("status") or "PASS"),
+        "screens": int(c.get("screens", 0)),
+        "overlays": int(c.get("overlays", 0)),
+        "components": int(c.get("components", 0)),
+        "gaps": int(c.get("gaps", 0)),
+    }
+
+
+def auto_sync_graph_if_ui_delta(
+    repo: Path,
+    changed_rels: list[str],
+    deleted_rels: list[str],
+) -> dict[str, Any] | None:
+    """Auto-refresh `.agents/ui-map/` (graph + HTML + orphan prune) when UI/Nav/Theme files change.
+
+    Returns `None` with ~0ms overhead when no UI files changed or repo is not harness-managed.
+    """
+    if os.environ.get("HARNESS_SKIP_UI_MAP_AUTO_SYNC") == "1":
+        return None
+    repo_res = Path(repo).resolve()
+    if not (repo_res / ".agents").is_dir():
+        return None
+    if not changed_rels and not deleted_rels:
+        return None
+
+    relevant = any(is_ui_map_relevant_path(repo_res, r, deleted=False) for r in changed_rels)
+    if not relevant and deleted_rels:
+        known_files: set[str] | None = None
+        map_path = repo_res / DEFAULT_OUT_REL / "ui-map.json"
+        if map_path.is_file():
+            try:
+                doc = read_json(map_path)
+                nodes = doc.get("nodes") if isinstance(doc, dict) else None
+                if isinstance(nodes, dict):
+                    known_files = {
+                        str(n.get("file_path") or "").replace("\\", "/")
+                        for n in nodes.values()
+                        if isinstance(n, dict) and n.get("file_path")
+                    }
+            except (OSError, ValueError, ValidationError):
+                known_files = None
+        relevant = any(
+            is_ui_map_relevant_path(repo_res, r, deleted=True, known_node_files=known_files)
+            for r in deleted_rels
+        )
+    if not relevant:
+        return None
+
+    out_existing = (repo_res / DEFAULT_OUT_REL / "ui-map.json").is_file()
+    topo = extract_ui_topology(repo_res)
+    counts = topo.get("counts") or {}
+    total_nodes = int(counts.get("screens", 0)) + int(counts.get("overlays", 0)) + int(counts.get("components", 0))
+    if total_nodes == 0 and not out_existing:
+        return None
+    return cmd_sync(repo_res, graph_only=True, _precomputed_topo=topo, progress=False)
 
 
 def cmd_sync(
@@ -488,7 +740,12 @@ def cmd_sync(
     graph_only: bool = False,
     full: bool = False,
     modes_tier: str | None = None,
+    _precomputed_topo: dict[str, Any] | None = None,
+    progress: bool = False,
 ) -> dict[str, Any]:
+    t_sync_start = time.monotonic()
+    _emit_progress("[UI-MAP 1/4] Scanning UI topology (Compose + XML)...", enabled=progress)
+    _ensure_initialized_for_sync(repo, graph_only=graph_only)
     cfg = _load_config(repo)
     out_dir = _out_dir(repo, cfg)
     images_dir = out_dir / "images"
@@ -499,7 +756,14 @@ def cmd_sync(
     prev_cache = _load_sync_cache(out_dir)
     prev_capture_hashes: dict[str, str] = prev_cache.get("capture_hashes") if isinstance(prev_cache.get("capture_hashes"), dict) else {}
 
-    topo = extract_ui_topology(repo)
+    topo = _precomputed_topo if _precomputed_topo is not None else extract_ui_topology(repo)
+    tc = topo.get("counts") or {}
+    _emit_progress(
+        f"[UI-MAP 1/4] Topology ready ({time.monotonic() - t_sync_start:.1f}s): "
+        f"{tc.get('screens', 0)} screens, {tc.get('overlays', 0)} overlays, "
+        f"{tc.get('components', 0)} components, {tc.get('previews', 0)} previews, {tc.get('xml_layouts', 0)} XML layouts",
+        enabled=progress,
+    )
     diff = _compute_diff(topo, prev_cache)
     active_modes = _resolve_active_modes(cfg, modes_tier)
 
@@ -527,18 +791,24 @@ def cmd_sync(
         node["bounds_issues"] = []
         node["card_file"] = card_filename(nid, node["name"])
 
-    # Determine targeted previews for Roborazzi capture
+    # Determine targeted previews (Compose) & XML layouts for Roborazzi capture
     impacted_ids = sorted(added_set | mod_direct_set | mod_dep_set)
     filter_fqns: list[str] = []
+    xml_targets: list[tuple[str, str, str]] = []
     target_ids = sorted(nodes.keys()) if full else impacted_ids
     for nid in target_ids:
         for pv in nodes[nid].get("previews") or []:
             if pv.get("fqn"):
                 filter_fqns.append(pv["fqn"])
+        xml_lname = str(nodes[nid].get("xml_layout") or "").strip()
+        if xml_lname:
+            kind = nodes[nid].get("kind")
+            bucket = "overlays" if kind == "OVERLAY" else ("screens" if kind == "SCREEN" else "components")
+            xml_targets.append((nid, xml_lname, bucket))
 
     roborazzi_run: dict[str, Any] = {"ran": False, "reason": "graph_only"}
     if not graph_only:
-        if full or filter_fqns:
+        if full or filter_fqns or xml_targets:
             roborazzi_run = _run_targeted_roborazzi(
                 repo,
                 cfg,
@@ -546,9 +816,14 @@ def cmd_sync(
                 [] if full else filter_fqns,
                 active_modes,
                 modes_tier=modes_tier,
+                xml_targets=xml_targets,
+                skip_compose=bool(not full and not filter_fqns and xml_targets),
+                progress=progress,
             )
         else:
             roborazzi_run = {"ran": False, "reason": "no_impacted_previews"}
+
+    _emit_progress("[UI-MAP 3/4] Ingesting PNGs, checking bounds & pruning orphans...", enabled=progress)
 
     # Ingest existing/fresh PNGs + .meta.json + .uitree.json and prune orphans!
     pruned_files: list[str] = []
@@ -566,6 +841,10 @@ def cmd_sync(
     for png_path in sorted(images_dir.rglob("*.png")):
         if png_path.is_symlink() or not png_path.is_file():
             continue
+        # Remove Roborazzi debug sidecars (*.annotated.png / *_compare.png / *_actual.png) so they never duplicate real screenshots
+        if png_path.name.endswith((".annotated.png", "_compare.png", "_actual.png")):
+            _safe_unlink_under(png_path, out_dir)
+            continue
         meta_path = png_path.with_suffix(".meta.json")
         meta: dict[str, Any] = {}
         if meta_path.is_file():
@@ -575,6 +854,11 @@ def cmd_sync(
                     meta = loaded
             except (OSError, ValueError, ValidationError):
                 pass
+        if str(meta.get("capture_mode") or "") == "error" or str(meta.get("error") or "").strip():
+            # Stale PNG left behind from a previous run when the latest capture failed -> delete PNG, keep error meta!
+            if _safe_unlink_under(png_path, out_dir):
+                pruned_files.append(png_path.relative_to(out_dir).as_posix())
+            continue
 
         matched_nid, state_name, mode_id = _match_capture_to_node(png_path, meta, nodes)
         uitree_candidates = [
@@ -759,10 +1043,17 @@ def cmd_sync(
         ],
     }
 
+    _emit_progress("[UI-MAP 4/4] Rendering UI_MAP.md, cards/, and interactive ui-map.html...", enabled=progress)
     atomic_write_json(out_dir / "ui-map.json", map_doc)
     atomic_write_json(out_dir / "last-sync-delta.json", delta_doc)
     atomic_write_text(out_dir / "UI_MAP.md", render_ui_map_markdown(map_doc))
     atomic_write_text(out_dir / "ui-map.html", render_interactive_html(map_doc))
+    _emit_progress(
+        f"[UI-MAP DONE] {counts.get('screens', 0)} screens, {counts.get('overlays', 0)} overlays, "
+        f"{counts.get('components', 0)} comps, {counts.get('captures', 0)} PNGs, "
+        f"{counts.get('capture_errors', 0)} capture errors in {time.monotonic() - t_sync_start:.1f}s",
+        enabled=progress,
+    )
 
     capture_failed = bool(roborazzi_run.get("ran") and not roborazzi_run.get("ok"))
     prev_nodes_cache = prev_cache.get("nodes") if isinstance(prev_cache.get("nodes"), dict) else {}
@@ -937,11 +1228,135 @@ def _find_shortest_nav_path(map_doc: dict[str, Any], src_query: str, dst_query: 
     return []
 
 
+def _score_node_query(node: dict[str, Any], query: str) -> int:
+    ql = query.strip().lower()
+    if not ql:
+        return 0
+    nid_l = str(node.get("id") or "").lower()
+    name_l = str(node.get("name") or "").lower()
+    if nid_l == ql or name_l == ql:
+        return 1000
+    if name_l.startswith(ql):
+        return 800
+    if ql in name_l:
+        return 600
+    route_l = str(node.get("route") or "").lower()
+    if route_l and ql in route_l:
+        return 450
+    xml_l = str(node.get("xml_layout") or "").lower()
+    if xml_l and ql in xml_l:
+        return 440
+    vms = " ".join(str(v) for v in (node.get("view_models") or [])).lower()
+    if vms and ql in vms:
+        return 350
+    fp_l = (str(node.get("module") or "") + " " + str(node.get("file_path") or "")).lower()
+    if ql in fp_l:
+        return 250
+    return 0
+
+
+def _ranked_nodes(
+    nodes: dict[str, dict[str, Any]],
+    query: str,
+    *,
+    kind_filter: str | None = None,
+    limit: int = 15,
+) -> list[dict[str, Any]]:
+    hits: list[tuple[int, str, dict[str, Any]]] = []
+    for n in nodes.values():
+        if kind_filter and n.get("kind") != kind_filter:
+            continue
+        sc = _score_node_query(n, query)
+        if sc > 0:
+            hits.append((sc, str(n.get("name") or ""), n))
+    hits.sort(key=lambda item: (-item[0], item[1]))
+    return [n for _, _, n in hits[:limit]]
+
+
+def _collect_node_links(map_doc: dict[str, Any], root_id: str, *, depth: int = 1) -> dict[str, Any]:
+    nodes = map_doc.get("nodes") or {}
+    edges = map_doc.get("edges") or []
+    root = nodes[root_id]
+    card = build_node_card(root, map_doc)
+
+    # Compute transitive (multi-hop) reachability and reverse blast radius when depth > 1
+    out_adj: dict[str, list[dict[str, Any]]] = {}
+    in_adj: dict[str, list[dict[str, Any]]] = {}
+    for e in edges:
+        out_adj.setdefault(e["source"], []).append(e)
+        in_adj.setdefault(e["target"], []).append(e)
+
+    def _bfs(adj: dict[str, list[dict[str, Any]]], key_field: str, allowed_kinds: set[str] | None, max_depth: int) -> list[dict[str, Any]]:
+        visited = {root_id}
+        q: deque[tuple[str, int]] = deque([(root_id, 0)])
+        out: list[dict[str, Any]] = []
+        while q:
+            cur, d = q.popleft()
+            if d >= max_depth:
+                continue
+            for edge in adj.get(cur, []):
+                if allowed_kinds and edge["kind"] not in allowed_kinds:
+                    continue
+                nxt = edge[key_field]
+                if nxt in visited or nxt not in nodes:
+                    continue
+                visited.add(nxt)
+                out.append({
+                    "id": nxt,
+                    "name": nodes[nxt]["name"],
+                    "kind": nodes[nxt]["kind"],
+                    "hop": d + 1,
+                    "via_kind": edge["kind"],
+                    "file_path": nodes[nxt].get("file_path", ""),
+                })
+                q.append((nxt, d + 1))
+        return out
+
+    clamped_depth = max(1, min(4, int(depth or 1)))
+    result: dict[str, Any] = {
+        "id": root_id,
+        "name": root["name"],
+        "kind": root["kind"],
+        "module": root.get("module", ":app"),
+        "file_path": root.get("file_path", ""),
+        "line": root.get("line", 1),
+        "route": root.get("route", ""),
+        "card_file": f"cards/{root.get('card_file', '')}",
+        "states": root.get("states", []),
+        "view_models": root.get("view_models", []),
+        "depth": clamped_depth,
+        "link_counts": {
+            "incoming_nav": len(card["incoming_routes"]),
+            "outgoing_nav": len(card["outgoing_routes"]),
+            "opens_overlays": len(card["opens_overlays"]),
+            "opened_by": len(card["opened_by"]),
+            "uses_components": len(card["used_components"]),
+            "used_by": len(card["used_by"]),
+        },
+        "incoming_routes": card["incoming_routes"],
+        "outgoing_routes": card["outgoing_routes"],
+        "opens_overlays": card["opens_overlays"],
+        "opened_by": card["opened_by"],
+        "used_components": card["used_components"],
+        "used_by": card["used_by"],
+        "captures": card["captures"],
+        "gaps": card["gaps"],
+    }
+    if clamped_depth > 1:
+        result["transitive_used_by"] = _bfs(in_adj, "source", {"USES_COMPONENT", "OPENS_OVERLAY"}, clamped_depth)
+        result["transitive_reachable_screens"] = _bfs(out_adj, "target", {"NAVIGATES_TO", "OPENS_OVERLAY"}, clamped_depth)
+        result["transitive_dependencies"] = _bfs(out_adj, "target", {"USES_COMPONENT"}, clamped_depth)
+    return result
+
+
 def cmd_query(
     repo: Path,
     *,
     screen: str | None = None,
     component: str | None = None,
+    find: str | None = None,
+    links: str | None = None,
+    depth: int = 1,
     changed: bool = False,
     gaps: bool = False,
     path_from: str | None = None,
@@ -954,6 +1369,7 @@ def cmd_query(
         return {"status": "NOT_INITIALIZED", "message": "Run `python .agents/harness.py ui-map sync` first."}
     map_doc = read_json(map_path)
     nodes = map_doc.get("nodes") or {}
+    edges = map_doc.get("edges") or []
 
     if changed:
         return cmd_diff(repo)
@@ -963,16 +1379,52 @@ def cmd_query(
         path = _find_shortest_nav_path(map_doc, path_from, path_to)
         return {"status": "PASS", "from": path_from, "to": path_to, "hops": len(path), "path": path}
 
+    if links:
+        ranked = _ranked_nodes(nodes, links, limit=5)
+        if not ranked:
+            return {"status": "NOT_FOUND", "mode": "links", "query": links, "message": f"No screen, overlay, or component matched '{links}'."}
+        primary = _collect_node_links(map_doc, ranked[0]["id"], depth=depth)
+        others = [{"id": n["id"], "name": n["name"], "kind": n["kind"], "file_path": n.get("file_path", "")} for n in ranked[1:]]
+        return {"status": "PASS", "mode": "links", "query": links, "node": primary, "other_matches": others}
+
+    if find:
+        ranked = _ranked_nodes(nodes, find, limit=20)
+        out_counts: dict[str, dict[str, int]] = {}
+        in_counts: dict[str, dict[str, int]] = {}
+        for e in edges:
+            out_counts.setdefault(e["source"], {})[e["kind"]] = out_counts.setdefault(e["source"], {}).get(e["kind"], 0) + 1
+            in_counts.setdefault(e["target"], {})[e["kind"]] = in_counts.setdefault(e["target"], {}).get(e["kind"], 0) + 1
+        results = []
+        for n in ranked:
+            nid = n["id"]
+            oc = out_counts.get(nid, {})
+            ic = in_counts.get(nid, {})
+            results.append({
+                "id": nid,
+                "name": n["name"],
+                "kind": n["kind"],
+                "module": n.get("module", ":app"),
+                "file_path": n.get("file_path", ""),
+                "route": n.get("route", ""),
+                "card_file": f"cards/{n.get('card_file', '')}",
+                "states": n.get("states", []),
+                "captures": [c.get("png_repo_rel", "") for c in (n.get("captures") or []) if c.get("png_repo_rel")],
+                "link_counts": {
+                    "incoming_nav": ic.get("NAVIGATES_TO", 0),
+                    "outgoing_nav": oc.get("NAVIGATES_TO", 0),
+                    "opens_overlays": oc.get("OPENS_OVERLAY", 0),
+                    "opened_by": ic.get("OPENS_OVERLAY", 0),
+                    "uses_components": oc.get("USES_COMPONENT", 0),
+                    "used_by": ic.get("USES_COMPONENT", 0),
+                },
+            })
+        return {"status": "PASS" if results else "NOT_FOUND", "mode": "find", "query": find, "count": len(results), "results": results}
+
     target = (screen or component or "").strip()
     if target:
-        ql = target.lower()
-        matches = [
-            build_node_card(n, map_doc)
-            for n in nodes.values()
-            if (n["name"].lower() == ql or ql in n["name"].lower())
-            and (not component or n["kind"] == "COMPONENT")
-        ]
-        return {"status": "PASS" if matches else "NOT_FOUND", "query": target, "matches": matches[:10]}
+        ranked = _ranked_nodes(nodes, target, kind_filter="COMPONENT" if component else None, limit=10)
+        matches = [build_node_card(n, map_doc) for n in ranked]
+        return {"status": "PASS" if matches else "NOT_FOUND", "mode": "card", "query": target, "matches": matches}
 
     return {
         "status": "PASS",
@@ -1069,6 +1521,42 @@ def _print_human(action: str, payload: dict[str, Any]) -> None:
         print(f"  AI Index : {arts.get('markdown')}")
         print(f"  HTML Map : {arts.get('html')} (open with `ui-map open`)")
         return
+    if action == "query" and payload.get("mode") == "find":
+        hits = payload.get("results") or []
+        print(f"[UI-MAP FIND] '{payload.get('query', '')}' -> {len(hits)} match(es)")
+        for h in hits:
+            lc = h.get("link_counts") or {}
+            print(
+                f"  [{h['kind']}] {h['name']} ({h['module']}) — "
+                f"in-nav:{lc.get('incoming_nav', 0)} out-nav:{lc.get('outgoing_nav', 0)} "
+                f"popups:{lc.get('opens_overlays', 0)} comps:{lc.get('uses_components', 0)} "
+                f"used-by:{lc.get('used_by', 0) + lc.get('opened_by', 0)} | {h['file_path']}"
+            )
+        return
+    if action == "query" and payload.get("mode") == "links" and isinstance(payload.get("node"), dict):
+        nd = payload["node"]
+        print(f"[UI-MAP LINKS] [{nd['kind']}] {nd['name']} ({nd['file_path']}:{nd.get('line', 1)})")
+        if nd.get("route"):
+            print(f"  Route           : {nd['route']}")
+        if nd.get("states"):
+            print(f"  States          : {', '.join(nd['states'])}")
+        if nd.get("incoming_routes"):
+            print("  Incoming Nav    : " + ", ".join(r["from_name"] for r in nd["incoming_routes"]))
+        if nd.get("outgoing_routes"):
+            print("  Outgoing Nav    : " + ", ".join(r["to_name"] for r in nd["outgoing_routes"]))
+        if nd.get("opens_overlays"):
+            print("  Opens Overlays  : " + ", ".join(o["overlay_name"] for o in nd["opens_overlays"]))
+        if nd.get("opened_by"):
+            print("  Opened By       : " + ", ".join(o["parent_name"] for o in nd["opened_by"]))
+        if nd.get("used_components"):
+            print("  Uses Components : " + ", ".join(c["component_name"] for c in nd["used_components"]))
+        if nd.get("used_by"):
+            print("  Used By         : " + ", ".join(f"{u['user_name']} ({u['user_kind']})" for u in nd["used_by"]))
+        if nd.get("transitive_used_by"):
+            print(f"  Transitive Blast (depth {nd.get('depth', 2)}): " + ", ".join(f"{x['name']}[h{x['hop']}]" for x in nd["transitive_used_by"][:20]))
+        if nd.get("captures"):
+            print("  Captures        : " + ", ".join(c.get("png_repo_rel", "") for c in nd["captures"][:6]))
+        return
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
@@ -1088,6 +1576,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="status: exit 1 when map is stale or missing")
     parser.add_argument("--screen", help="query: inspect a specific screen or overlay by name")
     parser.add_argument("--component", help="query: inspect a reusable component and its blast radius")
+    parser.add_argument("--find", help="query: ranked search across all screens, overlays, components, routes, and ViewModels")
+    parser.add_argument("--links", help="query: show every incoming/outgoing link, overlay, component, and blast radius for a node")
+    parser.add_argument("--depth", type=int, default=1, help="query --links: traversal depth 1..4 for transitive blast radius (default 1)")
     parser.add_argument("--changed", action="store_true", help="query: alias for diff")
     parser.add_argument("--gaps", action="store_true", help="query: list MISSING_PREVIEW / MISSING_STATE_PREVIEW gaps")
     parser.add_argument("--path-from", help="query: shortest navigation path start screen")
@@ -1103,7 +1594,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "init":
             res = cmd_init(repo, config_only=args.config_only, force=args.force, module=args.module)
         elif args.action == "sync":
-            res = cmd_sync(repo, graph_only=args.graph_only, full=args.full, modes_tier=args.modes)
+            res = cmd_sync(repo, graph_only=args.graph_only, full=args.full, modes_tier=args.modes, progress=True)
         elif args.action == "diff":
             res = cmd_diff(repo, pixel_changed_only=args.pixel_changed_only, montage=args.montage)
         elif args.action == "status":
@@ -1113,6 +1604,9 @@ def main(argv: list[str] | None = None) -> int:
                 repo,
                 screen=args.screen,
                 component=args.component,
+                find=args.find,
+                links=args.links,
+                depth=args.depth,
                 changed=args.changed,
                 gaps=args.gaps,
                 path_from=args.path_from,

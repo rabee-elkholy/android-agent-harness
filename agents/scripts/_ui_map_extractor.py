@@ -105,6 +105,20 @@ _PREVIEW_PARAM_RE = re.compile(
 _CLASS_HOST_RE = re.compile(
     r"\bclass\s+([A-Za-z0-9_]+)\b[^{;\n]*:\s*([^\n{=]+)",
 )
+_JAVA_CLASS_HOST_RE = re.compile(
+    r"\bclass\s+([A-Za-z0-9_]+)\b[^{;\n]*\bextends\s+([A-Za-z0-9_.<>]+)",
+)
+_XML_LAYOUT_REF_RE = re.compile(r"\bR\.layout\.([a-z][a-z0-9_]*)\b")
+_VIEW_BINDING_RE = re.compile(r"\b((?:Activity|Fragment|Dialog|BottomSheet|Layout|Item|View|Include)[A-Z][A-Za-z0-9_]*)Binding\b")
+_INTENT_TARGET_RE = re.compile(r"\bIntent\s*\([^)\n]{0,120}\b([A-Z][A-Za-z0-9_]*Activity)(?:::class(?:\.java)?|\.class)\b")
+_DIALOG_SHOW_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:DialogFragment|BottomSheetDialogFragment|Dialog|Sheet))\s*\([^)\n]{0,80}\)\s*\.show\s*\(")
+_XML_STRING_REF_RE = re.compile(r"@string/([A-Za-z0-9_]+)")
+_XML_LAYOUT_ATTR_RE = re.compile(r"@layout/([a-z][a-z0-9_]*)")
+_XML_SCROLLABLE_TAGS = frozenset({"ScrollView", "NestedScrollView", "RecyclerView", "ListView", "ViewPager2"})
+_XML_STANDARD_PREFIXES = (
+    "android.", "androidx.", "com.google.", "com.airbnb.", "com.facebook.",
+    "io.", "org.", "kotlin.", "kotlinx.", "java.", "javax.",
+)
 _SEALED_STATE_RE = re.compile(
     r"\bsealed\s+(?:interface|class)\s+([A-Za-z0-9_]*(?:UiState|ViewState|State))\b",
 )
@@ -249,10 +263,12 @@ def _extract_func_signature_and_body(text: str, open_paren_idx: int) -> tuple[st
     return params, "", close_paren
 
 
-def _walk_repo_ui_files(repo: Path) -> tuple[list[Path], list[Path], bool]:
-    """Single-pass pruned os.walk collecting non-test .kt files, XML nav graphs, and RTL marker (~50x faster than rglob)."""
+def _walk_repo_ui_files(repo: Path) -> tuple[list[Path], list[Path], list[Path], list[Path], bool]:
+    """Single-pass pruned os.walk collecting non-test .kt/.java files, XML nav/layout graphs, and RTL marker."""
     kt_files: list[Path] = []
+    java_files: list[Path] = []
     nav_xmls: list[Path] = []
+    layout_xmls: list[Path] = []
     has_rtl = False
     repo_str = str(repo)
 
@@ -275,28 +291,36 @@ def _walk_repo_ui_files(repo: Path) -> tuple[list[Path], list[Path], bool]:
             if any(f.endswith(".xml") for f in files):
                 has_rtl = True
 
-        is_nav_dir = root_name == "navigation" and os.path.basename(os.path.dirname(root)).lower() == "res"
+        parent_name = os.path.basename(os.path.dirname(root)).lower()
+        is_nav_dir = root_name == "navigation" and parent_name == "res"
+        is_layout_dir = (root_name == "layout" or root_name.startswith("layout-")) and parent_name == "res"
         for fname in files:
             if fname.endswith(".kt"):
                 kt_files.append(Path(root) / fname)
+            elif fname.endswith(".java"):
+                java_files.append(Path(root) / fname)
             elif is_nav_dir and fname.endswith(".xml"):
                 nav_xmls.append(Path(root) / fname)
+            elif is_layout_dir and fname.endswith(".xml"):
+                layout_xmls.append(Path(root) / fname)
 
     kt_files.sort()
+    java_files.sort()
     nav_xmls.sort()
-    return kt_files, nav_xmls, has_rtl
+    layout_xmls.sort()
+    return kt_files, java_files, nav_xmls, layout_xmls, has_rtl
 
 
 def detect_rtl_support(repo: Path) -> bool:
     """Detect Arabic/RTL resources across Android `res/values-ar*` and KMP `composeResources/values-ar*`."""
-    _kts, _navs, has_rtl = _walk_repo_ui_files(Path(repo).resolve())
+    _kts, _javas, _navs, _layouts, has_rtl = _walk_repo_ui_files(Path(repo).resolve())
     return has_rtl
 
 
 def detect_theme_files(repo: Path) -> list[str]:
     """Locate Compose Theme / Color / Typography / Design System token files for visual dependency hashing."""
     repo = Path(repo).resolve()
-    kt_files, _navs, _rtl = _walk_repo_ui_files(repo)
+    kt_files, _javas, _navs, _layouts, _rtl = _walk_repo_ui_files(repo)
     hits: list[str] = []
     for path in kt_files:
         low = path.name.lower()
@@ -311,21 +335,33 @@ def detect_theme_files(repo: Path) -> list[str]:
 
 
 def detect_ui_packages(repo: Path) -> list[str]:
-    """Detect minimal root package prefixes containing `@Composable` or `@Preview` functions."""
+    """Detect minimal root package prefixes containing `@Composable`, `@Preview`, or Activity/Fragment hosts."""
     repo = Path(repo).resolve()
-    kt_files, _navs, _rtl = _walk_repo_ui_files(repo)
+    kt_files, java_files, _navs, _layouts, _rtl = _walk_repo_ui_files(repo)
     pkgs: set[str] = set()
     for path in kt_files:
         try:
             txt = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if "@Composable" not in txt and "@Preview" not in txt:
+        if "@Composable" not in txt and "@Preview" not in txt and "Activity" not in txt and "Fragment" not in txt:
             continue
         m = _PACKAGE_RE.search(txt)
         if m:
             parts = m.group(1).split(".")
             pkgs.add(".".join(parts[:3]) if len(parts) >= 3 else m.group(1))
+    if not pkgs:
+        for path in java_files:
+            try:
+                txt = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if "Activity" not in txt and "Fragment" not in txt:
+                continue
+            m = _PACKAGE_RE.search(txt)
+            if m:
+                parts = m.group(1).split(".")
+                pkgs.add(".".join(parts[:3]) if len(parts) >= 3 else m.group(1))
     return sorted(pkgs)
 
 
@@ -688,6 +724,112 @@ def _extract_overlay_call_trigger(body: str, overlay_name: str) -> str:
     return ""
 
 
+def _camel_to_snake(name: str) -> str:
+    s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
+
+
+def _classify_xml_layout(layout_name: str) -> str:
+    low = layout_name.lower()
+    if (
+        low.startswith(("dialog_", "bottom_sheet_", "sheet_", "popup_", "modal_", "overlay_", "drawer_"))
+        or low.endswith(("_dialog", "_sheet", "_bottom_sheet", "_popup", "_modal"))
+    ):
+        return "OVERLAY"
+    if (
+        low.startswith(("activity_", "fragment_", "screen_", "page_"))
+        or low.endswith(("_activity", "_fragment", "_screen", "_page"))
+    ):
+        return "SCREEN"
+    return "COMPONENT"
+
+
+def _parse_xml_layouts(
+    repo: Path,
+    layout_files: list[Path],
+    file_hashes: dict[str, str],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Parse `res/layout*/*.xml` into deduplicated per-(module, layout_name) metadata records."""
+    grouped: dict[tuple[str, str], list[Path]] = {}
+    for lf in layout_files:
+        rel = lf.relative_to(repo).as_posix()
+        mod = _module_for_rel(rel)
+        grouped.setdefault((mod, lf.stem), []).append(lf)
+
+    records: dict[tuple[str, str], dict[str, Any]] = {}
+    for (mod, layout_name), paths in sorted(grouped.items()):
+        # Prefer base `res/layout/<name>.xml` over qualifier variants (`res/layout-land/...`)
+        paths_sorted = sorted(paths, key=lambda p: (0 if p.parent.name.lower() == "layout" else 1, p.as_posix()))
+        primary = paths_sorted[0]
+        primary_rel = primary.relative_to(repo).as_posix()
+        variant_rels: list[str] = []
+        includes: set[str] = set()
+        hosted_fragments: set[str] = set()
+        custom_views: set[str] = set()
+        string_refs: set[str] = set()
+        tools_context = ""
+        has_compose_view = False
+        is_scrollable = False
+        is_merge_root = False
+
+        for p in paths_sorted:
+            rel = p.relative_to(repo).as_posix()
+            variant_rels.append(rel)
+            try:
+                raw_bytes = p.read_bytes()
+            except OSError:
+                continue
+            file_hashes[rel] = _sha256_bytes(raw_bytes)
+            raw_txt = raw_bytes.decode("utf-8", errors="ignore")
+            string_refs.update(_XML_STRING_REF_RE.findall(raw_txt))
+            try:
+                root = ET.fromstring(raw_txt)
+            except ET.ParseError:
+                continue
+            root_tag = root.tag.split("}")[-1]
+            if root_tag == "merge":
+                is_merge_root = True
+            for elem in root.iter():
+                tag = elem.tag.split("}")[-1]
+                if tag in _XML_SCROLLABLE_TAGS or tag.endswith(("ScrollView", "RecyclerView")):
+                    is_scrollable = True
+                if tag == "androidx.compose.ui.platform.ComposeView":
+                    has_compose_view = True
+                elif tag == "include":
+                    inc_raw = next((v for k, v in elem.attrib.items() if k == "layout" or k.endswith("}layout")), "")
+                    inc_m = _XML_LAYOUT_ATTR_RE.search(inc_raw)
+                    if inc_m:
+                        includes.add(inc_m.group(1))
+                elif tag in ("fragment", "androidx.fragment.app.FragmentContainerView"):
+                    fname = next((v for k, v in elem.attrib.items() if k.endswith("}name") or k == "name"), "")
+                    if fname:
+                        hosted_fragments.add(fname.split(".")[-1])
+                elif "." in tag and not tag.startswith(_XML_STANDARD_PREFIXES):
+                    custom_views.add(tag)
+
+                if not tools_context:
+                    ctx = next((v for k, v in elem.attrib.items() if k.endswith("}context")), "")
+                    if ctx:
+                        tools_context = ctx.strip().split(".")[-1]
+
+        records[(mod, layout_name)] = {
+            "layout_name": layout_name,
+            "module": mod,
+            "file_path": primary_rel,
+            "variant_files": variant_rels,
+            "kind": _classify_xml_layout(layout_name),
+            "includes": sorted(includes),
+            "hosted_fragments": sorted(hosted_fragments),
+            "custom_views": sorted(custom_views),
+            "string_refs": sorted(string_refs),
+            "tools_context": tools_context,
+            "has_compose_view": has_compose_view,
+            "is_scrollable": is_scrollable,
+            "is_merge_root": is_merge_root,
+        }
+    return records
+
+
 def _parse_xml_nav_graphs(repo: Path, nav_files: list[Path] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parse res/navigation/*.xml into fallback screen nodes and NAVIGATES_TO edges."""
     xml_screens: list[dict[str, Any]] = []
@@ -709,6 +851,8 @@ def _parse_xml_nav_graphs(repo: Path, nav_files: list[Path] | None = None) -> tu
                 continue
             raw_id = next((v for k, v in elem.attrib.items() if k.endswith("}id") or k == "id"), "")
             raw_name = next((v for k, v in elem.attrib.items() if k.endswith("}name") or k == "name"), "")
+            raw_layout = next((v for k, v in elem.attrib.items() if k.endswith("}layout")), "")
+            layout_m = _XML_LAYOUT_ATTR_RE.search(raw_layout)
             dest_id = raw_id.split("/")[-1] if "/" in raw_id else raw_id
             short_name = raw_name.split(".")[-1] if "." in raw_name else (dest_id or "XmlDestination")
             if dest_id:
@@ -719,6 +863,7 @@ def _parse_xml_nav_graphs(repo: Path, nav_files: list[Path] | None = None) -> tu
                 "file_path": rel,
                 "module": _module_for_rel(rel),
                 "xml_nav": True,
+                "xml_layout": layout_m.group(1) if layout_m else "",
             })
         for elem in root.iter():
             tag = elem.tag.split("}")[-1]
@@ -747,20 +892,76 @@ def _parse_xml_nav_graphs(repo: Path, nav_files: list[Path] | None = None) -> tu
 
 
 def extract_ui_topology(repo: Path) -> dict[str, Any]:
-    """Scan an Android/KMP repository and return the complete static UI neural topology."""
+    """Scan an Android/KMP repository (Compose + XML Views) and return the static UI neural topology."""
     repo = Path(repo).resolve()
-    kt_files, nav_xml_files, has_rtl = _walk_repo_ui_files(repo)
+    kt_files, java_files, nav_xml_files, layout_xml_files, has_rtl = _walk_repo_ui_files(repo)
     theme_files_set: set[str] = set()
     ui_packages_set: set[str] = set()
     file_hashes: dict[str, str] = {}
 
-    # Pass 1: Collect all @Composable declarations, @Preview declarations, state types, and file texts.
+    # Pass 0: Parse res/layout*/*.xml files (screens, dialogs/sheets, includes, custom views, tools:context)
+    xml_layouts = _parse_xml_layouts(repo, layout_xml_files, file_hashes)
+    xml_layout_by_name: dict[str, list[tuple[str, str]]] = {}
+    for lkey in xml_layouts:
+        xml_layout_by_name.setdefault(lkey[1], []).append(lkey)
+
+    # Pass 1: Collect all @Composable declarations, @Preview declarations, XML/Activity/Fragment hosts, and state types.
     composables: dict[str, dict[str, Any]] = {}  # id -> record
     name_to_ids: dict[str, list[str]] = {}
     previews: list[dict[str, Any]] = []
     state_types: dict[str, dict[str, Any]] = {}
     file_texts: dict[str, tuple[str, str, str, str, list[str]]] = {}  # rel -> (raw, clean, pkg, mod, imports)
     nav_host_files: list[str] = []
+
+    # Collect Java Activity/Fragment/DialogFragment/CustomView hosts for legacy/hybrid XML Android projects
+    for jpath in java_files:
+        jrel = jpath.relative_to(repo).as_posix()
+        try:
+            jraw = jpath.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if not any(k in jraw for k in ("Activity", "Fragment", "View", "R.layout.")):
+            continue
+        file_hashes[jrel] = _sha256_bytes(jraw.encode("utf-8"))
+        jpkg_m = _PACKAGE_RE.search(jraw)
+        jpkg = jpkg_m.group(1) if jpkg_m else ""
+        jmod = _module_for_rel(jrel)
+        jclean = strip_comments_and_strings(jraw)
+        jimports = _IMPORT_RE.findall(jraw)
+        file_texts[jrel] = (jraw, jclean, jpkg, jmod, jimports)
+        for jm in _JAVA_CLASS_HOST_RE.finditer(jclean):
+            cls_name = jm.group(1)
+            sup_short = jm.group(2).split(".")[-1].split("<")[0]
+            if cls_name.endswith(_NON_NODE_SUFFIXES):
+                continue
+            if sup_short in ("ComponentActivity", "AppCompatActivity", "FragmentActivity", "Activity", "Fragment", "DialogFragment", "BottomSheetDialogFragment"):
+                kind = "OVERLAY" if sup_short in ("DialogFragment", "BottomSheetDialogFragment") else "SCREEN"
+            elif sup_short in ("View", "ViewGroup", "FrameLayout", "LinearLayout", "ConstraintLayout", "RelativeLayout", "MaterialCardView"):
+                kind = "COMPONENT"
+            else:
+                continue
+            node_id = f"{jpkg}.{cls_name}" if jpkg else cls_name
+            if node_id not in composables:
+                line_no = jraw[: jm.start()].count("\n") + 1
+                composables[node_id] = {
+                    "id": node_id,
+                    "name": cls_name,
+                    "kind": kind,
+                    "file_path": jrel,
+                    "line": line_no,
+                    "module": jmod,
+                    "package": jpkg,
+                    "params": "",
+                    "body": jraw,
+                    "string_refs": sorted(set(_STRING_REF_RE.findall(jraw))),
+                    "view_models": sorted(set(_VM_BIND_RE.findall(jclean))),
+                    "is_host_class": True,
+                    "ui_framework": "xml",
+                }
+                name_to_ids.setdefault(cls_name, []).append(node_id)
+                if jpkg:
+                    jparts = jpkg.split(".")
+                    ui_packages_set.add(".".join(jparts[:3]) if len(jparts) >= 3 else jpkg)
 
     for path in kt_files:
         rel = path.relative_to(repo).as_posix()
@@ -794,18 +995,24 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         if "State" in raw:
             state_types.update(_extract_state_types(clean, raw, rel, pkg))
 
-        # Activity / Fragment / Voyager Screen class hosts
-        if any(k in raw for k in ("Activity", "Fragment", ": Screen", "ScreenModel")):
+        # Activity / Fragment / Voyager Screen / Custom View class hosts
+        if any(k in raw for k in ("Activity", "Fragment", ": Screen", "ScreenModel", "View(", "Layout(")):
             for cm in _CLASS_HOST_RE.finditer(clean):
                 cls_name = cm.group(1)
                 supers = cm.group(2)
                 if cls_name.endswith(_NON_NODE_SUFFIXES):
                     continue
                 is_voyager = bool(re.search(r"\bScreen\b", supers))
-                is_host = bool(re.search(r"\b(?:ComponentActivity|AppCompatActivity|FragmentActivity|Fragment|DialogFragment|BottomSheetDialogFragment)\b", supers))
-                if not is_host and not is_voyager:
+                is_host = bool(re.search(r"\b(?:ComponentActivity|AppCompatActivity|FragmentActivity|Activity|Fragment|DialogFragment|BottomSheetDialogFragment)\b", supers))
+                is_custom_view = bool(re.search(r"\b(?:View|ViewGroup|FrameLayout|LinearLayout|ConstraintLayout|RelativeLayout|MaterialCardView)\b", supers))
+                if not is_host and not is_voyager and not is_custom_view:
                     continue
-                kind = "OVERLAY" if ("DialogFragment" in supers or "BottomSheetDialogFragment" in supers) else "SCREEN"
+                if is_host:
+                    kind = "OVERLAY" if ("DialogFragment" in supers or "BottomSheetDialogFragment" in supers) else "SCREEN"
+                elif is_voyager:
+                    kind = "SCREEN"
+                else:
+                    kind = "COMPONENT"
                 node_id = f"{pkg}.{cls_name}" if pkg else cls_name
                 if node_id not in composables:
                     line_no = raw[: cm.start()].count("\n") + 1
@@ -822,6 +1029,7 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
                         "string_refs": sorted(set(_STRING_REF_RE.findall(raw))),
                         "view_models": sorted(set(_VM_BIND_RE.findall(clean))),
                         "is_host_class": True,
+                        "ui_framework": "compose" if (is_voyager or bool(re.search(r"\bsetContent\s*(?:\{|\()", raw))) else "xml",
                     }
                     name_to_ids.setdefault(cls_name, []).append(node_id)
 
@@ -1034,7 +1242,11 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
     # XML Navigation graphs fallback (using pre-walked list, zero extra glob)
     xml_screens, xml_edges = _parse_xml_nav_graphs(repo, nav_xml_files)
     for xs in xml_screens:
-        if not _resolve_symbol(xs["name"]):
+        existing_xid = _resolve_symbol(xs["name"])
+        if existing_xid:
+            if xs.get("xml_layout") and not composables[existing_xid].get("xml_layout"):
+                composables[existing_xid]["xml_layout"] = xs["xml_layout"]
+        else:
             xid = f"xml.{xs['name']}"
             composables[xid] = {
                 "id": xid,
@@ -1050,6 +1262,8 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
                 "view_models": [],
                 "is_host_class": True,
                 "xml_nav": True,
+                "xml_layout": xs.get("xml_layout", ""),
+                "ui_framework": "xml",
             }
             name_to_ids.setdefault(xs["name"], []).append(xid)
     for xe in xml_edges:
@@ -1058,9 +1272,152 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         if src_id and dst_id:
             _add_edge(src_id, dst_id, "NAVIGATES_TO", trigger=xe["trigger"], route=xe["route"])
 
-    # Pass 3: Extract OPENS_OVERLAY and USES_COMPONENT edges from Screen & Overlay bodies.
+    # Pass 2.5: Bind `res/layout*/*.xml` to Activity/Fragment hosts or register standalone XML layout nodes
+    layout_key_to_node_id: dict[tuple[str, str], str] = {}
+    folded_layout_keys: set[tuple[str, str]] = set()
+
+    def _pick_layout_key(layout_name: str, prefer_mod: str) -> tuple[str, str] | None:
+        cands = xml_layout_by_name.get(layout_name)
+        if not cands:
+            return None
+        for lk in cands:
+            if lk[0] == prefer_mod:
+                return lk
+        return cands[0]
+
+    # Bind layouts declared via R.layout.*, *Binding, or nav tools:layout onto Activity/Fragment host classes
+    for nid, rec in list(composables.items()):
+        if not rec.get("is_host_class"):
+            continue
+        body = rec.get("body") or ""
+        bound_layouts: list[str] = []
+        if rec.get("xml_layout"):
+            bound_layouts.append(str(rec["xml_layout"]))
+        for lm in _XML_LAYOUT_REF_RE.findall(body):
+            if lm not in bound_layouts:
+                bound_layouts.append(lm)
+        for bm in _VIEW_BINDING_RE.findall(body):
+            sn = _camel_to_snake(bm)
+            if sn in xml_layout_by_name and sn not in bound_layouts:
+                bound_layouts.append(sn)
+
+        # Intent(this, TargetActivity::class.java) & DialogFragment().show(...)
+        for target_act in _INTENT_TARGET_RE.findall(body):
+            dst_id = _resolve_symbol(target_act, prefer_pkg=rec["package"])
+            if dst_id and dst_id != nid:
+                _add_edge(nid, dst_id, "NAVIGATES_TO", trigger="startActivity", route=target_act)
+        for target_dlg in _DIALOG_SHOW_RE.findall(body):
+            dst_id = _resolve_symbol(target_dlg, prefer_pkg=rec["package"])
+            if dst_id and dst_id != nid:
+                _add_edge(nid, dst_id, "OPENS_OVERLAY", trigger="show")
+
+        if bound_layouts:
+            primary_key = _pick_layout_key(bound_layouts[0], rec["module"])
+            if primary_key and primary_key not in folded_layout_keys:
+                lrec = xml_layouts[primary_key]
+                folded_layout_keys.add(primary_key)
+                layout_key_to_node_id[primary_key] = nid
+                rec["xml_layout"] = lrec["layout_name"]
+                rec["xml_layout_file"] = lrec["file_path"]
+                rec["xml_includes"] = list(lrec["includes"])
+                rec["xml_custom_views"] = list(lrec["custom_views"])
+                rec["xml_hosted_fragments"] = list(lrec["hosted_fragments"])
+                rec["companion_files"] = sorted(set((rec.get("companion_files") or []) + lrec["variant_files"]))
+                rec["string_refs"] = sorted(set((rec.get("string_refs") or []) + lrec["string_refs"]))
+                has_compose_in_host = bool(re.search(r"\bsetContent\s*(?:\{|\()", body)) or lrec["has_compose_view"] or ("@Composable" in body)
+                rec["ui_framework"] = "hybrid" if has_compose_in_host else "xml"
+            for extra_lname in bound_layouts[1:]:
+                ekey = _pick_layout_key(extra_lname, rec["module"])
+                if ekey:
+                    rec.setdefault("extra_xml_layouts", []).append(ekey)
+
+    # Also bind layouts whose `tools:context=".SomeActivity"` points to a host class without explicit layout
+    for lkey, lrec in sorted(xml_layouts.items()):
+        if lkey in folded_layout_keys or not lrec.get("tools_context"):
+            continue
+        host_id = _resolve_symbol(lrec["tools_context"])
+        if host_id and composables[host_id].get("is_host_class") and not composables[host_id].get("xml_layout"):
+            hrec = composables[host_id]
+            folded_layout_keys.add(lkey)
+            layout_key_to_node_id[lkey] = host_id
+            hrec["xml_layout"] = lrec["layout_name"]
+            hrec["xml_layout_file"] = lrec["file_path"]
+            hrec["xml_includes"] = list(lrec["includes"])
+            hrec["xml_custom_views"] = list(lrec["custom_views"])
+            hrec["xml_hosted_fragments"] = list(lrec["hosted_fragments"])
+            hrec["companion_files"] = sorted(set((hrec.get("companion_files") or []) + lrec["variant_files"]))
+            hrec["string_refs"] = sorted(set((hrec.get("string_refs") or []) + lrec["string_refs"]))
+            has_compose_in_host = bool(re.search(r"\bsetContent\s*(?:\{|\()", hrec.get("body") or "")) or lrec["has_compose_view"]
+            hrec["ui_framework"] = "hybrid" if has_compose_in_host else "xml"
+
+    # Register all remaining standalone XML layouts (`item_*`, `view_*`, pure XML screens/dialogs, `<include>` partials)
+    for lkey, lrec in sorted(xml_layouts.items()):
+        if lkey in folded_layout_keys:
+            continue
+        mod, lname = lkey
+        multi_mod = len(xml_layout_by_name.get(lname, [])) > 1
+        mod_slug = slugify(mod, 24) if multi_mod else ""
+        nid = f"xml.layout.{mod_slug}.{lname}" if mod_slug else f"xml.layout.{lname}"
+        layout_key_to_node_id[lkey] = nid
+        composables[nid] = {
+            "id": nid,
+            "name": lname,
+            "kind": lrec["kind"],
+            "file_path": lrec["file_path"],
+            "line": 1,
+            "module": mod,
+            "package": "xml.layout",
+            "params": "",
+            "body": "",
+            "string_refs": lrec["string_refs"],
+            "view_models": [],
+            "companion_files": list(lrec["variant_files"]),
+            "xml_layout": lname,
+            "xml_layout_file": lrec["file_path"],
+            "xml_includes": list(lrec["includes"]),
+            "xml_custom_views": list(lrec["custom_views"]),
+            "xml_hosted_fragments": list(lrec["hosted_fragments"]),
+            "ui_framework": "hybrid" if lrec["has_compose_view"] else "xml",
+        }
+        name_to_ids.setdefault(lname, []).append(nid)
+
+    # Pass 3: Extract OPENS_OVERLAY and USES_COMPONENT edges from Screen & Overlay bodies (Compose + XML).
     used_component_ids: set[str] = set()
     inline_overlay_nodes: dict[str, dict[str, Any]] = {}
+
+    # Wire XML `<include>`, `<FragmentContainerView>`, extra bound layouts, and Custom Views
+    for node_id, rec in list(composables.items()):
+        for inc_name in rec.get("xml_includes") or []:
+            inc_key = _pick_layout_key(inc_name, rec["module"])
+            if inc_key and inc_key in layout_key_to_node_id:
+                dst_id = layout_key_to_node_id[inc_key]
+                if dst_id != node_id:
+                    if composables[dst_id]["kind"] == "COMPONENT":
+                        used_component_ids.add(dst_id)
+                        _add_edge(node_id, dst_id, "USES_COMPONENT", extra={"count": 1, "shared": True})
+                    elif composables[dst_id]["kind"] == "OVERLAY":
+                        _add_edge(node_id, dst_id, "OPENS_OVERLAY", trigger="include")
+                    else:
+                        _add_edge(node_id, dst_id, "USES_COMPONENT", extra={"count": 1, "shared": False})
+        for ekey in rec.get("extra_xml_layouts") or []:
+            if ekey in layout_key_to_node_id:
+                dst_id = layout_key_to_node_id[ekey]
+                if dst_id != node_id:
+                    if composables[dst_id]["kind"] == "OVERLAY":
+                        _add_edge(node_id, dst_id, "OPENS_OVERLAY", trigger="inflate")
+                    else:
+                        used_component_ids.add(dst_id)
+                        _add_edge(node_id, dst_id, "USES_COMPONENT", extra={"count": 1, "shared": False})
+        for frag_name in rec.get("xml_hosted_fragments") or []:
+            frag_id = _resolve_symbol(frag_name, prefer_pkg=rec["package"])
+            if frag_id and frag_id != node_id:
+                _add_edge(node_id, frag_id, "NAVIGATES_TO", trigger="FragmentContainerView", route=frag_name)
+        for cv_fqn in rec.get("xml_custom_views") or []:
+            cv_short = cv_fqn.split(".")[-1]
+            cv_id = cv_fqn if cv_fqn in composables else _resolve_symbol(cv_short, prefer_pkg=rec["package"])
+            if cv_id and cv_id != node_id:
+                used_component_ids.add(cv_id)
+                _add_edge(node_id, cv_id, "USES_COMPONENT", extra={"count": 1, "shared": True})
 
     for node_id, rec in list(composables.items()):
         if rec["kind"] not in ("SCREEN", "OVERLAY"):
@@ -1176,12 +1533,17 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         if target_id:
             preview_targets.setdefault(target_id, []).append(pv_entry)
 
-    # Keep all SCREENS, OVERLAYS, and non-folded COMPONENTS that are either used by a screen/overlay OR have a @Preview.
+    # Keep all SCREENS, OVERLAYS, standalone XML layouts, and non-folded COMPONENTS that are used OR have a @Preview.
     kept_ids: set[str] = set()
     for nid, rec in composables.items():
         if nid in companion_to_parent:
             continue
-        if rec["kind"] in ("SCREEN", "OVERLAY") or nid in used_component_ids or nid in preview_component_ids:
+        if (
+            rec["kind"] in ("SCREEN", "OVERLAY")
+            or nid in used_component_ids
+            or nid in preview_component_ids
+            or bool(rec.get("xml_layout"))
+        ):
             kept_ids.add(nid)
 
     # Filter edges to kept nodes only
@@ -1224,9 +1586,9 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         if not node_states:
             node_states = ["Default"]
 
-        # Coverage gaps
+        # Coverage gaps (XML layouts are directly inflatable by Roborazzi without needing a Compose @Preview!)
         node_gaps: list[dict[str, Any]] = []
-        if not mapped_previews and not rec.get("inline"):
+        if not mapped_previews and not rec.get("inline") and not rec.get("xml_layout"):
             gap = {
                 "code": "MISSING_PREVIEW",
                 "severity": "high" if rec["kind"] == "SCREEN" else ("medium" if rec["kind"] == "OVERLAY" else "low"),
@@ -1269,9 +1631,13 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         dep_files: set[str] = set(theme_files)
         for edge in outgoing_by_src.get(nid, []):
             if edge["kind"] in ("USES_COMPONENT", "OPENS_OVERLAY"):
-                dep_fp = composables.get(edge["target"], {}).get("file_path", "")
+                trec = composables.get(edge["target"], {})
+                dep_fp = trec.get("file_path", "")
                 if dep_fp and dep_fp not in own_files:
                     dep_files.add(dep_fp)
+                for cf in trec.get("companion_files") or []:
+                    if cf and cf not in own_files:
+                        dep_files.add(cf)
         for st_name in state_type_names:
             sfp = state_types[st_name].get("file_path", "")
             if sfp and sfp not in own_files:
@@ -1293,6 +1659,9 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
             "overlay_type": rec.get("overlay_type", ""),
             "parent_screen_id": rec.get("parent_screen_id", ""),
             "xml_nav": bool(rec.get("xml_nav", False)),
+            "xml_layout": rec.get("xml_layout", ""),
+            "xml_layout_file": rec.get("xml_layout_file", ""),
+            "ui_framework": rec.get("ui_framework") or ("xml" if rec.get("xml_layout") else "compose"),
             "view_models": rec.get("view_models", []),
             "state_types": sorted(set(state_type_names)),
             "states": node_states,
@@ -1327,6 +1696,9 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
             "components": sum(1 for n in nodes.values() if n["kind"] == "COMPONENT"),
             "edges": len(edges),
             "previews": sum(len(n["previews"]) for n in nodes.values()),
+            "xml_layouts": sum(1 for n in nodes.values() if n.get("xml_layout")),
             "gaps": len(coverage_gaps),
         },
+        "has_compose": any(n.get("ui_framework") in ("compose", "hybrid") for n in nodes.values()),
+        "has_xml": any(bool(n.get("xml_layout")) or bool(n.get("xml_nav")) for n in nodes.values()),
     }

@@ -55,21 +55,193 @@ def build_default_config(
     }
 
 
-def render_full_height_capturer_kt(package_name: str) -> str:
-    """Render `UiMapFullHeightCapturer.kt` (Smart Hybrid scroll-stitch + multi-window overlay capture)."""
+def render_full_height_capturer_kt(package_name: str, *, include_compose: bool = True) -> str:
+    """Render `UiMapFullHeightCapturer.kt` (Compose scroll-stitch + overlay + XML full-height View capture)."""
+    if not include_compose:
+        return f"""package {package_name}.uimap
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Pure-XML Full-Height Roborazzi Capturer for Android Agent Harness UI Neural Map.
+ *
+ * - Inflates `res/layout/*.xml` (including `<merge>` roots) inside the mode-configured Activity.
+ * - Measures at true phone width (`EXACTLY`) and `UNSPECIFIED` height (capped at 24000px) so
+ *   scrollable XML layouts render at full unclipped height in a single pass.
+ */
+@OptIn(ExperimentalRoborazziApi::class)
+object UiMapFullHeightCapturer {{
+
+    data class CaptureRequest(
+        val outputPng: File,
+        val outputMetaJson: File,
+        val previewFqn: String = "",
+        val previewIndex: Int = 0,
+        val previewName: String = "",
+        val nodeId: String = "",
+        val xmlLayoutName: String = "",
+        val modeId: String,
+        val isOverlay: Boolean = false,
+        val isComponent: Boolean = false,
+        val maxScrollPages: Int = 12,
+        val settleMs: Long = 300L,
+    )
+
+    private fun resolveXmlThemeContext(activity: Activity): Context {{
+        val res = activity.resources
+        val pkg = activity.packageName
+        val appTheme = activity.applicationInfo.theme
+        val candidates = listOf(
+            "Theme.Material3.DayNight.NoActionBar",
+            "Theme.MaterialComponents.DayNight.NoActionBar",
+            "Theme.AppCompat.DayNight.NoActionBar",
+        )
+        val fallbackTheme = candidates.firstNotNullOfOrNull {{ name ->
+            val id = res.getIdentifier(name, "style", pkg)
+            if (id != 0) id else null
+        }} ?: 0
+        val base = if (appTheme != 0) ContextThemeWrapper(activity, appTheme) else activity
+        if (fallbackTheme != 0) {{
+            val checkAttr = res.getIdentifier("colorSurface", "attr", pkg)
+            val tv = android.util.TypedValue()
+            val hasMaterialAttr = checkAttr != 0 && base.theme.resolveAttribute(checkAttr, tv, true)
+            if (!hasMaterialAttr) {{
+                return ContextThemeWrapper(base, fallbackTheme)
+            }}
+        }}
+        return base
+    }}
+
+    fun captureXmlLayout(activity: Activity, layoutResId: Int, request: CaptureRequest) {{
+        request.outputPng.parentFile?.mkdirs()
+        val themedContext = resolveXmlThemeContext(activity)
+        val container = FrameLayout(themedContext)
+        val inflater = LayoutInflater.from(themedContext)
+        val inflated = runCatching {{
+            inflater.inflate(layoutResId, container, false).also {{ child ->
+                val lp = child.layoutParams ?: ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                if (lp.width == ViewGroup.LayoutParams.WRAP_CONTENT) {{
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                }}
+                container.addView(child, lp)
+            }}
+        }}.getOrElse {{
+            inflater.inflate(layoutResId, container, true)
+            container
+        }}
+        val dm = activity.resources.displayMetrics
+        val widthPx = dm.widthPixels.coerceAtLeast(360)
+        val minHeightPx = dm.heightPixels.coerceAtLeast(640)
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        container.measure(widthSpec, heightSpec)
+        val rawMeasuredH = container.measuredHeight.takeIf {{ it > 0 }} ?: inflated.measuredHeight.takeIf {{ it > 0 }} ?: minHeightPx
+        val minTargetH = if (!request.isComponent && !request.isOverlay) minHeightPx else 1
+        val finalH = maxOf(rawMeasuredH, minTargetH).coerceIn(1, 24000)
+        if (!request.isComponent && !request.isOverlay && container.childCount == 1) {{
+            container.getChildAt(0).layoutParams?.let {{ lp -> lp.height = finalH }}
+        }}
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(finalH, View.MeasureSpec.EXACTLY),
+        )
+        container.layout(0, 0, widthPx, finalH)
+        // Draw offscreen via Robolectric Native Graphics (Skia): avoids `isLaidOut` errors and
+        // prevents `onAttachedToWindow()` Lottie/Shimmer animators from hanging the Main Looper.
+        val bmp = Bitmap.createBitmap(widthPx, finalH, Bitmap.Config.ARGB_8888)
+        try {{
+            val canvas = Canvas(bmp)
+            val bgTv = android.util.TypedValue()
+            if (themedContext.theme.resolveAttribute(android.R.attr.colorBackground, bgTv, true) && bgTv.type in 28..31) {{
+                canvas.drawColor(bgTv.data)
+            }} else {{
+                canvas.drawColor(Color.WHITE)
+            }}
+            container.draw(canvas)
+            FileOutputStream(request.outputPng).use {{ out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }}
+        }} finally {{
+            if (!bmp.isRecycled) bmp.recycle()
+        }}
+        writeMeta(
+            request = request,
+            captureMode = "xml_full_height",
+            scrollPages = 1,
+            truncated = rawMeasuredH > 24000,
+            widthPx = widthPx,
+            heightPx = finalH,
+        )
+    }}
+
+    fun writeMeta(
+        request: CaptureRequest,
+        captureMode: String,
+        scrollPages: Int,
+        truncated: Boolean,
+        widthPx: Int = 0,
+        heightPx: Int = 0,
+        errorMessage: String = "",
+    ) {{
+        request.outputMetaJson.parentFile?.mkdirs()
+        val json = buildString {{
+            append("{{\\n")
+            append("  \\"preview_fqn\\": \\"${{escapeJson(request.previewFqn)}}\\",\\n")
+            append("  \\"preview_index\\": ${{request.previewIndex}},\\n")
+            append("  \\"preview_name\\": \\"${{escapeJson(request.previewName)}}\\",\\n")
+            append("  \\"node_id\\": \\"${{escapeJson(request.nodeId)}}\\",\\n")
+            append("  \\"xml_layout\\": \\"${{escapeJson(request.xmlLayoutName)}}\\",\\n")
+            append("  \\"mode_id\\": \\"${{escapeJson(request.modeId)}}\\",\\n")
+            append("  \\"capture_mode\\": \\"$captureMode\\",\\n")
+            append("  \\"scroll_pages\\": $scrollPages,\\n")
+            append("  \\"truncated_scroll\\": $truncated,\\n")
+            append("  \\"width_px\\": $widthPx,\\n")
+            append("  \\"height_px\\": $heightPx,\\n")
+            append("  \\"error\\": \\"${{escapeJson(errorMessage)}}\\"\\n")
+            append("}}\\n")
+        }}
+        request.outputMetaJson.writeText(json, Charsets.UTF_8)
+    }}
+
+    private fun escapeJson(raw: String): String =
+        raw.replace("\\\\", "\\\\\\\\").replace("\\"", "\\\\\\"")
+}}
+"""
     return f"""package {package_name}.uimap
 
+import android.app.Activity
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.ComposeTestRule
-import androidx.compose.ui.test.onAllNodes
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -100,15 +272,107 @@ object UiMapFullHeightCapturer {{
     data class CaptureRequest(
         val outputPng: File,
         val outputMetaJson: File,
-        val previewFqn: String,
+        val previewFqn: String = "",
         val previewIndex: Int = 0,
         val previewName: String = "",
+        val nodeId: String = "",
+        val xmlLayoutName: String = "",
         val modeId: String,
-        val isOverlay: Boolean,
-        val isComponent: Boolean,
+        val isOverlay: Boolean = false,
+        val isComponent: Boolean = false,
         val maxScrollPages: Int = 12,
         val settleMs: Long = 300L,
     )
+
+    private fun resolveXmlThemeContext(activity: Activity): Context {{
+        val res = activity.resources
+        val pkg = activity.packageName
+        val appTheme = activity.applicationInfo.theme
+        val candidates = listOf(
+            "Theme.Material3.DayNight.NoActionBar",
+            "Theme.MaterialComponents.DayNight.NoActionBar",
+            "Theme.AppCompat.DayNight.NoActionBar",
+        )
+        val fallbackTheme = candidates.firstNotNullOfOrNull {{ name ->
+            val id = res.getIdentifier(name, "style", pkg)
+            if (id != 0) id else null
+        }} ?: 0
+        val base = if (appTheme != 0) ContextThemeWrapper(activity, appTheme) else activity
+        if (fallbackTheme != 0) {{
+            val checkAttr = res.getIdentifier("colorSurface", "attr", pkg)
+            val tv = android.util.TypedValue()
+            val hasMaterialAttr = checkAttr != 0 && base.theme.resolveAttribute(checkAttr, tv, true)
+            if (!hasMaterialAttr) {{
+                return ContextThemeWrapper(base, fallbackTheme)
+            }}
+        }}
+        return base
+    }}
+
+    fun captureXmlLayout(activity: Activity, layoutResId: Int, request: CaptureRequest) {{
+        request.outputPng.parentFile?.mkdirs()
+        val themedContext = resolveXmlThemeContext(activity)
+        val container = FrameLayout(themedContext)
+        val inflater = LayoutInflater.from(themedContext)
+        val inflated = runCatching {{
+            inflater.inflate(layoutResId, container, false).also {{ child ->
+                val lp = child.layoutParams ?: ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                if (lp.width == ViewGroup.LayoutParams.WRAP_CONTENT) {{
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                }}
+                container.addView(child, lp)
+            }}
+        }}.getOrElse {{
+            inflater.inflate(layoutResId, container, true)
+            container
+        }}
+        val dm = activity.resources.displayMetrics
+        val widthPx = dm.widthPixels.coerceAtLeast(360)
+        val minHeightPx = dm.heightPixels.coerceAtLeast(640)
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        container.measure(widthSpec, heightSpec)
+        val rawMeasuredH = container.measuredHeight.takeIf {{ it > 0 }} ?: inflated.measuredHeight.takeIf {{ it > 0 }} ?: minHeightPx
+        val minTargetH = if (!request.isComponent && !request.isOverlay) minHeightPx else 1
+        val finalH = maxOf(rawMeasuredH, minTargetH).coerceIn(1, 24000)
+        if (!request.isComponent && !request.isOverlay && container.childCount == 1) {{
+            container.getChildAt(0).layoutParams?.let {{ lp -> lp.height = finalH }}
+        }}
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(finalH, View.MeasureSpec.EXACTLY),
+        )
+        container.layout(0, 0, widthPx, finalH)
+        // Draw offscreen via Robolectric Native Graphics (Skia): avoids `isLaidOut` errors and
+        // prevents `onAttachedToWindow()` Lottie/Shimmer animators from hanging the Main Looper.
+        val bmp = Bitmap.createBitmap(widthPx, finalH, Bitmap.Config.ARGB_8888)
+        try {{
+            val canvas = Canvas(bmp)
+            val bgTv = android.util.TypedValue()
+            if (themedContext.theme.resolveAttribute(android.R.attr.colorBackground, bgTv, true) && bgTv.type in 28..31) {{
+                canvas.drawColor(bgTv.data)
+            }} else {{
+                canvas.drawColor(Color.WHITE)
+            }}
+            container.draw(canvas)
+            FileOutputStream(request.outputPng).use {{ out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }}
+        }} finally {{
+            if (!bmp.isRecycled) bmp.recycle()
+        }}
+        writeMeta(
+            request = request,
+            captureMode = "xml_full_height",
+            scrollPages = 1,
+            truncated = rawMeasuredH > 24000,
+            widthPx = widthPx,
+            heightPx = finalH,
+        )
+    }}
 
     fun settleDeterministically(rule: ComposeTestRule, settleMs: Long = 300L) {{
         rule.mainClock.autoAdvance = false
@@ -139,12 +403,25 @@ object UiMapFullHeightCapturer {{
         }}
 
         val scrollable = findPrimaryVerticalScroller(rule)
-        if (scrollable == null || request.isComponent) {{
+        if (request.isComponent) {{
+            val targetNode = runCatching {{
+                val tagged = rule.onNodeWithTag("uimap_comp_root", useUnmergedTree = true)
+                val bounds = tagged.fetchSemanticsNode().boundsInRoot
+                if (bounds.width > 1f && bounds.height > 1f) tagged else null
+            }}.getOrNull() ?: rule.onRoot(useUnmergedTree = true)
+            targetNode.captureRoboImage(
+                filePath = request.outputPng.absolutePath,
+                roborazziOptions = screenshotOptions,
+            )
+            writeMeta(request, captureMode = "component_tight", scrollPages = 1, truncated = false)
+            return
+        }}
+        if (scrollable == null) {{
             rule.onRoot(useUnmergedTree = true).captureRoboImage(
                 filePath = request.outputPng.absolutePath,
                 roborazziOptions = screenshotOptions,
             )
-            writeMeta(request, captureMode = if (request.isComponent) "component_tight" else "single_viewport", scrollPages = 1, truncated = false)
+            writeMeta(request, captureMode = "single_viewport", scrollPages = 1, truncated = false)
             return
         }}
 
@@ -163,14 +440,27 @@ object UiMapFullHeightCapturer {{
         }}
 
         val frames = mutableListOf<Bitmap>()
-        loadBitmap(firstFrameFile)?.let {{ frames.add(it) }}
+        val scrollOffsets = mutableListOf<Float>()
+        loadBitmap(firstFrameFile)?.let {{
+            frames.add(it)
+            scrollOffsets.add(currentScrollValue(rule, scrollable.id))
+        }}
         firstFrameFile.delete()
+
+        val initialBounds = scrollable.boundsInRoot
+        val scrollerTopPx = initialBounds.top.toInt().coerceAtLeast(0)
+        val scrollerBottomPx = initialBounds.bottom.toInt().coerceAtLeast(scrollerTopPx + 1)
 
         var truncated = false
         val scrollerNode = findPrimaryVerticalScrollerInteraction(rule)
+        var maxScrollVal = currentScrollMax(rule, scrollable.id)
         if (scrollerNode != null && frames.isNotEmpty()) {{
             var prevHash = bitmapHash(frames.last())
+            var prevScrollVal = scrollOffsets.last()
             for (page in 1 until request.maxScrollPages.coerceAtLeast(1)) {{
+                if (maxScrollVal > 0f && prevScrollVal >= maxScrollVal - 1f) {{
+                    break
+                }}
                 // TouchInjectionScope coordinates are local to the scrollable node (0..height), not root coordinates.
                 scrollerNode.performTouchInput {{
                     swipeUp(
@@ -180,6 +470,12 @@ object UiMapFullHeightCapturer {{
                     )
                 }}
                 settleDeterministically(rule, 150L)
+                val nextScrollVal = currentScrollValue(rule, scrollable.id)
+                maxScrollVal = currentScrollMax(rule, scrollable.id)
+                // Stop immediately if the scroll axis did not advance (prevents repeating bottom frames on ambient shimmer/glow animations).
+                if (prevScrollVal >= 0f && nextScrollVal >= 0f && nextScrollVal <= prevScrollVal + 1f) {{
+                    break
+                }}
                 // Fast in-memory bitmap capture (avoids redundant PNG encode+decode per scroll page);
                 // falls back to temp Roborazzi file if captureToImage() is unsupported on a given SDK.
                 val bmp = captureInMemoryBitmap(rule, request, page, screenshotOptions)
@@ -190,14 +486,22 @@ object UiMapFullHeightCapturer {{
                     break
                 }}
                 frames.add(bmp)
+                scrollOffsets.add(nextScrollVal)
                 prevHash = nextHash
+                prevScrollVal = nextScrollVal
                 if (page == request.maxScrollPages - 1) {{
                     truncated = true
                 }}
             }}
         }}
 
-        val stitched = stitchVerticalFrames(frames)
+        val stitched = stitchVerticalFrames(
+            frames = frames,
+            scrollerTopPx = scrollerTopPx,
+            scrollerBottomPx = scrollerBottomPx,
+            scrollOffsets = scrollOffsets,
+            maxScrollVal = maxScrollVal,
+        )
         if (stitched != null) {{
             FileOutputStream(request.outputPng).use {{ out ->
                 stitched.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -248,16 +552,48 @@ object UiMapFullHeightCapturer {{
         )[0]
     }}
 
-    internal fun stitchVerticalFrames(frames: List<Bitmap>): Bitmap? {{
+    private fun findScrollerById(rule: ComposeTestRule, targetId: Int): SemanticsNode? {{
+        val root = runCatching {{ rule.onRoot(useUnmergedTree = true).fetchSemanticsNode() }}.getOrNull() ?: return null
+        var found: SemanticsNode? = null
+        fun walk(node: SemanticsNode) {{
+            if (found != null) return
+            if (node.id == targetId) {{
+                found = node
+                return
+            }}
+            node.children.forEach {{ walk(it) }}
+        }}
+        walk(root)
+        return found ?: findPrimaryVerticalScroller(rule)
+    }}
+
+    private fun currentScrollValue(rule: ComposeTestRule, targetId: Int): Float {{
+        val axis = findScrollerById(rule, targetId)?.config?.getOrElseNullable(SemanticsProperties.VerticalScrollAxisRange) {{ null }}
+        return axis?.value() ?: -1f
+    }}
+
+    private fun currentScrollMax(rule: ComposeTestRule, targetId: Int): Float {{
+        val axis = findScrollerById(rule, targetId)?.config?.getOrElseNullable(SemanticsProperties.VerticalScrollAxisRange) {{ null }}
+        return axis?.maxValue() ?: -1f
+    }}
+
+    internal fun stitchVerticalFrames(
+        frames: List<Bitmap>,
+        scrollerTopPx: Int = 0,
+        scrollerBottomPx: Int = Int.MAX_VALUE,
+        scrollOffsets: List<Float> = emptyList(),
+        maxScrollVal: Float = -1f,
+    ): Bitmap? {{
         if (frames.isEmpty()) return null
         if (frames.size == 1) return frames.first().copy(Bitmap.Config.ARGB_8888, false)
         val width = frames.first().width
         val height = frames.first().height
         if (width <= 0 || height <= 0) return frames.first().copy(Bitmap.Config.ARGB_8888, false)
 
-        // Detect identical sticky top & bottom chrome rows across frame 0 and frame 1.
-        val topChrome = detectIdenticalTopRows(frames[0], frames[1], maxScan = height / 3)
-        val bottomChrome = detectIdenticalBottomRows(frames[0], frames[1], maxScan = height / 3)
+        // Combine pixel-identical sticky bars AND semantic scroller bounds (handles translucent Haze/blur TopBar & BottomBar).
+        val topChrome = maxOf(detectIdenticalTopRows(frames[0], frames[1], maxScan = height / 3), scrollerTopPx.coerceIn(0, height / 2))
+        val semanticBottomChrome = if (scrollerBottomPx in 1 until height) (height - scrollerBottomPx).coerceIn(0, height / 2) else 0
+        val bottomChrome = maxOf(detectIdenticalBottomRows(frames[0], frames[1], maxScan = height / 3), semanticBottomChrome)
         val bandTop = topChrome
         val bandBottom = (height - bottomChrome).coerceAtLeast(bandTop + 1)
         val bandHeight = bandBottom - bandTop
@@ -266,10 +602,22 @@ object UiMapFullHeightCapturer {{
         // Top chrome + first frame's content band
         slices.add(frames[0] to Rect(0, 0, width, bandBottom))
 
+        // Pixel-based VerticalScrollAxisRange (Column.verticalScroll) has maxValue >= bandHeight/4;
+        // item-index-based LazyColumn uses small floats -> fall back to pixel-similarity overlap matching.
+        val isPixelAxis = maxScrollVal >= (bandHeight / 4f) && scrollOffsets.size == frames.size
         for (i in 1 until frames.size) {{
             val prev = frames[i - 1]
             val curr = frames[i]
-            val overlap = findBandOverlap(prev, curr, bandTop, bandBottom)
+            val exactDelta = if (isPixelAxis && scrollOffsets[i] > scrollOffsets[i - 1]) {{
+                (scrollOffsets[i] - scrollOffsets[i - 1]).toInt()
+            }} else {{
+                -1
+            }}
+            val overlap = if (exactDelta in 1 until bandHeight) {{
+                bandHeight - exactDelta
+            }} else {{
+                findBandOverlap(prev, curr, bandTop, bandBottom)
+            }}
             val srcStart = (bandTop + overlap).coerceIn(bandTop, bandBottom)
             if (srcStart < bandBottom) {{
                 slices.add(curr to Rect(0, srcStart, width, bandBottom))
@@ -330,32 +678,50 @@ object UiMapFullHeightCapturer {{
         val w = min(prev.width, curr.width)
         val bandH = bandBottom - bandTop
         val stripH = min(24, bandH / 4).coerceAtLeast(4)
-        val prevHashes = LongArray(bandH) {{ rowHash(prev, w, bandTop + it) }}
-        val currHashes = LongArray(bandH) {{ rowHash(curr, w, bandTop + it) }}
+        val samples = 24
+        val stepX = (w / samples).coerceAtLeast(1)
+        val prevRows = Array(bandH) {{ rowIdx -> sampleRow(prev, w, bandTop + rowIdx, stepX, samples) }}
+        val currRows = Array(bandH) {{ rowIdx -> sampleRow(curr, w, bandTop + rowIdx, stepX, samples) }}
+        var bestOverlap = -1
+        var bestDiff = Long.MAX_VALUE
         for (overlap in (bandH - stripH) downTo stripH) {{
-            var match = true
             val prevStart = bandH - overlap
+            var diffSum = 0L
             for (k in 0 until stripH) {{
-                if (prevHashes[prevStart + k] != currHashes[k]) {{
-                    match = false
-                    break
-                }}
+                diffSum += rowDiff(prevRows[prevStart + k], currRows[k])
+                if (diffSum >= bestDiff) break
             }}
-            if (match) return overlap
+            if (diffSum < bestDiff) {{
+                bestDiff = diffSum
+                bestOverlap = overlap
+                if (diffSum == 0L) return overlap
+            }}
         }}
-        // Clean delta fallback (~20% overlap when gradient/parallax prevents exact row equality)
+        val avgChannelDiff = bestDiff.toDouble() / (stripH * samples * 3).coerceAtLeast(1)
+        if (bestOverlap > 0 && avgChannelDiff <= 14.0) return bestOverlap
         return (bandH * 0.20f).toInt()
     }}
 
-    private fun rowHash(bmp: Bitmap, w: Int, y: Int): Long {{
-        var h = 1125899906842597L
-        val step = (w / 32).coerceAtLeast(1)
-        var x = 0
-        while (x < w) {{
-            h = 31L * h + bmp.getPixel(x, y).toLong()
-            x += step
+    private fun sampleRow(bmp: Bitmap, w: Int, y: Int, stepX: Int, count: Int): IntArray {{
+        val out = IntArray(count)
+        var x = stepX / 2
+        for (i in 0 until count) {{
+            out[i] = bmp.getPixel(x.coerceIn(0, w - 1), y)
+            x += stepX
         }}
-        return h
+        return out
+    }}
+
+    private fun rowDiff(a: IntArray, b: IntArray): Long {{
+        var sum = 0L
+        for (i in a.indices) {{
+            val p1 = a[i]
+            val p2 = b[i]
+            sum += kotlin.math.abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF))
+            sum += kotlin.math.abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF))
+            sum += kotlin.math.abs((p1 and 0xFF) - (p2 and 0xFF))
+        }}
+        return sum
     }}
 
     private fun captureInMemoryBitmap(
@@ -414,6 +780,8 @@ object UiMapFullHeightCapturer {{
             append("  \\"preview_fqn\\": \\"${{escapeJson(request.previewFqn)}}\\",\\n")
             append("  \\"preview_index\\": ${{request.previewIndex}},\\n")
             append("  \\"preview_name\\": \\"${{escapeJson(request.previewName)}}\\",\\n")
+            append("  \\"node_id\\": \\"${{escapeJson(request.nodeId)}}\\",\\n")
+            append("  \\"xml_layout\\": \\"${{escapeJson(request.xmlLayoutName)}}\\",\\n")
             append("  \\"mode_id\\": \\"${{escapeJson(request.modeId)}}\\",\\n")
             append("  \\"capture_mode\\": \\"$captureMode\\",\\n")
             append("  \\"scroll_pages\\": $scrollPages,\\n")
@@ -432,19 +800,161 @@ object UiMapFullHeightCapturer {{
 """
 
 
-def render_roborazzi_suite_kt(package_name: str, scan_packages: list[str], has_rtl: bool) -> str:
-    """Render `UiMapRoborazziSuiteTest.kt` using Mode-Outer Activity reuse (3-5x faster) + overlay/crash isolation."""
+def render_roborazzi_suite_kt(
+    package_name: str,
+    scan_packages: list[str],
+    has_rtl: bool,
+    *,
+    include_compose: bool = True,
+) -> str:
+    """Render `UiMapRoborazziSuiteTest.kt` supporting Compose `@Preview`s, XML `res/layout/*.xml`, or pure XML."""
     pkg_list_kt = ", ".join(f'"{p}"' for p in (scan_packages or [package_name]))
     default_ids = ['"light_ltr"', '"dark_ltr"'] + (['"light_rtl"', '"dark_rtl"'] if has_rtl else [])
     default_ids_kt = ", ".join(default_ids)
+    if not include_compose:
+        return f"""package {package_name}.uimap
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+
+/**
+ * Automated Pure-XML Roborazzi UI Neural Map capture suite (Mode-Outer high-throughput architecture).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = Application::class, qualifiers = "w412dp-h915dp-port-420dpi")
+class UiMapRoborazziSuiteTest {{
+
+    data class ModeSpec(
+        val id: String,
+        val widthDp: Int,
+        val heightDp: Int,
+        val dpi: Int,
+        val locale: String,
+        val night: Boolean,
+        val fontScale: Float,
+    )
+
+    data class XmlTarget(val nodeId: String, val layoutName: String, val bucket: String)
+
+    private val allModes: List<ModeSpec> = listOf(
+        ModeSpec("light_ltr", 412, 915, 420, "en", false, 1.0f),
+        ModeSpec("dark_ltr", 412, 915, 420, "en", true, 1.0f),
+        ModeSpec("light_rtl", 412, 915, 420, "ar", false, 1.0f),
+        ModeSpec("dark_rtl", 412, 915, 420, "ar", true, 1.0f),
+        ModeSpec("compact_360", 360, 800, 420, "en", false, 1.0f),
+        ModeSpec("font_135", 360, 800, 420, "en", false, 1.35f),
+    )
+    private val defaultModeIds: Set<String> = setOf({default_ids_kt})
+
+    @Test
+    fun captureUiNeuralMapPreviews() {{
+        val modeFilter = System.getProperty("roborazzi.uiMap.modes", "")
+            .split(",").map {{ it.trim() }}.filter {{ it.isNotEmpty() }}.toSet()
+        val componentModeFilter = System.getProperty("roborazzi.uiMap.componentModes", "")
+            .split(",").map {{ it.trim() }}.filter {{ it.isNotEmpty() }}.toSet()
+        val outDir = File(System.getProperty("roborazzi.uiMap.outDir", ".agents/ui-map/images"))
+        outDir.mkdirs()
+
+        val activeModeIds = if (modeFilter.isEmpty()) defaultModeIds else modeFilter
+        val activeModes = allModes.filter {{ it.id in activeModeIds }}
+        val xmlTargets = readXmlTargets()
+        if (xmlTargets.isEmpty()) return
+
+        for (mode in activeModes) {{
+            applyModeQualifiers(mode)
+            val modeXml = xmlTargets.filter {{ target ->
+                if (target.bucket == "components" && componentModeFilter.isNotEmpty()) mode.id in componentModeFilter else true
+            }}
+            captureXmlLayoutBatch(mode, modeXml, outDir)
+        }}
+    }}
+
+    private fun readXmlTargets(): List<XmlTarget> {{
+        val path = System.getProperty("roborazzi.uiMap.xmlTargetsFile", "").trim()
+        if (path.isEmpty()) return emptyList()
+        val file = File(path)
+        if (!file.isFile) return emptyList()
+        return file.readLines(Charsets.UTF_8).mapNotNull {{ line ->
+            val parts = line.trim().split("|")
+            if (parts.size >= 3 && parts[1].isNotEmpty()) XmlTarget(parts[0], parts[1], parts[2]) else null
+        }}
+    }}
+
+    private fun captureXmlLayoutBatch(mode: ModeSpec, targets: List<XmlTarget>, outDir: File) {{
+        if (targets.isEmpty()) return
+        ActivityScenario.launch(ComponentActivity::class.java).use {{ scenario ->
+            targets.forEachIndexed {{ idx, target ->
+                if (idx == 0 || (idx + 1) % 10 == 0 || idx + 1 == targets.size) {{
+                    println("[UI-MAP] [${{mode.id}}] XML ${{idx + 1}}/${{targets.size}}: ${{target.layoutName}}")
+                }}
+                val bucketDir = File(outDir, target.bucket).apply {{ mkdirs() }}
+                val stem = safeStem("xml:${{target.nodeId}}:${{target.layoutName}}", 0, mode.id)
+                val req = UiMapFullHeightCapturer.CaptureRequest(
+                    outputPng = File(bucketDir, "$stem.png"),
+                    outputMetaJson = File(bucketDir, "$stem.meta.json"),
+                    nodeId = target.nodeId,
+                    xmlLayoutName = target.layoutName,
+                    modeId = mode.id,
+                    isOverlay = target.bucket == "overlays",
+                    isComponent = target.bucket == "components",
+                )
+                runCatching {{
+                    scenario.onActivity {{ activity ->
+                        val resId = activity.resources.getIdentifier(target.layoutName, "layout", activity.packageName)
+                        if (resId == 0) error("Layout resource R.layout.${{target.layoutName}} not found")
+                        UiMapFullHeightCapturer.captureXmlLayout(activity, resId, req)
+                    }}
+                }}.onFailure {{ err ->
+                    runCatching {{ req.outputPng.delete() }}
+                    UiMapFullHeightCapturer.writeMeta(
+                        request = req,
+                        captureMode = "error",
+                        scrollPages = 0,
+                        truncated = false,
+                        errorMessage = err.message ?: err.javaClass.simpleName,
+                    )
+                }}
+            }}
+        }}
+    }}
+
+    private fun applyModeQualifiers(mode: ModeSpec) {{
+        Locale.setDefault(Locale.forLanguageTag(mode.locale))
+        val nightTag = if (mode.night) "night" else "notnight"
+        val dirTag = if (mode.locale == "ar" || mode.locale == "iw" || mode.locale == "he") "ldrtl" else "ldltr"
+        RuntimeEnvironment.setQualifiers("${{mode.locale}}-$dirTag-w${{mode.widthDp}}dp-h${{mode.heightDp}}dp-port-$nightTag-${{mode.dpi}}dpi")
+        RuntimeEnvironment.setFontScale(mode.fontScale)
+    }}
+
+    private fun safeStem(key: String, idx: Int, modeId: String): String {{
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$key|$idx|$modeId".toByteArray(Charsets.UTF_8))
+            .joinToString("") {{ "%02x".format(it) }}.take(8)
+        val shortName = key.substringAfterLast(':').lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(32).ifEmpty {{ "layout" }}
+        return "${{shortName}}__${{modeId}}__${{digest}}"
+    }}
+}}
+"""
     return f"""package {package_name}.uimap
 
+import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -474,7 +984,7 @@ import java.util.Locale
 @OptIn(ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w412dp-h915dp-port-420dpi")
+@Config(sdk = [34], application = Application::class, qualifiers = "w412dp-h915dp-port-420dpi")
 class UiMapRoborazziSuiteTest {{
 
     @get:Rule
@@ -489,6 +999,8 @@ class UiMapRoborazziSuiteTest {{
         val night: Boolean,
         val fontScale: Float,
     )
+
+    data class XmlTarget(val nodeId: String, val layoutName: String, val bucket: String)
 
     private val allModes: List<ModeSpec> = listOf(
         ModeSpec("light_ltr", 412, 915, 420, "en", false, 1.0f),
@@ -528,7 +1040,9 @@ class UiMapRoborazziSuiteTest {{
 
         val activeModeIds = if (modeFilter.isEmpty()) defaultModeIds else modeFilter
         val activeModes = allModes.filter {{ it.id in activeModeIds }}
-        val previews = discoverPreviews().filter {{ preview ->
+        val xmlTargets = readXmlTargets()
+        val skipCompose = System.getProperty("roborazzi.uiMap.skipCompose", "false").equals("true", ignoreCase = true)
+        val previews = if (skipCompose) emptyList() else discoverPreviews().filter {{ preview ->
             if (filterTokens.isEmpty()) true
             else filterTokens.any {{ tok ->
                 preview.methodName == tok || preview.declaringClass.endsWith(tok) || "${{preview.declaringClass}}.${{preview.methodName}}".contains(tok)
@@ -545,56 +1059,59 @@ class UiMapRoborazziSuiteTest {{
             val regularPreviews = modePreviews.filter {{ classifyBucket("${{it.declaringClass}}.${{it.methodName}}") != "overlays" }}
             val overlayPreviews = modePreviews.filter {{ classifyBucket("${{it.declaringClass}}.${{it.methodName}}") == "overlays" }}
 
-            captureSharedActivityBatch(mode, regularPreviews, outDir)
+            regularPreviews.forEachIndexed {{ idx, preview ->
+                if (idx == 0 || (idx + 1) % 10 == 0 || idx + 1 == regularPreviews.size) {{
+                    println("[UI-MAP] [${{mode.id}}] Compose ${{idx + 1}}/${{regularPreviews.size}}: ${{preview.methodName}}")
+                }}
+                captureIsolatedPreview(mode, preview, outDir)
+            }}
             for (preview in overlayPreviews) {{
                 captureIsolatedPreview(mode, preview, outDir)
             }}
+            val modeXml = xmlTargets.filter {{ target ->
+                if (target.bucket == "components" && componentModeFilter.isNotEmpty()) mode.id in componentModeFilter else true
+            }}
+            captureXmlLayoutBatch(mode, modeXml, outDir)
         }}
     }}
 
-    private fun captureSharedActivityBatch(
-        mode: ModeSpec,
-        previews: List<ComposablePreview<AndroidPreviewInfo>>,
-        outDir: File,
-    ) {{
-        if (previews.isEmpty()) return
-        val activeContent = mutableStateOf<(@Composable () -> Unit)?>(null)
-        val renderSlot = mutableIntStateOf(0)
-        var scenario: ActivityScenario<ComponentActivity>? = null
-
-        fun ensureScenario(): ActivityScenario<ComponentActivity> {{
-            val current = scenario
-            if (current != null) return current
-            val fresh = ActivityScenario.launch(ComponentActivity::class.java)
-            fresh.onActivity {{ activity ->
-                activity.setContent {{
-                    val slot = renderSlot.intValue
-                    val content = activeContent.value
-                    key(slot) {{
-                        content?.invoke()
-                    }}
-                }}
-            }}
-            scenario = fresh
-            return fresh
+    private fun readXmlTargets(): List<XmlTarget> {{
+        val path = System.getProperty("roborazzi.uiMap.xmlTargetsFile", "").trim()
+        if (path.isEmpty()) return emptyList()
+        val file = File(path)
+        if (!file.isFile) return emptyList()
+        return file.readLines(Charsets.UTF_8).mapNotNull {{ line ->
+            val parts = line.trim().split("|")
+            if (parts.size >= 3 && parts[1].isNotEmpty()) XmlTarget(parts[0], parts[1], parts[2]) else null
         }}
+    }}
 
-        try {{
-            for (preview in previews) {{
-                val req = buildRequest(preview, mode, outDir)
+    private fun captureXmlLayoutBatch(mode: ModeSpec, targets: List<XmlTarget>, outDir: File) {{
+        if (targets.isEmpty()) return
+        ActivityScenario.launch(ComponentActivity::class.java).use {{ scenario ->
+            targets.forEachIndexed {{ idx, target ->
+                if (idx == 0 || (idx + 1) % 10 == 0 || idx + 1 == targets.size) {{
+                    println("[UI-MAP] [${{mode.id}}] XML ${{idx + 1}}/${{targets.size}}: ${{target.layoutName}}")
+                }}
+                val bucketDir = File(outDir, target.bucket).apply {{ mkdirs() }}
+                val stem = safeStem("xml:${{target.nodeId}}:${{target.layoutName}}", 0, mode.id)
+                val req = UiMapFullHeightCapturer.CaptureRequest(
+                    outputPng = File(bucketDir, "$stem.png"),
+                    outputMetaJson = File(bucketDir, "$stem.meta.json"),
+                    nodeId = target.nodeId,
+                    xmlLayoutName = target.layoutName,
+                    modeId = mode.id,
+                    isOverlay = target.bucket == "overlays",
+                    isComponent = target.bucket == "components",
+                )
                 runCatching {{
-                    val active = ensureScenario()
-                    active.onActivity {{
-                        activeContent.value = {{ preview() }}
-                        renderSlot.intValue += 1
+                    scenario.onActivity {{ activity ->
+                        val resId = activity.resources.getIdentifier(target.layoutName, "layout", activity.packageName)
+                        if (resId == 0) error("Layout resource R.layout.${{target.layoutName}} not found")
+                        UiMapFullHeightCapturer.captureXmlLayout(activity, resId, req)
                     }}
-                    UiMapFullHeightCapturer.capture(rule = composeRule, request = req)
-                    active.onActivity {{
-                        activeContent.value = null
-                        renderSlot.intValue += 1
-                    }}
-                    composeRule.mainClock.advanceTimeByFrame()
                 }}.onFailure {{ err ->
+                    runCatching {{ req.outputPng.delete() }}
                     UiMapFullHeightCapturer.writeMeta(
                         request = req,
                         captureMode = "error",
@@ -602,13 +1119,8 @@ class UiMapRoborazziSuiteTest {{
                         truncated = false,
                         errorMessage = err.message ?: err.javaClass.simpleName,
                     )
-                    runCatching {{ scenario?.close() }}
-                    scenario = null
-                    activeContent.value = null
                 }}
             }}
-        }} finally {{
-            runCatching {{ scenario?.close() }}
         }}
     }}
 
@@ -621,11 +1133,20 @@ class UiMapRoborazziSuiteTest {{
         runCatching {{
             ActivityScenario.launch(ComponentActivity::class.java).use {{ scenario ->
                 scenario.onActivity {{ activity ->
-                    activity.setContent {{ preview() }}
+                    activity.setContent {{
+                        if (req.isComponent) {{
+                            Box(modifier = Modifier.wrapContentSize().testTag("uimap_comp_root")) {{
+                                preview()
+                            }}
+                        }} else {{
+                            preview()
+                        }}
+                    }}
                 }}
                 UiMapFullHeightCapturer.capture(rule = composeRule, request = req)
             }}
         }}.onFailure {{ err ->
+            runCatching {{ req.outputPng.delete() }}
             UiMapFullHeightCapturer.writeMeta(
                 request = req,
                 captureMode = "error",
@@ -718,6 +1239,7 @@ Status: Roborazzi={'INSTALLED' if installed else 'MISSING'}, ComposablePreviewSc
 roborazzi = "1.43.1"
 robolectric = "4.14.1"
 composablePreviewScanner = "0.6.1"
+androidxTestCore = "1.6.1"
 
 [plugins]
 roborazzi = {{ id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }}
@@ -727,6 +1249,7 @@ roborazzi = {{ module = "io.github.takahirom.roborazzi:roborazzi", version.ref =
 roborazzi-compose = {{ module = "io.github.takahirom.roborazzi:roborazzi-compose", version.ref = "roborazzi" }}
 robolectric = {{ module = "org.robolectric:robolectric", version.ref = "robolectric" }}
 composable-preview-scanner-android = {{ module = "io.github.sergio-sastre.ComposablePreviewScanner:android", version.ref = "composablePreviewScanner" }}
+androidx-test-core-ktx = {{ module = "androidx.test:core-ktx", version.ref = "androidxTestCore" }}
 ```
 
 ## 2. Wire `{module}/build.gradle.kts`
@@ -736,23 +1259,25 @@ plugins {{
     alias(libs.plugins.roborazzi)
 }}
 
+val uiMapProps = listOf(
+    "roborazzi.test.record",
+    "roborazzi.dumpUiTree",
+    "roborazzi.uiMap.filter",
+    "roborazzi.uiMap.filterFile",
+    "roborazzi.uiMap.xmlTargetsFile",
+    "roborazzi.uiMap.skipCompose",
+    "roborazzi.uiMap.modes",
+    "roborazzi.uiMap.componentModes",
+    "roborazzi.uiMap.outDir",
+).mapNotNull {{ key -> providers.gradleProperty(key).orNull?.let {{ key to it }} }}.toMap()
+
 android {{
     testOptions {{
         unitTests {{
             isIncludeAndroidResources = true
             all {{ test ->
-                listOf(
-                    "roborazzi.test.record",
-                    "roborazzi.dumpUiTree",
-                    "roborazzi.uiMap.filter",
-                    "roborazzi.uiMap.filterFile",
-                    "roborazzi.uiMap.modes",
-                    "roborazzi.uiMap.componentModes",
-                    "roborazzi.uiMap.outDir",
-                ).forEach {{ key ->
-                    project.findProperty(key)?.toString()?.let {{ test.systemProperty(key, it) }}
-                }}
-                test.outputs.upToDateWhen {{ !project.hasProperty("roborazzi.uiMap.outDir") }}
+                uiMapProps.forEach {{ (k, v) -> test.systemProperty(k, v) }}
+                test.testLogging {{ showStandardStreams = true }}
             }}
         }}
     }}
@@ -763,7 +1288,7 @@ dependencies {{
     testImplementation(libs.roborazzi.compose)
     testImplementation(libs.robolectric)
     testImplementation(libs.composable.preview.scanner.android)
-    testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation(libs.androidx.test.core.ktx)
 }}
 ```
 

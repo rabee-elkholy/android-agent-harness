@@ -521,6 +521,31 @@ def run_checks(
         checks.append(("custom lint rules", False))
         diagnostics["custom lint rules"] = f"CUSTOM_RULES_ERROR: {exc}"
 
+    # 10. Auto-sync UI Neural Map topology & prune deleted screens on UI/Nav/Theme edits (skip --staged/--all)
+    if not staged and not all_files and (rel_paths or deleted_rels):
+        try:
+            import ui_map as _ui_map
+
+            um_res = _ui_map.auto_sync_graph_if_ui_delta(repo_res, rel_paths, deleted_rels)
+            if isinstance(um_res, dict) and um_res.get("status") == "PASS":
+                um_c = um_res.get("counts") or {}
+                um_d = um_res.get("delta") or {}
+                steps["ui_map_auto_sync"] = {
+                    "screens": int(um_c.get("screens", 0)),
+                    "overlays": int(um_c.get("overlays", 0)),
+                    "components": int(um_c.get("components", 0)),
+                    "delta": um_d,
+                }
+                if verbose:
+                    live_print(
+                        f"[OK] UI Map auto-synced (graph): {um_c.get('screens', 0)} screens, "
+                        f"{um_c.get('overlays', 0)} overlays, {um_c.get('components', 0)} components "
+                        f"(+{um_d.get('added', 0)} ~{um_d.get('modified', 0)} -{um_d.get('deleted', 0)}, "
+                        f"pruned={um_d.get('pruned_files', 0)})"
+                    )
+        except Exception:
+            pass
+
     failed = [name for name, ok in checks if not ok]
     overall_pass = not failed
     if overall_pass and not no_cache and not all_files:
