@@ -961,6 +961,22 @@ def format_actionable_failure_excerpt(repo: Path, task: str | list[str], *, max_
         return ""
 
 
+def _test_source(repo: Path, stem: str) -> str:
+    """Locate `<stem>.kt` or `<stem>.java` inside test source sets using pruned os.walk."""
+    if not stem:
+        return ""
+    skip_dirs = {".git", ".gradle", "build", ".agents", "node_modules", ".idea", ".harness-backup", ".harness-recovery"}
+    targets = {f"{stem}.kt", f"{stem}.java"}
+    for root, dirs, files in os.walk(str(repo)):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        hit = next((f for f in files if f in targets), None)
+        if hit:
+            rel = Path(root, hit).resolve().relative_to(repo.resolve()).as_posix()
+            if "/src/" in f"/{rel}":
+                return rel
+    return ""
+
+
 def _filter_tasks_for_test_patterns(repo: Path, tasks: list[str], patterns: list[str]) -> list[str]:
     if not patterns or len(tasks) <= 1:
         return tasks

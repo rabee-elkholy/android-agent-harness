@@ -248,6 +248,7 @@ import androidx.compose.ui.test.swipeUp
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
+import com.github.takahirom.roborazzi.UiTreeDumpOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.File
@@ -387,9 +388,12 @@ object UiMapFullHeightCapturer {{
         request.outputPng.parentFile?.mkdirs()
         settleDeterministically(rule, request.settleMs)
 
-        // Real pixel capture (`CaptureType.Screenshot`) forced to `RoborazziTaskType.Record` so running
-        // standard `testDebugUnitTest` always writes PNGs + `.uitree.json` (with `-Proborazzi.dumpUiTree=true`).
-        val screenshotOptions = RoborazziOptions(taskType = RoborazziTaskType.Record)
+        // Real pixel capture (`CaptureType.Screenshot`) forced to `RoborazziTaskType.Record` with
+        // `annotateImage = false` (eliminates redundant `.annotated.png` double-encoding while still emitting `.uitree.json`).
+        val screenshotOptions = RoborazziOptions(
+            taskType = RoborazziTaskType.Record,
+            uiTreeDumpOptions = UiTreeDumpOptions(annotateImage = false),
+        )
 
         // Multi-window overlays (Dialog, AlertDialog, ModalBottomSheet, Popup) live outside onRoot().
         val hasPopupWindow = request.isOverlay || hasSecondaryDialogRoot(rule)
@@ -868,6 +872,7 @@ class UiMapRoborazziSuiteTest {{
 
         val activeModeIds = if (modeFilter.isEmpty()) defaultModeIds else modeFilter
         val activeModes = allModes.filter {{ it.id in activeModeIds }}
+        val skipExisting = System.getProperty("roborazzi.uiMap.skipExisting", "false").equals("true", ignoreCase = true)
         val xmlTargets = readXmlTargets()
         if (xmlTargets.isEmpty()) return
 
@@ -876,7 +881,7 @@ class UiMapRoborazziSuiteTest {{
             val modeXml = xmlTargets.filter {{ target ->
                 if (target.bucket == "components" && componentModeFilter.isNotEmpty()) mode.id in componentModeFilter else true
             }}
-            captureXmlLayoutBatch(mode, modeXml, outDir)
+            captureXmlLayoutBatch(mode, modeXml, outDir, skipExisting)
         }}
     }}
 
@@ -891,18 +896,29 @@ class UiMapRoborazziSuiteTest {{
         }}
     }}
 
-    private fun captureXmlLayoutBatch(mode: ModeSpec, targets: List<XmlTarget>, outDir: File) {{
+    private fun isExistingValidCapture(png: File, meta: File): Boolean {{
+        if (!png.isFile || png.length() <= 0L || !meta.isFile) return false
+        val txt = runCatching {{ meta.readText(Charsets.UTF_8) }}.getOrDefault("")
+        return txt.contains("\\"capture_mode\\"") && !txt.contains("\\"capture_mode\\": \\"error\\"")
+    }}
+
+    private fun captureXmlLayoutBatch(mode: ModeSpec, targets: List<XmlTarget>, outDir: File, skipExisting: Boolean) {{
         if (targets.isEmpty()) return
         ActivityScenario.launch(ComponentActivity::class.java).use {{ scenario ->
             targets.forEachIndexed {{ idx, target ->
+                val bucketDir = File(outDir, target.bucket).apply {{ mkdirs() }}
+                val stem = safeStem("xml:${{target.nodeId}}:${{target.layoutName}}", 0, mode.id)
+                val outPng = File(bucketDir, "$stem.png")
+                val outMeta = File(bucketDir, "$stem.meta.json")
+                if (skipExisting && isExistingValidCapture(outPng, outMeta)) {{
+                    return@forEachIndexed
+                }}
                 if (idx == 0 || (idx + 1) % 10 == 0 || idx + 1 == targets.size) {{
                     println("[UI-MAP] [${{mode.id}}] XML ${{idx + 1}}/${{targets.size}}: ${{target.layoutName}}")
                 }}
-                val bucketDir = File(outDir, target.bucket).apply {{ mkdirs() }}
-                val stem = safeStem("xml:${{target.nodeId}}:${{target.layoutName}}", 0, mode.id)
                 val req = UiMapFullHeightCapturer.CaptureRequest(
-                    outputPng = File(bucketDir, "$stem.png"),
-                    outputMetaJson = File(bucketDir, "$stem.meta.json"),
+                    outputPng = outPng,
+                    outputMetaJson = outMeta,
                     nodeId = target.nodeId,
                     xmlLayoutName = target.layoutName,
                     modeId = mode.id,
@@ -1042,6 +1058,7 @@ class UiMapRoborazziSuiteTest {{
         val activeModes = allModes.filter {{ it.id in activeModeIds }}
         val xmlTargets = readXmlTargets()
         val skipCompose = System.getProperty("roborazzi.uiMap.skipCompose", "false").equals("true", ignoreCase = true)
+        val skipExisting = System.getProperty("roborazzi.uiMap.skipExisting", "false").equals("true", ignoreCase = true)
         val previews = if (skipCompose) emptyList() else discoverPreviews().filter {{ preview ->
             if (filterTokens.isEmpty()) true
             else filterTokens.any {{ tok ->
@@ -1049,30 +1066,61 @@ class UiMapRoborazziSuiteTest {{
             }}
         }}
 
-        // Mode-outer loop: 1 Activity launch per mode for all screens/components (3-5x faster).
+        val hasBothDirections = activeModes.any {{ it.locale == "ar" || it.locale == "iw" || it.locale == "he" }} &&
+            activeModes.any {{ it.locale != "ar" && it.locale != "iw" && it.locale != "he" }}
+
+        // Mode-outer loop: setQualifiers once per mode, isolate every Compose preview cleanly.
         for (mode in activeModes) {{
             applyModeQualifiers(mode)
+            val isRtlMode = mode.locale == "ar" || mode.locale == "iw" || mode.locale == "he"
             val modePreviews = previews.filter {{ preview ->
-                val bucket = classifyBucket("${{preview.declaringClass}}.${{preview.methodName}}")
-                if (bucket == "components" && componentModeFilter.isNotEmpty()) mode.id in componentModeFilter else true
+                val fqn = "${{preview.declaringClass}}.${{preview.methodName}}"
+                val bucket = classifyBucket(fqn)
+                if (bucket == "components" && componentModeFilter.isNotEmpty() && mode.id !in componentModeFilter) {{
+                    return@filter false
+                }}
+                if (hasBothDirections && !matchesExplicitLocale(preview, isRtlMode)) {{
+                    return@filter false
+                }}
+                true
             }}
             val regularPreviews = modePreviews.filter {{ classifyBucket("${{it.declaringClass}}.${{it.methodName}}") != "overlays" }}
             val overlayPreviews = modePreviews.filter {{ classifyBucket("${{it.declaringClass}}.${{it.methodName}}") == "overlays" }}
 
             regularPreviews.forEachIndexed {{ idx, preview ->
+                val req = buildRequest(preview, mode, outDir)
+                if (skipExisting && isExistingValidCapture(req.outputPng, req.outputMetaJson)) {{
+                    return@forEachIndexed
+                }}
                 if (idx == 0 || (idx + 1) % 10 == 0 || idx + 1 == regularPreviews.size) {{
                     println("[UI-MAP] [${{mode.id}}] Compose ${{idx + 1}}/${{regularPreviews.size}}: ${{preview.methodName}}")
                 }}
-                captureIsolatedPreview(mode, preview, outDir)
+                captureIsolatedPreview(preview, req)
             }}
             for (preview in overlayPreviews) {{
-                captureIsolatedPreview(mode, preview, outDir)
+                val req = buildRequest(preview, mode, outDir)
+                if (skipExisting && isExistingValidCapture(req.outputPng, req.outputMetaJson)) {{
+                    continue
+                }}
+                captureIsolatedPreview(preview, req)
             }}
             val modeXml = xmlTargets.filter {{ target ->
                 if (target.bucket == "components" && componentModeFilter.isNotEmpty()) mode.id in componentModeFilter else true
             }}
-            captureXmlLayoutBatch(mode, modeXml, outDir)
+            captureXmlLayoutBatch(mode, modeXml, outDir, skipExisting)
         }}
+    }}
+
+    private fun matchesExplicitLocale(preview: ComposablePreview<AndroidPreviewInfo>, isRtlMode: Boolean): Boolean {{
+        val loc = preview.previewInfo.locale.trim().lowercase()
+        if (loc.startsWith("ar") || loc.startsWith("iw") || loc.startsWith("he")) return isRtlMode
+        if (loc.startsWith("en")) return !isRtlMode
+        val fn = preview.methodName
+        val isArName = fn.endsWith("Ar") || fn.endsWith("ArabicPreview") || fn.endsWith("ArPreview") || fn.endsWith("Rtl") || fn.endsWith("RtlPreview")
+        val isEnName = fn.endsWith("En") || fn.endsWith("EnglishPreview") || fn.endsWith("EnPreview") || fn.endsWith("Ltr") || fn.endsWith("LtrPreview")
+        if (isArName && !isEnName) return isRtlMode
+        if (isEnName && !isArName) return !isRtlMode
+        return true
     }}
 
     private fun readXmlTargets(): List<XmlTarget> {{
@@ -1086,18 +1134,29 @@ class UiMapRoborazziSuiteTest {{
         }}
     }}
 
-    private fun captureXmlLayoutBatch(mode: ModeSpec, targets: List<XmlTarget>, outDir: File) {{
+    private fun isExistingValidCapture(png: File, meta: File): Boolean {{
+        if (!png.isFile || png.length() <= 0L || !meta.isFile) return false
+        val txt = runCatching {{ meta.readText(Charsets.UTF_8) }}.getOrDefault("")
+        return txt.contains("\\"capture_mode\\"") && !txt.contains("\\"capture_mode\\": \\"error\\"")
+    }}
+
+    private fun captureXmlLayoutBatch(mode: ModeSpec, targets: List<XmlTarget>, outDir: File, skipExisting: Boolean) {{
         if (targets.isEmpty()) return
         ActivityScenario.launch(ComponentActivity::class.java).use {{ scenario ->
             targets.forEachIndexed {{ idx, target ->
+                val bucketDir = File(outDir, target.bucket).apply {{ mkdirs() }}
+                val stem = safeStem("xml:${{target.nodeId}}:${{target.layoutName}}", 0, mode.id)
+                val outPng = File(bucketDir, "$stem.png")
+                val outMeta = File(bucketDir, "$stem.meta.json")
+                if (skipExisting && isExistingValidCapture(outPng, outMeta)) {{
+                    return@forEachIndexed
+                }}
                 if (idx == 0 || (idx + 1) % 10 == 0 || idx + 1 == targets.size) {{
                     println("[UI-MAP] [${{mode.id}}] XML ${{idx + 1}}/${{targets.size}}: ${{target.layoutName}}")
                 }}
-                val bucketDir = File(outDir, target.bucket).apply {{ mkdirs() }}
-                val stem = safeStem("xml:${{target.nodeId}}:${{target.layoutName}}", 0, mode.id)
                 val req = UiMapFullHeightCapturer.CaptureRequest(
-                    outputPng = File(bucketDir, "$stem.png"),
-                    outputMetaJson = File(bucketDir, "$stem.meta.json"),
+                    outputPng = outPng,
+                    outputMetaJson = outMeta,
                     nodeId = target.nodeId,
                     xmlLayoutName = target.layoutName,
                     modeId = mode.id,
@@ -1125,11 +1184,9 @@ class UiMapRoborazziSuiteTest {{
     }}
 
     private fun captureIsolatedPreview(
-        mode: ModeSpec,
         preview: ComposablePreview<AndroidPreviewInfo>,
-        outDir: File,
+        req: UiMapFullHeightCapturer.CaptureRequest,
     ) {{
-        val req = buildRequest(preview, mode, outDir)
         runCatching {{
             ActivityScenario.launch(ComponentActivity::class.java).use {{ scenario ->
                 scenario.onActivity {{ activity ->
@@ -1266,6 +1323,7 @@ val uiMapProps = listOf(
     "roborazzi.uiMap.filterFile",
     "roborazzi.uiMap.xmlTargetsFile",
     "roborazzi.uiMap.skipCompose",
+    "roborazzi.uiMap.skipExisting",
     "roborazzi.uiMap.modes",
     "roborazzi.uiMap.componentModes",
     "roborazzi.uiMap.outDir",

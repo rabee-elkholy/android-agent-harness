@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.19] - 2026-12-27
+
+### Resumable UI Map Sync (`--resume`), Explicit `--modes`, Smart Locale Dedup & Multi-Module `test --impacted` Fix
+
+- **Resumable Capture & Explicit Mode Selection (`agents/scripts/ui_map.py`, `agents/scripts/_ui_map_templates.py`, `agents/skills/ui-neural-map/SKILL.md`)**:
+  - Added `ui-map sync --resume` (`-Proborazzi.uiMap.skipExisting=true`) to skip valid existing PNG+meta pairs on disk and capture only missing screenshots after an interrupted `--full` run.
+  - Extended `--modes` to accept explicit comma-separated mode IDs (e.g. `--modes dark_ltr`, `--modes light_rtl,dark_rtl`) in addition to `fast`/`default`/`full`, eliminating manual Gradle `-D`/`-P` command mistakes.
+- **2x Faster Multi-Mode Capture & Zero `.annotated.png` Waste (`agents/scripts/_ui_map_templates.py`)**:
+  - Set `UiTreeDumpOptions(annotateImage = false)` in `UiMapFullHeightCapturer.kt` so Roborazzi writes `.uitree.json` sidecars without double-encoding redundant `.annotated.png` files.
+  - Added `matchesExplicitLocale()` in `UiMapRoborazziSuiteTest.kt` so explicitly Arabic (`*Ar`/`*ArabicPreview`/`locale="ar"`) and English (`*En`/`*EnglishPreview`/`locale="en"`) previews render only in their matching direction when both LTR and RTL modes are active (~50% faster multi-mode runs on bilingual repos).
+- **Multi-Module `test --impacted` Fix (`agents/scripts/run_tests_gate.py`, `agents/scripts/_ui_map_selftest.py`)**:
+  - Restored `_test_source(repo, stem)` in `run_tests_gate.py`, fixing `NameError: name '_test_source' is not defined` when running `harness.py test --impacted` on multi-module KMP repositories.
+
 ## [2.2.18] - 2026-12-27
 
 ### Auto-Bootstrapped Compose + XML UI Map, 3-Pane Explorer, Live Progress & Pixel-Exact Scroll-Stitch

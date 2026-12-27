@@ -31,7 +31,7 @@ Use this skill whenever you need to understand the app's UI screens (Jetpack Com
    ```bash
    python .agents/harness.py ui-map sync
    ```
-   *(Use `--graph-only` for an instant `<250ms` topology + deletion-prune update without invoking Gradle.)*
+   *(Use `--graph-only` for an instant topology + deletion-prune update without Gradle; use `--resume` to finish ONLY missing PNGs after an interrupted `--full` without re-capturing existing screenshots; use `--modes dark_ltr` or `--modes light_rtl,dark_rtl` to target specific display modes — never hand-craft raw `gradle ... -Droborazzi.uiMap.*` commands.)*
 3. Inspect **ONLY** what changed in this task:
    ```bash
    python .agents/harness.py ui-map diff --montage

@@ -635,7 +635,26 @@ def run_selftest() -> None:
                 errs = [v for v in fast_kt_lint.lint_file(kp) if v.severity == "ERROR"]
                 assert not errs, f"Pure-XML template lint errors in {kp.name}: {errs}"
 
-    print("[PASS] _ui_map_selftest: all 18 UI Neural Map checks passed.")
+        # 19. Explicit --modes parsing, --resume (skipExisting), locale dedup, annotateImage=false & run_tests_gate._test_source fix
+        cfg_sample = ui_tpl.build_default_config(packages=["com.demo"], has_rtl=True, roborazzi_installed=True)
+        assert ui_map._resolve_active_modes(cfg_sample, "dark_ltr") == ["dark_ltr"]
+        assert ui_map._resolve_active_modes(cfg_sample, "light_rtl,dark_rtl") == ["light_rtl", "dark_rtl"]
+        assert "skipExisting" in suite_src and "matchesExplicitLocale" in suite_src
+        assert "annotateImage = false" in ui_tpl.render_full_height_capturer_kt("com.demo", include_compose=True)
+        import run_tests_gate
+        with tempfile.TemporaryDirectory() as rtg_tmp:
+            rtg_repo = Path(rtg_tmp)
+            tfile = rtg_repo / "shared" / "src" / "androidHostTest" / "kotlin" / "com" / "demo" / "ThemeUiTest.kt"
+            tfile.parent.mkdir(parents=True)
+            tfile.write_text("class ThemeUiTest\n", encoding="utf-8")
+            matched = run_tests_gate._filter_tasks_for_test_patterns(
+                rtg_repo,
+                [":androidApp:testDebugUnitTest", ":shared:testAndroidHostTest"],
+                ["com.demo.ThemeUiTest"],
+            )
+            assert matched == [":shared:testAndroidHostTest"], matched
+
+    print("[PASS] _ui_map_selftest: all 19 UI Neural Map checks passed.")
 
 
 if __name__ == "__main__":

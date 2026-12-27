@@ -172,20 +172,32 @@ def _sha256_file(path: Path) -> str:
 
 
 def _resolve_active_modes(cfg: dict[str, Any], tier_override: str | None = None) -> list[str]:
-    tier = (tier_override or str(cfg.get("default_mode_tier") or "default")).strip().lower()
+    raw = (tier_override or str(cfg.get("default_mode_tier") or "default")).strip()
+    tier = raw.lower()
     modes = cfg.get("modes") if isinstance(cfg.get("modes"), list) else []
-    if not modes:
-        return ["light_ltr", "dark_ltr"]
+    known_ids = [str(m.get("id")) for m in modes if isinstance(m, dict) and m.get("id")]
+    if not known_ids:
+        known_ids = ["light_ltr", "dark_ltr"]
     if tier == "fast":
-        return [str(modes[0].get("id") or "light_ltr")]
+        return [known_ids[0]]
     if tier == "full":
-        return [str(m.get("id")) for m in modes if isinstance(m, dict) and m.get("id")]
-    picked = [
-        str(m.get("id"))
-        for m in modes
-        if isinstance(m, dict) and m.get("id") and str(m.get("tier") or "default").lower() == "default"
-    ]
-    return picked or [str(modes[0].get("id") or "light_ltr")]
+        return known_ids
+    if tier == "default":
+        picked = [
+            str(m.get("id"))
+            for m in modes
+            if isinstance(m, dict) and m.get("id") and str(m.get("tier") or "default").lower() == "default"
+        ]
+        return picked or [known_ids[0]]
+    # Explicit comma-separated mode IDs (e.g. `dark_ltr` or `light_rtl,dark_rtl`)
+    explicit = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
+    known_set = {k.lower(): k for k in known_ids}
+    valid = [known_set[e] for e in explicit if e in known_set]
+    if valid:
+        return valid
+    raise ValidationError(
+        f"Unknown --modes value '{raw}'. Use fast|default|full or comma-separated mode IDs: {', '.join(known_ids)}"
+    )
 
 
 def _module_dir(repo: Path, module: str) -> Path:
@@ -482,6 +494,7 @@ def _run_targeted_roborazzi(
     modes_tier: str | None = None,
     xml_targets: list[tuple[str, str, str]] | None = None,
     skip_compose: bool = False,
+    skip_existing: bool = False,
     progress: bool = True,
 ) -> dict[str, Any]:
     robo = detect_roborazzi(repo)
@@ -514,6 +527,8 @@ def _run_targeted_roborazzi(
         comp_modes = [str(m) for m in (cfg.get("component_modes") or []) if isinstance(m, str) and m.strip()]
         if comp_modes:
             cmd.append(f"-Proborazzi.uiMap.componentModes={','.join(comp_modes)}")
+    if skip_existing:
+        cmd.append("-Proborazzi.uiMap.skipExisting=true")
     filter_file = out_dir / ".filter-targets.txt"
     if skip_compose:
         cmd.append("-Proborazzi.uiMap.skipCompose=true")
@@ -538,8 +553,9 @@ def _run_targeted_roborazzi(
 
     base_pngs, base_metas = _count_live_artifacts(images_dir)
     compose_desc = "skip" if skip_compose else (f"{len(filter_fqns)} filtered" if filter_fqns else "all")
+    resume_tag = ", resume=skipExisting" if skip_existing else ""
     _emit_progress(
-        f"[UI-MAP 2/4] Running Roborazzi ({task} | compose={compose_desc}, xml={len(xml_targets or [])}, modes={','.join(active_modes)})...",
+        f"[UI-MAP 2/4] Running Roborazzi ({task} | compose={compose_desc}, xml={len(xml_targets or [])}, modes={','.join(active_modes)}{resume_tag})...",
         enabled=progress,
     )
 
@@ -739,6 +755,7 @@ def cmd_sync(
     *,
     graph_only: bool = False,
     full: bool = False,
+    resume: bool = False,
     modes_tier: str | None = None,
     _precomputed_topo: dict[str, Any] | None = None,
     progress: bool = False,
@@ -795,7 +812,8 @@ def cmd_sync(
     impacted_ids = sorted(added_set | mod_direct_set | mod_dep_set)
     filter_fqns: list[str] = []
     xml_targets: list[tuple[str, str, str]] = []
-    target_ids = sorted(nodes.keys()) if full else impacted_ids
+    effective_full = bool(full or resume)
+    target_ids = sorted(nodes.keys()) if effective_full else impacted_ids
     for nid in target_ids:
         for pv in nodes[nid].get("previews") or []:
             if pv.get("fqn"):
@@ -808,16 +826,17 @@ def cmd_sync(
 
     roborazzi_run: dict[str, Any] = {"ran": False, "reason": "graph_only"}
     if not graph_only:
-        if full or filter_fqns or xml_targets:
+        if effective_full or filter_fqns or xml_targets:
             roborazzi_run = _run_targeted_roborazzi(
                 repo,
                 cfg,
                 out_dir,
-                [] if full else filter_fqns,
+                [] if effective_full else filter_fqns,
                 active_modes,
                 modes_tier=modes_tier,
                 xml_targets=xml_targets,
-                skip_compose=bool(not full and not filter_fqns and xml_targets),
+                skip_compose=bool(not effective_full and not filter_fqns and xml_targets),
+                skip_existing=bool(resume),
                 progress=progress,
             )
         else:
@@ -1570,7 +1589,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="init: overwrite existing scaffolded Kotlin files")
     parser.add_argument("--graph-only", action="store_true", help="sync: update graph, cards, HTML & prune orphans without running Gradle")
     parser.add_argument("--full", action="store_true", help="sync: re-capture all previews instead of only impacted ones")
-    parser.add_argument("--modes", choices=("fast", "default", "full"), default=None, help="sync: display mode tier override")
+    parser.add_argument("--resume", action="store_true", help="sync: capture ONLY missing PNGs (skips valid existing PNG+meta on disk)")
+    parser.add_argument("--modes", default=None, help="sync: mode tier (fast|default|full) or comma-separated mode IDs (e.g. dark_ltr,light_rtl)")
     parser.add_argument("--pixel-changed-only", action="store_true", help="diff: show only captures whose PNG pixels changed")
     parser.add_argument("--montage", action="store_true", help="diff: build a single contact-sheet PNG of updated captures")
     parser.add_argument("--check", action="store_true", help="status: exit 1 when map is stale or missing")
@@ -1594,7 +1614,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "init":
             res = cmd_init(repo, config_only=args.config_only, force=args.force, module=args.module)
         elif args.action == "sync":
-            res = cmd_sync(repo, graph_only=args.graph_only, full=args.full, modes_tier=args.modes, progress=True)
+            res = cmd_sync(repo, graph_only=args.graph_only, full=args.full, resume=args.resume, modes_tier=args.modes, progress=True)
         elif args.action == "diff":
             res = cmd_diff(repo, pixel_changed_only=args.pixel_changed_only, montage=args.montage)
         elif args.action == "status":
