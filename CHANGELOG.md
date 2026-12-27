@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.2.17] - 2026-12-27
+
+### Zero-Backtracking `O(n)` UI Map Scanner & Single-Pass Pruned Repository Walk
+
+- **Eliminate Catastrophic Regex Backtracking (ReDoS) (`agents/scripts/_ui_map_extractor.py`)**:
+  - Replaced `_COMPOSABLE_DECL_RE` and `_PREVIEW_ANN_RE` (which could suffer exponential backtracking on large Kotlin files with multi-annotation declarations containing quoted strings) with strictly linear `O(n)` scanners (`_iter_annotated_functions` + `_parse_preview_annotations`) that skip comments/strings and balance arbitrary nested parentheses.
+  - Replaced `_DATA_STATE_RE` with `_DATA_STATE_HEAD_RE` + balanced parenthesis matching (`_find_matching_delim`) and converted Pass 4/Pass 5 `UiState` matching from `O(nodes × states)` regex scans to `O(1)` identifier token set intersections.
+  - Added single-pass in-place pruned `_walk_repo_ui_files()` (`os.walk` pruning `build/`, `.gradle/`, `.git/`, `.agents/`, and test source sets) cutting 1,000+ file KMP extraction to `~2.6s` (down from infinite hang).
+- **ReDoS Stress Regression Test (`agents/scripts/_ui_map_selftest.py`)**:
+  - Added check #15 asserting a 60× multi-annotation/nested-parentheses Kotlin stress payload scans in `< 250 ms`.
+
 ## [2.2.16] - 2026-12-27
 
 ### Roborazzi Full-Height Neural UI Map, Delta Montage Diff & 4-Hour Warm Daemon
