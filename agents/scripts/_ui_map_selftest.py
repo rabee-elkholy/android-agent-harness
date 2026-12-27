@@ -406,11 +406,14 @@ def run_selftest() -> None:
         bad_png.write_bytes(b"not-a-png")
         assert ui_map._read_png_dimensions_fast(bad_png) == (0, 0)
         bad_png.unlink(missing_ok=True)
-        # No-op sync should NOT rewrite unchanged card files
-        card_sample = next((repo / ".agents" / "ui-map" / "cards").glob("*.json"))
-        mtime_before = card_sample.stat().st_mtime_ns
+        # Settle all nodes to UNCHANGED + pixel_changed=False first, then verify a true no-op sync rewrites ZERO cards.
         ui_map.cmd_sync(repo, graph_only=True)
-        assert card_sample.stat().st_mtime_ns == mtime_before, "Unchanged card JSON was unnecessarily rewritten"
+        card_files = sorted((repo / ".agents" / "ui-map" / "cards").glob("*.json"))
+        assert card_files, "Expected generated card JSON files"
+        mtimes_before = {cf.name: cf.stat().st_mtime_ns for cf in card_files}
+        ui_map.cmd_sync(repo, graph_only=True)
+        for cf in card_files:
+            assert cf.stat().st_mtime_ns == mtimes_before[cf.name], f"Unchanged card JSON was unnecessarily rewritten: {cf.name}"
 
     print("[PASS] _ui_map_selftest: all 14 UI Neural Map checks passed.")
 
