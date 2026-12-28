@@ -305,12 +305,12 @@ def cmd_init(repo: Path, *, config_only: bool = False, force: bool = False, modu
     }
 
 
-def _match_capture_to_node(
+def _match_capture_to_nodes(
     png_path: Path,
     meta: dict[str, Any],
     nodes: dict[str, dict[str, Any]],
-) -> tuple[str | None, str, str]:
-    """Resolve `(node_id, state_name, mode_id)` for a PNG capture file."""
+) -> tuple[list[tuple[str, str]], str]:
+    """Resolve `([(node_id, state_name), ...], mode_id)` for a PNG capture file (supports multi-parent shared previews)."""
     preview_fqn = str(meta.get("preview_fqn") or "").strip()
     mode_id = str(meta.get("mode_id") or "").strip()
     stem = png_path.stem
@@ -326,7 +326,7 @@ def _match_capture_to_node(
         if not mode_id:
             mode_id = "light_ltr"
 
-    # 1. Explicit preview_fqn in meta.json MUST match a live preview (two-pass: exact FQN first, then unique function_name)
+    # 1. Explicit preview_fqn in meta.json MUST match live preview(s) (exact FQN first, then package/short function name)
     preview_index = int(meta.get("preview_index") or 0)
     preview_name = str(meta.get("preview_name") or "").strip()
     if preview_fqn:
@@ -338,54 +338,81 @@ def _match_capture_to_node(
                 base_state = f"{base_state} #{preview_index}"
             return base_state
 
-        # Pass 1a: exact FQN match across all nodes (prevents same-name LoadingPreview collisions across packages!)
+        # Pass 1a: exact FQN match across ALL nodes (supports shared body/route wrappers + prevents same-name collisions!)
+        exact_hits: list[tuple[str, str]] = []
+        seen_nids: set[str] = set()
         for nid, node in nodes.items():
             for pv in node.get("previews") or []:
                 if pv.get("fqn") == preview_fqn:
-                    return nid, _format_state(pv), mode_id
+                    if nid not in seen_nids:
+                        seen_nids.add(nid)
+                        exact_hits.append((nid, _format_state(pv)))
+                    break
+        if exact_hits:
+            return exact_hits, mode_id
 
         # Pass 1b: match by package + short function name, or unique short function name
         short_fn = preview_fqn.split(".")[-1]
         fqn_pkg = ".".join(preview_fqn.split(".")[:-2]) if preview_fqn.count(".") >= 2 else ""
-        fn_hits: list[tuple[str, dict[str, Any]]] = []
+        pkg_hits: list[tuple[str, str]] = []
+        fn_hits: list[tuple[str, str]] = []
         for nid, node in nodes.items():
             for pv in node.get("previews") or []:
                 if pv.get("function_name") == short_fn:
+                    st = _format_state(pv)
                     if fqn_pkg and node.get("package") == fqn_pkg:
-                        return nid, _format_state(pv), mode_id
-                    fn_hits.append((nid, pv))
+                        pkg_hits.append((nid, st))
+                    fn_hits.append((nid, st))
+                    break
+        if pkg_hits:
+            return pkg_hits, mode_id
         if len(fn_hits) == 1:
-            return fn_hits[0][0], _format_state(fn_hits[0][1]), mode_id
+            return fn_hits, mode_id
         # Explicit preview_fqn did not match any live @Preview -> deleted/renamed preview -> prune!
-        return None, inferred_state, mode_id
+        return [], mode_id
 
     # 2. Match explicit `xml_layout` (from XML LayoutInflater Roborazzi captures) or `node_id` in meta.json
     explicit_xml = str(meta.get("xml_layout") or "").strip()
     explicit_nid = str(meta.get("node_id") or "").strip()
     if explicit_xml:
         if explicit_nid and explicit_nid in nodes and nodes[explicit_nid].get("xml_layout") == explicit_xml:
-            return explicit_nid, str(meta.get("state") or inferred_state), mode_id
+            return [(explicit_nid, str(meta.get("state") or inferred_state))], mode_id
         for nid, node in nodes.items():
             if node.get("xml_layout") == explicit_xml:
-                return nid, str(meta.get("state") or inferred_state), mode_id
-        # XML layout was deleted/renamed -> prune orphaned PNG immediately!
-        return None, inferred_state, mode_id
+                return [(nid, str(meta.get("state") or inferred_state))], mode_id
+        return [], mode_id
     if explicit_nid and explicit_nid in nodes:
-        return explicit_nid, str(meta.get("state") or inferred_state), mode_id
+        return [(explicit_nid, str(meta.get("state") or inferred_state))], mode_id
 
     # 3. Match stem slug against preview function names or node names
     stem_head = slugify(parts[0], max_len=60)
     if len(parts) >= 3 and parts[1].lower().replace("-", "_") != mode_id:
         inferred_state = parts[1].replace("-", " ").title()
 
+    slug_hits: list[tuple[str, str]] = []
     for nid, node in nodes.items():
         for pv in node.get("previews") or []:
             if slugify(pv.get("function_name", ""), max_len=60) == stem_head:
-                return nid, pv.get("state") or inferred_state, mode_id
+                slug_hits.append((nid, pv.get("state") or inferred_state))
+                break
+    if slug_hits:
+        return slug_hits, mode_id
     for nid, node in nodes.items():
         if slugify(node["name"], max_len=60) == stem_head:
-            return nid, str(meta.get("state") or inferred_state), mode_id
-    return None, inferred_state, mode_id
+            return [(nid, str(meta.get("state") or inferred_state))], mode_id
+    return [], mode_id
+
+
+def _match_capture_to_node(
+    png_path: Path,
+    meta: dict[str, Any],
+    nodes: dict[str, dict[str, Any]],
+) -> tuple[str | None, str, str]:
+    """Backwards-compatible single-target wrapper around `_match_capture_to_nodes`."""
+    hits, mode_id = _match_capture_to_nodes(png_path, meta, nodes)
+    if hits:
+        return hits[0][0], hits[0][1], mode_id
+    return None, "Default", mode_id
 
 
 def _load_sync_cache(out_dir: Path) -> dict[str, Any]:
@@ -879,7 +906,7 @@ def cmd_sync(
                 pruned_files.append(png_path.relative_to(out_dir).as_posix())
             continue
 
-        matched_nid, state_name, mode_id = _match_capture_to_node(png_path, meta, nodes)
+        matched_nodes, mode_id = _match_capture_to_nodes(png_path, meta, nodes)
         uitree_candidates = [
             Path(str(png_path) + ".uitree.json"),
             png_path.with_suffix(".uitree.json"),
@@ -887,7 +914,7 @@ def cmd_sync(
         uitree_path = next((p for p in uitree_candidates if p.is_file() and not p.is_symlink()), None)
         mode_removed = bool(configured_mode_ids and mode_id and mode_id.lower() not in configured_mode_ids)
 
-        if matched_nid is None or mode_removed:
+        if not matched_nodes or mode_removed:
             # Orphaned image belonging to a deleted/renamed screen, deleted @Preview, or removed mode -> prune immediately!
             for orphan in (png_path, meta_path, *(p for p in uitree_candidates if p.is_file())):
                 if _safe_unlink_under(orphan, out_dir):
@@ -920,39 +947,43 @@ def cmd_sync(
             digests = audit.get("digests") or []
             semantic_digest = digests[0] if digests else ""
 
-        cap_entry = {
-            "state": state_name,
-            "mode": mode_id,
-            "png_rel": png_rel,
-            "png_repo_rel": png_path.relative_to(repo).as_posix(),
-            "uitree_rel": uitree_path.relative_to(out_dir).as_posix() if uitree_path else "",
-            "width_px": width_px,
-            "height_px": height_px,
-            "capture_mode": str(meta.get("capture_mode") or ("scroll_stitch" if height_px > max(1200, width_px * 2) else "single_viewport")),
-            "scroll_pages": int(meta.get("scroll_pages") or 1),
-            "truncated_scroll": bool(meta.get("truncated_scroll", False)),
-            "png_sha256": png_sha,
-            "pixel_changed": pixel_changed,
-            "bounds_issue_count": len(bounds_issues),
-            "semantic_digest": semantic_digest,
-        }
-        node = nodes[matched_nid]
-        node["captures"].append(cap_entry)
-        if state_name and state_name not in node["states"]:
-            node["states"].append(state_name)
-        if bounds_issues:
-            node["bounds_issues"].extend(bounds_issues)
-            total_bounds_issues += len(bounds_issues)
         total_captures += 1
+        recorded_update = False
+        for matched_nid, state_name in matched_nodes:
+            cap_entry = {
+                "state": state_name,
+                "mode": mode_id,
+                "png_rel": png_rel,
+                "png_repo_rel": png_path.relative_to(repo).as_posix(),
+                "uitree_rel": uitree_path.relative_to(out_dir).as_posix() if uitree_path else "",
+                "width_px": width_px,
+                "height_px": height_px,
+                "capture_mode": str(meta.get("capture_mode") or ("scroll_stitch" if height_px > max(1200, width_px * 2) else "single_viewport")),
+                "scroll_pages": int(meta.get("scroll_pages") or 1),
+                "truncated_scroll": bool(meta.get("truncated_scroll", False)),
+                "png_sha256": png_sha,
+                "pixel_changed": pixel_changed,
+                "bounds_issue_count": len(bounds_issues),
+                "semantic_digest": semantic_digest,
+            }
+            node = nodes[matched_nid]
+            if not any(c.get("png_rel") == png_rel for c in node["captures"]):
+                node["captures"].append(cap_entry)
+            if state_name and state_name not in node["states"]:
+                node["states"].append(state_name)
+            if bounds_issues and not recorded_update:
+                node["bounds_issues"].extend(bounds_issues)
+                total_bounds_issues += len(bounds_issues)
 
-        if pixel_changed or node["change_kind"] != "UNCHANGED":
-            updated_captures.append({
-                "node_id": matched_nid,
-                "node_name": node["name"],
-                "node_kind": node["kind"],
-                "change_kind": node["change_kind"],
-                **cap_entry,
-            })
+            if (pixel_changed or node["change_kind"] != "UNCHANGED") and not recorded_update:
+                updated_captures.append({
+                    "node_id": matched_nid,
+                    "node_name": node["name"],
+                    "node_kind": node["kind"],
+                    "change_kind": node["change_kind"],
+                    **cap_entry,
+                })
+                recorded_update = True
 
     # Preserve error-bearing `.meta.json` sidecars from isolated preview failures before pruning orphans
     total_capture_errors = 0

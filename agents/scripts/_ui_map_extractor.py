@@ -1114,19 +1114,57 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
                 return near[0]
         return sorted(cands)[0]
 
-    # Pass 1.5: Fold stateless screen companion composables (e.g. HomeScreen -> HomeScreenContent / HomeContent / HomeBody)
-    # onto their parent SCREEN so hiltViewModel() wrappers inherit UiState, child components, overlays, and @Previews.
+    # Pass 1.5: Fold stateless screen & overlay companion composables (e.g. HomeScreen -> HomeScreenContent,
+    # GroceryListRouteEntry -> GroceryListContent, ContextualProUpsellSheet -> ContextualProUpsellSheetContent,
+    # LogCardioAndSportsFullRoute + LogCardioAndSportsSheet -> LogCardioAndSportsSheetBody) onto every parent
+    # SCREEN/OVERLAY so wrappers inherit UiState, child components, overlays, and @Previews cleanly.
     companion_to_parent: dict[str, str] = {}
-    _companion_suffixes = ("ScreenContent", "Content", "Body", "Stateless", "Ui")
+    companion_parents: dict[str, list[str]] = {}
+    _companion_suffixes = (
+        "ScreenContent",
+        "OverlayContent",
+        "SheetContent",
+        "SheetBody",
+        "DialogContent",
+        "DialogBody",
+        "DrawerContent",
+        "Content",
+        "Body",
+        "Stateless",
+        "Ui",
+        "View",
+        "Panel",
+    )
+    _stem_strip_re = re.compile(
+        r"(?:FullRoute|RouteEntry|ScreenRoute|ScreenEntry|ModalBottomSheet|BottomSheet|BottomBar|"
+        r"Screen|Page|Route|Destination|Entry|Sheet|Dialog|Popup|Overlay|Drawer)$"
+    )
+    _comp_suffix_re = re.compile(
+        r"(?:ScreenContent|OverlayContent|SheetContent|SheetBody|DialogContent|DialogBody|"
+        r"DrawerContent|Content|Body|Stateless|Ui|View|Panel)$"
+    )
+
+    def _ui_base_stem(name: str) -> str:
+        cur = name
+        for _ in range(2):
+            nxt = _stem_strip_re.sub("", cur)
+            if not nxt or nxt == cur:
+                break
+            cur = nxt
+        return cur
+
     for nid, rec in list(composables.items()):
-        if rec["kind"] != "SCREEN":
+        if rec["kind"] not in ("SCREEN", "OVERLAY"):
             continue
-        base_stem = re.sub(r"(?:Screen|Page|Route|Destination)$", "", rec["name"])
-        if not base_stem:
+        base_stem = _ui_base_stem(rec["name"])
+        if not base_stem or len(base_stem) < 3:
             continue
         clean_body = strip_comments_and_strings(rec.get("body") or "")
         for cal in _CALL_IDENT_RE.findall(clean_body):
-            if cal == rec["name"] or not cal.startswith(base_stem) or not cal.endswith(_companion_suffixes):
+            if cal == rec["name"] or not cal.endswith(_companion_suffixes):
+                continue
+            cal_stem = _ui_base_stem(_comp_suffix_re.sub("", cal))
+            if not (cal.startswith(base_stem) or (cal_stem and (cal_stem == base_stem or cal_stem.startswith(base_stem) or base_stem.startswith(cal_stem)))):
                 continue
             cid = _resolve_symbol(cal, prefer_pkg=rec["package"])
             if not cid or cid == nid or composables[cid]["kind"] != "COMPONENT":
@@ -1134,7 +1172,11 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
             crec = composables[cid]
             if crec["file_path"] != rec["file_path"] and crec["package"] != rec["package"]:
                 continue
-            companion_to_parent[cid] = nid
+            if cid not in companion_to_parent or rec["kind"] == "SCREEN":
+                companion_to_parent[cid] = nid
+            plist = companion_parents.setdefault(cid, [])
+            if nid not in plist:
+                plist.append(nid)
             rec["params"] = (rec.get("params") or "") + "\n" + (crec.get("params") or "")
             rec["body"] = (rec.get("body") or "") + "\n" + (crec.get("body") or "")
             rec["string_refs"] = sorted(set((rec.get("string_refs") or []) + (crec.get("string_refs") or [])))
@@ -1487,51 +1529,115 @@ def extract_ui_topology(repo: Path) -> dict[str, Any]:
         clean_body = strip_comments_and_strings(pv.get("body") or "")
         pv_imports = file_texts.get(pv["file_path"], ("", "", "", "", []))[4]
         calls = [c for c in _CALL_IDENT_RE.findall(clean_body) if c not in _COMPOSE_PRIMITIVES]
-        # Prefer SCREEN/OVERLAY target over helper wrapper/Theme, then COMPONENT
-        resolved_cands: list[tuple[int, str]] = []
+        # Prefer SCREEN/OVERLAY target over helper wrapper/Theme, then COMPONENT (preserving multi-parent companions!)
+        resolved_cands: list[tuple[int, str, list[str]]] = []
         for cal in calls:
-            tid = _resolve_symbol(cal, prefer_pkg=pv["package"], imports=pv_imports)
-            if not tid:
+            raw_tid = _resolve_symbol(cal, prefer_pkg=pv["package"], imports=pv_imports)
+            if not raw_tid:
                 continue
-            tid = companion_to_parent.get(tid, tid)
-            tkind = composables[tid]["kind"]
-            prio = 0 if tkind == "SCREEN" else (1 if tkind == "OVERLAY" else 2)
-            resolved_cands.append((prio, tid))
-        target_id = None
+            parent_ids = companion_parents.get(raw_tid) or [companion_to_parent.get(raw_tid, raw_tid)]
+            best_prio = min(
+                0 if composables[pid]["kind"] == "SCREEN" else (1 if composables[pid]["kind"] == "OVERLAY" else 2)
+                for pid in parent_ids
+            )
+            resolved_cands.append((best_prio, parent_ids[0], parent_ids))
+        target_ids: list[str] = []
         if resolved_cands:
             resolved_cands.sort(key=lambda x: x[0])
-            target_id = resolved_cands[0][1]
+            target_ids = resolved_cands[0][2]
         else:
             # Fallback: match preview name prefix against known screen/overlay/component names
             stem = re.sub(r"(?:Previews?|Dark|Light|Rtl|Ltr|Ar|En|Loading|Empty|Error|Content)+$", "", pv["function_name"])
             if stem:
                 raw_tid = _resolve_symbol(stem, prefer_pkg=pv["package"])
-                target_id = companion_to_parent.get(raw_tid, raw_tid) if raw_tid else None
+                if raw_tid:
+                    target_ids = companion_parents.get(raw_tid) or [companion_to_parent.get(raw_tid, raw_tid)]
 
-        if target_id and composables[target_id]["kind"] == "COMPONENT":
-            preview_component_ids.add(target_id)
+        for target_id in target_ids:
+            if composables[target_id]["kind"] == "COMPONENT":
+                preview_component_ids.add(target_id)
+            known_states: list[str] = []
+            if state_types:
+                trec = composables[target_id]
+                t_tokens = set(_TYPE_IDENT_RE.findall((trec.get("params") or "") + "\n" + (trec.get("body") or "")))
+                for st_name in sorted(t_tokens & state_types.keys()):
+                    known_states.extend(state_types[st_name].get("variants") or [])
+            state_name = _infer_state_from_preview(pv["function_name"], pv.get("body") or "", known_states)
+            pv_entry = {
+                "fqn": pv["fqn"],
+                "function_name": pv["function_name"],
+                "file_path": pv["file_path"],
+                "line": pv["line"],
+                "module": pv["module"],
+                "is_private": pv["is_private"],
+                "preview_parameter": pv["preview_parameter"],
+                "annotations": pv["annotations"],
+                "state": state_name,
+                "target_id": target_id,
+            }
+            existing_fqns = {p["fqn"] for p in preview_targets.get(target_id, [])}
+            if pv["fqn"] not in existing_fqns:
+                preview_targets.setdefault(target_id, []).append(pv_entry)
 
-        known_states: list[str] = []
-        if target_id and state_types:
-            trec = composables[target_id]
-            t_tokens = set(_TYPE_IDENT_RE.findall((trec.get("params") or "") + "\n" + (trec.get("body") or "")))
-            for st_name in sorted(t_tokens & state_types.keys()):
-                known_states.extend(state_types[st_name].get("variants") or [])
-        state_name = _infer_state_from_preview(pv["function_name"], pv.get("body") or "", known_states)
-        pv_entry = {
-            "fqn": pv["fqn"],
-            "function_name": pv["function_name"],
-            "file_path": pv["file_path"],
-            "line": pv["line"],
-            "module": pv["module"],
-            "is_private": pv["is_private"],
-            "preview_parameter": pv["preview_parameter"],
-            "annotations": pv["annotations"],
-            "state": state_name,
-            "target_id": target_id or "",
-        }
-        if target_id:
-            preview_targets.setdefault(target_id, []).append(pv_entry)
+    # Pass 4b: Thin Route/Entry/Sheet delegate inheritance — when a SCREEN/OVERLAY wrapper (e.g. AnatomyExplorerRoute,
+    # HealthSyncRouteEntry, CuraFitLegalDocumentSheet) directly calls a same-file/same-package SCREEN/OVERLAY/COMPONENT
+    # that already has @Previews, inherit those previews so the Route/Sheet node displays its real PNGs with 0 false gaps.
+    for nid, rec in list(composables.items()):
+        if nid in companion_to_parent or rec["kind"] not in ("SCREEN", "OVERLAY"):
+            continue
+        if preview_targets.get(nid):
+            continue
+        base_stem = _ui_base_stem(rec["name"])
+        is_route_wrapper = rec["name"].endswith(("Route", "RouteEntry", "FullRoute", "Entry"))
+        clean_body = strip_comments_and_strings(rec.get("body") or "")
+        rec_imports = file_texts.get(rec["file_path"], ("", "", "", "", []))[4]
+        inherited: list[dict[str, Any]] = []
+        seen_inh_fqns: set[str] = set()
+        for cal in _CALL_IDENT_RE.findall(clean_body):
+            if cal == rec["name"] or cal in _COMPOSE_PRIMITIVES:
+                continue
+            raw_cid = _resolve_symbol(cal, prefer_pkg=rec["package"], imports=rec_imports)
+            if not raw_cid or raw_cid == nid:
+                continue
+            cid = companion_to_parent.get(raw_cid, raw_cid)
+            if cid == nid or not preview_targets.get(cid):
+                continue
+            crec = composables[cid]
+            same_file = crec["file_path"] == rec["file_path"]
+            same_pkg = crec["package"] == rec["package"]
+            if not same_file and not (is_route_wrapper and same_pkg):
+                continue
+            c_stem = _ui_base_stem(_comp_suffix_re.sub("", crec["name"]))
+            stem_match = bool(
+                base_stem
+                and c_stem
+                and (
+                    c_stem == base_stem
+                    or c_stem.startswith(base_stem)
+                    or base_stem.startswith(c_stem)
+                )
+            )
+            if crec["kind"] in ("SCREEN", "OVERLAY") or (same_file and stem_match):
+                for pv_entry in preview_targets[cid]:
+                    if pv_entry["fqn"] not in seen_inh_fqns:
+                        seen_inh_fqns.add(pv_entry["fqn"])
+                        inherited.append({**pv_entry, "target_id": nid})
+        # Same-file exact-stem peer fallback (e.g. PainTriageSheet wraps PainTriageRouteScreen, or BarcodeNotFoundSheet <-> BarcodeNotFoundSheetContent)
+        if not inherited and base_stem and len(base_stem) >= 4:
+            for cid, pvs in preview_targets.items():
+                if cid == nid or not pvs:
+                    continue
+                crec = composables.get(cid)
+                if not crec or crec["file_path"] != rec["file_path"]:
+                    continue
+                c_stem = _ui_base_stem(_comp_suffix_re.sub("", crec["name"]))
+                if c_stem == base_stem:
+                    for pv_entry in pvs:
+                        if pv_entry["fqn"] not in seen_inh_fqns:
+                            seen_inh_fqns.add(pv_entry["fqn"])
+                            inherited.append({**pv_entry, "target_id": nid})
+        if inherited:
+            preview_targets[nid] = inherited
 
     # Keep all SCREENS, OVERLAYS, standalone XML layouts, and non-folded COMPONENTS that are used OR have a @Preview.
     kept_ids: set[str] = set()

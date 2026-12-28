@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.24] - 2026-12-28
+
+### Multi-Parent Companion Folding & Route/Overlay `@Preview` Linking (97% Screen & 94% Overlay Capture Resolution)
+
+- **Screen & Overlay Companion Folding (`agents/scripts/_ui_map_extractor.py`)**:
+  - Extended Pass 1.5 companion folding from `SCREEN`-only to both `SCREEN` and `OVERLAY` nodes, recognizing `RouteEntry`, `FullRoute`, `ScreenRoute`, `ModalBottomSheet`, `BottomSheet`, `Sheet`, `Dialog`, `Drawer`, `SheetBody`, `SheetContent`, `OverlayContent`, and `DialogContent` wrapper/body patterns.
+  - Added multi-parent companion tracking (`companion_parents`) and Pass 4b thin-wrapper / same-file delegate preview inheritance so a shared stateless body (e.g. `LogCardioAndSportsSheetBody` wrapped by both `LogCardioAndSportsFullRoute` and `LogCardioAndSportsSheet`) or a `RouteEntry` delegating to a same-file `*Screen` attaches its real rendered PNGs to every wrapping node without duplicating image files or emitting false `MISSING_PREVIEW` gaps.
+- **Multi-Node Capture Attachment (`agents/scripts/ui_map.py`)**:
+  - Added `_match_capture_to_nodes` (preserving `_match_capture_to_node` for backwards compatibility) so each rendered PNG on disk links cleanly to every live node that references its `preview_fqn` while keeping `counts.captures` equal to the exact count of unique PNG files on disk.
+
 ## [2.2.23] - 2026-12-28
 
 ### Subagent Visual Isolation (Zero Main-Chat PNG Base64 Bloat) & Lossless Montage Compression
