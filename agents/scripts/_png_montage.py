@@ -433,7 +433,7 @@ def write_png_rgb(path: Path, width: int, height: int, rgb: bytearray | bytes) -
         raw_scanlines[dst_off + 1 : dst_off + 1 + row_bytes] = rgb[src_off : src_off + row_bytes]
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    idat = zlib.compress(bytes(raw_scanlines), level=6)
+    idat = zlib.compress(bytes(raw_scanlines), level=9)
     png_bytes = _PNG_SIG + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(path, png_bytes)

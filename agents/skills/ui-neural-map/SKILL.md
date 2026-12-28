@@ -23,7 +23,7 @@ Use this skill whenever you need to understand the app's UI screens (Jetpack Com
    python .agents/harness.py ui-map query --component <ComponentName> --json
    python .agents/harness.py ui-map query --path-from <ScreenA> --path-to <ScreenB> --json
    ```
-3. **Inspect existing screenshots before editing (strongly recommended):** Open `.agents/ui-map/cards/<card>.json` for exact full-height PNG paths and `.uitree.json` semantic summaries, then call `read_file` on the target screen(s), overlays, and reused components' PNGs so you have complete visual understanding of layout, spacing, Light/Dark contrast, and RTL behavior before changing code.
+3. **Inspect existing screenshots before editing via a short-lived subagent (strongly recommended):** Open `.agents/ui-map/cards/<card>.json` for exact full-height PNG paths and `.uitree.json` semantic summaries, then **delegate `read_file` on those PNGs to a short-lived `research` subagent** (passing `ImageOptions.MediaResolution: "high"` for long scrolled screens so fine text, Arabic diacritics, borders, and RTL spacing stay 100% analyzable). The subagent returns a concise structured visual summary (`<= 40L`) and exits — keeping `0` Base64 images stuck in your long-lived main conversation history.
 
 ### 2. Verify ONLY Your Updated Designs (After Editing UI / Nav / Theme)
 1. On Windows multi-edit sessions, ensure `python .agents/harness.py gradle --warm-daemon` is started once (`IsDaemon=true`; stays warm up to **4 hours** and auto-exits on idle) to skip repeated Gradle/Kotlin JVM cold starts.
@@ -37,7 +37,7 @@ Use this skill whenever you need to understand the app's UI screens (Jetpack Com
    python .agents/harness.py ui-map diff --montage
    python .agents/harness.py ui-map diff --json --pixel-changed-only
    ```
-4. Open `.agents/ui-map/last-sync-montage.png` (or the exact `updated_captures[].png_repo_rel` paths from `diff --json`) with `read_file`. Compare against the pre-edit screenshots and verify visual polish, RTL mirroring, Dark/Light contrast, component consistency, and any `new_bounds_issues` reported from `.uitree.json`.
+4. **Delegate visual diff inspection to a short-lived `research` or `qa-tester` subagent** (combine with Diff Reviewer B when running Step 3 review): have the subagent inspect `.agents/ui-map/last-sync-montage.png` first for a fast overview AND call `read_file` with `ImageOptions.MediaResolution: "high"` on any individual full-resolution `updated_captures[].png_repo_rel` PNG that is tall (`height_px > 2600`) or shows potential clipping/RTL/contrast defects. All individual `.agents/ui-map/images/**/*.png` files remain at full native zoomable resolution; keeping `read_file` inside the short-lived subagent prevents repeated Base64 media re-uploads on every subsequent turn in the main session.
 
 ### 3. Automatic Lifecycle, Setup & Closing Missing Preview Gaps
 - **Zero-setup automation:** Harness `install`/`update` automatically bootstraps `.agents/project-context/ui-map-config.json` and `.agents/ui-map/` (`UI_MAP.md`, `ui-map.json`, `ui-map.html`, `cards/`) in Android/Compose repos. Every non-staged `python .agents/harness.py check` on UI/Nav/Theme edits automatically refreshes the topology/HTML and prunes deleted screens (`0 ms` on non-UI/clean/staged diffs). `ui-map sync` also auto-initializes config (and scaffolds the Kotlin capture suite if Roborazzi is already in Gradle).
@@ -61,7 +61,8 @@ Use this skill whenever you need to understand the app's UI screens (Jetpack Com
   ```
 
 ## Strict Guardrails (Do / Do Not)
-- **DO** inspect target screen & component PNGs **before** editing (full visual context) and run `ui-map sync` -> `ui-map diff --montage` **after** UI/Nav/Theme edits so you verify ONLY the affected screens/popups/components.
+- **DO** inspect target screen & component PNGs **before** editing and run `ui-map sync` -> `ui-map diff --montage` **after** UI/Nav/Theme edits via a short-lived `research`/`qa-tester` subagent (using `MediaResolution: "high"` on full-res tall screens for fine detail) so you verify ONLY the affected screens/popups/components without accumulating Base64 images in the main chat.
+- **DO NOT** call `read_file` on PNG screenshots directly inside a long-lived main chat unless the user explicitly asks you to view a specific image directly (otherwise historical Base64 media bloats every subsequent turn).
 - **DO NOT** run raw `./gradlew` for screenshot capture or manually edit `.agents/ui-map/ui-map.json` / `UI_MAP.md` / `ui-map.html` (they are regenerated deterministically).
 - **DO NOT** read dozens of unrelated PNGs from `.agents/ui-map/images/` when `ui-map diff` gives you the exact delta.
 - **DO NOT** leave deleted screens behind — `ui-map sync` automatically prunes removed nodes, edges, cards, and orphaned PNGs.

@@ -466,8 +466,8 @@ def _summarize_ui_map(repo: Path) -> str:
     return (
         f"UI Neural Map: {int(counts.get('screens', 0))} screens, {int(counts.get('overlays', 0))} overlays, "
         f"{int(counts.get('components', 0))} comps, {int(counts.get('captures', 0))} PNGs. "
-        f"BEFORE UI edits run `ui-map query --find/--links` & `read_file` target PNGs from `.agents/ui-map/`; "
-        f"AFTER UI edits run `ui-map sync` (or `--resume`/`--modes`) -> `ui-map diff --montage` & inspect ONLY updated PNGs."
+        f"BEFORE UI edits run `ui-map query --find/--links` & delegate target PNG inspection to a short-lived `research` subagent (never `read_file` PNGs in main chat); "
+        f"AFTER UI edits run `ui-map sync` (`--resume`/`--modes`) -> `ui-map diff --montage` & inspect ONLY updated PNGs via `research`/`qa-tester`."
     )
 
 
@@ -496,11 +496,11 @@ def build_session_message(repo: Path) -> str:
 
     footer = (
         "Mandatory Pipeline: 0) BEFORE planning/coding: review Project Skills (`.agents/skills/` + host), Scoped Rules (`.agents/rules/`), & `DESIGN.md`, "
-        "declare applicable skills/rules in your plan + `read_file` each, inspect `.agents/ui-map/` links/PNGs on UI edits, & run 1 Pre-Plan Adversarial 6-Boundary Audit (`file:line` proof) on non-trivial plans "
+        "declare applicable skills/rules in your plan + `read_file` each, inspect `.agents/ui-map/` links & delegate PNG inspection to short-lived `research` (never `read_file` PNGs in main chat), & run 1 Pre-Plan Adversarial 6-Boundary Audit (`file:line` proof) on non-trivial plans "
         "1) Follow EVERY active rule above (DS, Previews, MVI, clinical/RTL, real-data DTO contracts) "
         "2) Run `python .agents/harness.py check` + `test --impacted` BEFORE review "
         "3) Run `research` diff review (3+ files; 2 parallel if >10) via `.agents/skills/android-code-review/SKILL.md` "
-        "+ `ui-map sync` -> `ui-map diff --montage` on UI edits "
+        "+ `ui-map sync` -> `ui-map diff --montage` (inspect updated PNGs inside `research`/`qa-tester`) "
         "4) Fix BLOCKER/MAJOR, re-verify, run `device install-start` (+ `qa-tester`/`phone-e2e` if PO lock/Gear 2) "
         "5) Update `HANDOFF.md`/spec `[x]` LAST, only after all gates PASS."
     )

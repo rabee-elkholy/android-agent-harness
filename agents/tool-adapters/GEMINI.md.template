@@ -5,5 +5,5 @@
 - Hook guard: `.agents/hooks.json` (`pre_tool_safety.py`, stateless fail-closed `PreToolUse`).
 - Works directly in single-model sessions (e.g., Gemini Neon) or with optional subagents (`research`/`qa-tester`); batch MCP calls natively without custom harness task state.
 - Run deterministic checks via `{{PY}} .agents/harness.py check`, `test --impacted`, `gradle`, `assemble`, `device`, `ui-map`, `doctor`.
-- Before UI/Nav edits inspect target links & PNGs (`ui-map query --links` + `read_file`); after UI/Nav edits run `{{PY}} .agents/harness.py ui-map sync` -> `ui-map diff --montage` to inspect ONLY updated designs.
+- Before UI/Nav edits inspect target links (`ui-map query --links`) & delegate PNG inspection to short-lived `research`; after UI/Nav edits run `{{PY}} .agents/harness.py ui-map sync` -> `ui-map diff --montage` & inspect updated PNGs via `research`/`qa-tester` (never `read_file` PNGs in the long-lived main chat).
 - Never poll background tasks or subagents in a loop (Zero-Polling invariant).

@@ -1141,7 +1141,13 @@ def cmd_diff(repo: Path, *, pixel_changed_only: bool = False, montage: bool = Fa
                 tiles.append((lbl, png_abs))
         if tiles:
             montage_path = out_dir / "last-sync-montage.png"
-            info = build_contact_sheet(tiles, montage_path, max_cols=min(4, len(tiles)))
+            info = build_contact_sheet(
+                tiles,
+                montage_path,
+                max_cols=min(4, len(tiles)),
+                tile_width=300,
+                tile_height=660,
+            )
             montage_info = {
                 "path": montage_path.relative_to(repo).as_posix(),
                 "width": info["width"],

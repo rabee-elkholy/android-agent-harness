@@ -10,5 +10,5 @@ Authoritative runtime rules live in `.agents/rules/harness-rules.md`.
   - Unit tests: `{{PY}} .agents/harness.py test --impacted`
   - Compile / APK: `{{PY}} .agents/harness.py compile` | `assemble`
   - Device / UI: `{{PY}} .agents/harness.py device install-start --build`
-  - UI Neural Map: before UI edits `ui-map query --find/--links` + `read_file` PNGs; after UI edits `ui-map sync` -> `ui-map diff --montage` (`ui-map open` to browse)
+  - UI Neural Map: before UI edits `ui-map query --find/--links`; after UI edits `ui-map sync` -> `ui-map diff --montage` (delegate PNG `read_file` to short-lived `research`/`qa-tester` to avoid main-chat Base64 bloat; `ui-map open` to browse)
   - Diagnostics: `{{PY}} .agents/harness.py doctor`

@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.23] - 2026-12-28
+
+### Subagent Visual Isolation (Zero Main-Chat PNG Base64 Bloat) & Lossless Montage Compression
+
+- **Subagent Visual Isolation (`agents/rules/harness-rules.md`, `agents/scripts/session_start_context.py`, `agents/skills/ui-neural-map/SKILL.md`, `agents/skills/phone-e2e/SKILL.md`, `agents/tool-adapters/*.template`)**:
+  - Updated all rules, `SessionStart` anchors, templates, and skills so PNG/screenshot inspection (`.agents/ui-map/` full-height screens, `last-sync-montage.png`, `android-ui`, and `phone-e2e` screenshots) is delegated to short-lived `research` or `qa-tester` subagents returning concise text findings — preventing historical inline Base64 image re-uploads across subsequent turns in Antigravity Desktop `v2.43.1` (`#218387`).
+  - Preserved **100% full native zoomable resolution** on all individual `.agents/ui-map/images/**/*.png` and phone E2E PNGs, instructing subagents to use `ImageOptions.MediaResolution: "high"` whenever analyzing tall scrolled screens (`height_px > 2600`) or fine Arabic/RTL/contrast details.
+- **More Compact Diff Montage (`agents/scripts/ui_map.py`, `agents/scripts/_png_montage.py`)**:
+  - Upgraded `_png_montage.write_png_rgb` to lossless `zlib` compression `level=9` and tuned `ui-map diff --montage` overview tiles to `300x660` (~35% smaller contact sheet with full-res PNGs untouched for zoomable inspection).
+
 ## [2.2.22] - 2026-12-27
 
 ### Pre-Plan Adversarial 6-Boundary Audit (`file:line` Proof Before Draft 1)
